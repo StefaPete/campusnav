@@ -74,7 +74,7 @@ if (-not (Test-Path (Join-Path $root '.git'))) {
     else { Add-Result 'files > 5 MB' 'PASS' 'none' }
 
     $text = @($files | Where-Object {
-        $_ -match '\.(md|txt|ya?ml|json|geojson|js|mjs|html|css|py|ps1)$|^\.gitignore$' -and
+        $_ -match '\.(md|txt|csv|ya?ml|json|geojson|js|mjs|html|css|py|ps1)$|^\.gitignore$' -and
         $_ -ne 'scripts/project_check.ps1' } | ForEach-Object { Join-Path $root $_ })
     $secretRx = '(?i)(password|passwd|secret|api[_-]?key|token)\s*[:=]\s*\S+|-----BEGIN [A-Z ]*PRIVATE KEY-----|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}'
     $personalRx = '[A-Za-z]:\\[A-Za-z]|[\w.+-]+@[\w-]+\.[\w.]+|' + [regex]::Escape($env:USERNAME)

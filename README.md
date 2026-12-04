@@ -20,6 +20,7 @@ Status: in development (PLAN.md step 1 done).
   only `P_Building_indoor.gpkg` into `gis\`. `gis\raw_hashes.txt` records
   their SHA-256 hashes.
 - `gis\edits.gpkg` holds human-reviewed doors and stair/lift connectors.
+- The door/connector topology is a demo approximation (automated review), not surveyed.
 - Web outputs in `data\` are EPSG:4326.
 
 ## Setup

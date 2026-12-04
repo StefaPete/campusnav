@@ -1,0 +1,47 @@
+item,status,decision
+L1-D003,ok,L1-P1-69-L1-P1-69A
+L1-D004,ok,L1-P1-69-L1-P1-55
+L1-D006,ok,second side L1-P1-70
+L1-D008,ok,L1-P1-69-L1-P1-53
+L1-D013,ok,second side L1-P1-69
+L1-D014,ok,L1-P1-51A-L1-P1-51
+L1-D017,ok,two nearest rooms
+L1-D018,ok,two nearest rooms
+L1-D023,ok,L1-P1-70-L1-P1-06
+L1-D030,ok,L1-P1-71-L1-P1-45
+L1-D037,ok,second side L1-P1-74
+L1-D075,ok,large cluster kept
+L1-D077,ok,large cluster kept
+L1-D078,ok,two nearest rooms
+L2-D003,ok,L2-P2-59-L2-P2-05
+L2-D030,ok,second side L2-P2-43D
+L2-D031,ok,second side L2-P2-43D
+L2-D039,ok,L2-P2-65-L2-P2-14
+L2-D041,ok,large cluster kept
+L2-D043,ok,L2-P2-43A-L2-P2-43E
+L2-D044,ok,second side L2-P2-43A
+L2-D069,ok,L2-P2-63-L2-P2-24
+L2-D071,ok,large cluster kept
+L2-D074,ok,second side L2-P2-23
+L2-E001,reject,upper-floor entrance
+lift L2,ok,L2-P2-59
+stair_west L2,ok,L2-P2-59
+stair_east L2,ok,L2-P2-63
+L1-X001,ok,auto-added door L1-P1-73 <-> L1-P1-21
+L1-X002,ok,auto-added door L1-P1-52 <-> L1-P1-90
+L1-X003,ok,auto-added door L1-P1-73 <-> L1-P1-18
+L1-X004,ok,auto-added door L1-P1-70 <-> L1-P1-81
+L1-X005,ok,auto-added door L1-P1-73 <-> L1-P1-31A
+L1-X006,ok,auto-added door L1-P1-73 <-> L1-P1-17
+L1-X007,ok,auto-added door L1-P1-69 <-> L1-P1-69B
+L1-X008,ok,auto-added door L1-P1-77 <-> L1-P1-21A
+L1-X009,ok,auto-added door L1-P1-72 <-> L1-P1-16A
+L1-X010,ok,auto-added door L1-P1-70 <-> L1-P1-06A
+L2-X001,ok,auto-added door L2-P2-62 <-> L2-P2-32
+L2-X002,ok,auto-added door L2-P2-63 <-> L2-P2-25
+L2-X003,ok,auto-added door L2-P2-63 <-> L2-P2-26
+L2-X004,ok,auto-added door L2-P2-62 <-> L2-P2-30
+L2-X005,ok,auto-added door L2-P2-28 <-> L2-P2-64
+L2-X006,ok,auto-added door L2-P2-64 <-> L2-P2-24A
+L2-X007,ok,auto-added door L2-P2-62 <-> L2-P2-31
+L2-X008,ok,auto-added door L2-P2-59 <-> L2-P2-05A
