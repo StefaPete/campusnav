@@ -1,0 +1,35 @@
+# Raw inputs (never published)
+P/
+*.zip
+*.pdf
+*.docx
+gis/P_Building_indoor.gpkg
+
+# Local config
+config.yaml
+
+# GeoPackage / QGIS side files
+*.gpkg-wal
+*.gpkg-shm
+*.gpkg-journal
+*.qgs~
+*.qgz~
+
+# Python caches and envs
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.venv/
+venv/
+env/
+.conda/
+
+# Node
+node_modules/
+
+# Editor / OS / local tool settings
+.vscode/
+.idea/
+.claude/settings.local.json
+Thumbs.db
+.DS_Store

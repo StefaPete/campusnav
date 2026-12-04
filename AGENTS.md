@@ -1,0 +1,65 @@
+# Project instructions - campusnav
+
+## Objective and scope
+- Build only the prototype defined in PLAN.md: a static web app for P Building
+  (Mawson Lakes, 3 floors) with room search, tap-to-select, free start point,
+  multi-floor and step-free routing in the browser, and a schematic 2.5D
+  MapLibre view, hosted on GitHub Pages.
+- PLAN.md acceptance criteria are the definition of done. No extra features
+  (no exploded-floor view, no indoor positioning, no booking data).
+
+## Working directory
+- Root: the repo root. Work inside it only.
+- Read-only inputs, never edit, move or delete: P\, P_Building_indoor_data.zip,
+  P_Building_floorplans.pdf, gis\P_Building_indoor.gpkg (unzipped once).
+- gis\edits.gpkg is edited by a human in QGIS. Scripts may create it once
+  (--candidates); afterwards only read it. Never overwrite it.
+
+## Stack (fixed)
+- Data: Python 3 + geopandas/shapely 2/pyogrio from conda-forge, run as
+  scripts\build_data.py. Process in EPSG:7854, write web files in EPSG:4326.
+  Read input paths from config.yaml (template config.example.yaml); no
+  hard-coded absolute paths; use pathlib.
+- Web: plain HTML/CSS/ES modules at the repo root (index.html, css\, js\,
+  data\). MapLibre GL JS pinned in vendor\maplibre-gl\. No bundler, framework
+  or npm runtime dependencies. No external tile service unless approved.
+- Routing: own A* in js\router.js over data\graph.json. Keep edges in an
+  edge-table shape (source, target, cost) so they can load into pgRouting.
+- Tests: node --test (Node >= 20, built-in runner). No test frameworks.
+- No server, database, Docker or CI.
+
+## Building facts
+- Floors L1/L2/L3, floor heights 18/22/26 m (L3 assumed).
+- Lift P1-02 serves L1 and L2 only. Step-free routes to L3 do not exist;
+  the app must say so clearly, not fail silently.
+- Stairs: west P1-81 (L1-L2), east P1-80 (L1-L2), central P2-45/P3-01
+  (L2-L3). Confirm in gis\edits.gpkg connectors layer.
+
+## Efficient discovery
+- Inspect once: shallow listing, PLAN.md, README.md, layer names via
+  pyogrio.list_layers. Do not read full datasets; sample 5 features max.
+- Do not open the .3ws scene, the zip contents beyond the GeoPackage, or the PDF.
+
+## Implementation
+- Follow PLAN.md steps in order; batch related changes.
+- Smallest maintainable solution; no speculative abstraction or refactoring.
+
+## Data and filesystem safety
+- Build outputs go to data\ (web files), gis\qa_report.md and
+  gis\edits.gpkg (first run only). Nothing else is written.
+- Repo is public (github.com/stefanpeters, MIT). Raw CAD data, the zip, the
+  PDF, gis\P_Building_indoor.gpkg and config.yaml stay gitignored.
+- Before any commit or push: run the group public-repo safety check
+  (credentials, partner data, personal info, files > 5 MB, local paths) and
+  ask me. Ask before creating the GitHub repo or enabling Pages.
+- No credentials in the repo.
+
+## Debugging and verification
+- Reproduce before fixing; smallest fix; targeted re-run.
+- After two failed attempts on the same issue, stop and report evidence.
+- scripts\verify.ps1 is the single verification command.
+- Report checks as run / passed / failed / not run.
+
+## Completion
+- Stop when PLAN.md criteria are met. Use the completion report format in
+  PLAN.md. Never claim a check passed unless it ran.

@@ -1,0 +1,98 @@
+# Project health check: project files, Python env, Node, raw-data hashes,
+# and public-repo hygiene of everything Git would commit.
+# Usage: powershell -ExecutionPolicy Bypass -File scripts\project_check.ps1 [-Python <python.exe>]
+# Python defaults to $env:CAMPUSNAV_PYTHON, else python on PATH (activated env).
+# Exit code 1 if any check FAILs. WARN items need a human look before pushing.
+param(
+    [string]$Python = $(if ($env:CAMPUSNAV_PYTHON) { $env:CAMPUSNAV_PYTHON } else { 'python' })
+)
+
+$root = Split-Path -Parent $PSScriptRoot
+$results = New-Object System.Collections.Generic.List[object]
+function Add-Result($check, $status, $detail) {
+    $results.Add([pscustomobject]@{ Check = $check; Status = $status; Detail = $detail })
+}
+
+# Project files
+$required = 'AGENTS.md', 'CLAUDE.md', 'PLAN.md', 'README.md', 'LICENSE', '.gitignore',
+            'environment.yml', 'config.example.yaml', 'gis\raw_hashes.txt'
+$missing = @($required | Where-Object { -not (Test-Path (Join-Path $root $_)) })
+if ($missing.Count) { Add-Result 'project files' 'FAIL' ('missing: ' + ($missing -join ', ')) }
+else { Add-Result 'project files' 'PASS' "$($required.Count) present" }
+
+if (Test-Path (Join-Path $root 'config.yaml')) { Add-Result 'config.yaml' 'PASS' 'present' }
+else { Add-Result 'config.yaml' 'WARN' 'missing; copy config.example.yaml' }
+
+# Python env (geopandas, shapely 2, pyogrio, pyyaml)
+$pyCode = "import sys, geopandas, shapely, pyogrio, yaml; " +
+          "assert int(shapely.__version__.split('.')[0]) >= 2, 'shapely < 2'; " +
+          "print('python', sys.version.split()[0], 'geopandas', geopandas.__version__, " +
+          "'shapely', shapely.__version__, 'pyogrio', pyogrio.__version__)"
+if (Get-Command $Python -ErrorAction SilentlyContinue) {
+    $out = & $Python -I -c $pyCode 2>$null
+    if ($LASTEXITCODE -eq 0) { Add-Result 'python env' 'PASS' "$out" }
+    else { Add-Result 'python env' 'FAIL' "$Python cannot import geopandas/shapely>=2/pyogrio/yaml" }
+} else { Add-Result 'python env' 'FAIL' "$Python not found; set CAMPUSNAV_PYTHON or activate the env" }
+
+# Node >= 20
+if (Get-Command node -ErrorAction SilentlyContinue) {
+    $v = "$(node --version)".Trim()
+    if ([int]($v.TrimStart('v').Split('.')[0]) -ge 20) { Add-Result 'node' 'PASS' $v }
+    else { Add-Result 'node' 'FAIL' "$v (need >= 20)" }
+} else { Add-Result 'node' 'FAIL' 'node not on PATH (need >= 20)' }
+
+# Raw inputs unchanged
+$hashFile = Join-Path $root 'gis\raw_hashes.txt'
+if (Test-Path $hashFile) {
+    $bad = @(); $n = 0
+    foreach ($line in Get-Content $hashFile) {
+        if (-not $line.Trim()) { continue }
+        $hash, $rel = $line -split '\s+', 2
+        $path = Join-Path $root $rel
+        $n++
+        if (-not (Test-Path $path)) { $bad += "$rel (missing)" }
+        elseif ((Get-FileHash $path -Algorithm SHA256).Hash -ne $hash) { $bad += "$rel (changed)" }
+    }
+    if ($bad.Count) { Add-Result 'raw hashes' 'FAIL' ($bad -join ', ') }
+    else { Add-Result 'raw hashes' 'PASS' "$n files unchanged" }
+} else { Add-Result 'raw hashes' 'SKIP' 'gis\raw_hashes.txt missing' }
+
+# Public-repo hygiene of committable files (tracked + untracked, not ignored)
+if (-not (Test-Path (Join-Path $root '.git'))) {
+    Add-Result 'git' 'FAIL' 'not a Git repository'
+} else {
+    $files = @(git -C $root ls-files --cached --others --exclude-standard |
+               Where-Object { Test-Path (Join-Path $root $_) })
+    Add-Result 'git' 'PASS' "$($files.Count) committable files"
+
+    $raw = @($files | Where-Object { $_ -match '^(P/|gis/P_Building_indoor\.gpkg$|config\.yaml$)|\.(zip|pdf)$' })
+    if ($raw.Count) { Add-Result 'raw data excluded' 'FAIL' ($raw -join ', ') }
+    else { Add-Result 'raw data excluded' 'PASS' 'no raw inputs or config.yaml committable' }
+
+    $big = @($files | Where-Object { (Get-Item -LiteralPath (Join-Path $root $_)).Length -gt 5MB })
+    if ($big.Count) { Add-Result 'files > 5 MB' 'FAIL' ($big -join ', ') }
+    else { Add-Result 'files > 5 MB' 'PASS' 'none' }
+
+    $text = @($files | Where-Object {
+        $_ -match '\.(md|txt|ya?ml|json|geojson|js|mjs|html|css|py|ps1)$|^\.gitignore$' -and
+        $_ -ne 'scripts/project_check.ps1' } | ForEach-Object { Join-Path $root $_ })
+    $secretRx = '(?i)(password|passwd|secret|api[_-]?key|token)\s*[:=]\s*\S+|-----BEGIN [A-Z ]*PRIVATE KEY-----|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}'
+    $personalRx = '[A-Za-z]:\\[A-Za-z]|[\w.+-]+@[\w-]+\.[\w.]+|' + [regex]::Escape($env:USERNAME)
+    if ($text.Count) {
+        $secrets = @(Select-String -Path $text -Pattern $secretRx)
+        $personal = @(Select-String -Path $text -Pattern $personalRx)
+    } else { $secrets = @(); $personal = @() }
+    $fmt = { ($args[0] | ForEach-Object { "$($_.Path.Substring($root.Length + 1)):$($_.LineNumber)" }) -join ', ' }
+    if ($secrets.Count) { Add-Result 'credentials' 'FAIL' (& $fmt $secrets) }
+    else { Add-Result 'credentials' 'PASS' "$($text.Count) text files scanned" }
+    if ($personal.Count) { Add-Result 'local paths / personal info' 'WARN' (& $fmt $personal) }
+    else { Add-Result 'local paths / personal info' 'PASS' 'none found' }
+}
+
+$results | Format-Table -AutoSize -Wrap
+$fail = @($results | Where-Object Status -eq 'FAIL').Count
+"{0} checks: {1} pass, {2} fail, {3} warn, {4} skip" -f $results.Count,
+    @($results | Where-Object Status -eq 'PASS').Count, $fail,
+    @($results | Where-Object Status -eq 'WARN').Count,
+    @($results | Where-Object Status -eq 'SKIP').Count
+if ($fail) { exit 1 } else { exit 0 }

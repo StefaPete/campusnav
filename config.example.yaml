@@ -1,0 +1,10 @@
+# Copy to config.yaml (gitignored) and adjust. Paths are relative to the repo root.
+inputs:
+  indoor_gpkg: gis/P_Building_indoor.gpkg   # unzipped from P_Building_indoor_data.zip
+  edits_gpkg: gis/edits.gpkg                # created once by build_data.py --candidates, then QGIS-edited
+outputs:
+  data_dir: data
+  qa_report: gis/qa_report.md
+crs:
+  work: EPSG:7854
+  web: EPSG:4326
