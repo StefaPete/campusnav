@@ -13,6 +13,7 @@ config.yaml
 *.gpkg-shm
 *.gpkg-journal
 *.qgs~
+*.qgz
 *.qgz~
 
 # Python caches and envs

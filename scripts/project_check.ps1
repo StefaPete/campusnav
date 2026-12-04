@@ -75,7 +75,8 @@ if (-not (Test-Path (Join-Path $root '.git'))) {
 
     $text = @($files | Where-Object {
         $_ -match '\.(md|txt|csv|ya?ml|json|geojson|js|mjs|html|css|py|ps1)$|^\.gitignore$' -and
-        $_ -ne 'scripts/project_check.ps1' } | ForEach-Object { Join-Path $root $_ })
+        $_ -ne 'scripts/project_check.ps1' -and
+        $_ -notlike 'vendor/*' } | ForEach-Object { Join-Path $root $_ })  # vendor: unmodified third-party dist
     $secretRx = '(?i)(password|passwd|secret|api[_-]?key|token)\s*[:=]\s*\S+|-----BEGIN [A-Z ]*PRIVATE KEY-----|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}'
     $personalRx = '[A-Za-z]:\\[A-Za-z]|[\w.+-]+@[\w-]+\.[\w.]+|' + [regex]::Escape($env:USERNAME)
     if ($text.Count) {

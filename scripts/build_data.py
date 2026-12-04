@@ -60,7 +60,8 @@ LIFT_S, LIFT_FLOOR_S = 30, 10  # s per ride + s per floor
 ATTACH_MAX = 3.0              # m; connector stop without room_id joins the nearest open space within this
 THROUGH_FACTOR = 3.0          # search-cost factor for walking inside non-circulation rooms
 OPEN_CATEGORIES = {"circulation", "stair", "lift", "external", "unnamed"}
-FIXTURE_ROOMS = ["L1-P1-10", "L2-P2-28", "L1-P1-52", "L3-P3-03", "L1-P1-14", "L2-P2-41"]
+WALL_HALF_WIDTH = 0.04        # m; wall lines become 8 cm wide polygons in walls.geojson
+FIXTURE_ROOMS =["L1-P1-10", "L2-P2-28", "L1-P1-52", "L3-P3-03", "L1-P1-14", "L2-P2-41"]
 
 
 def load_config():
@@ -456,8 +457,12 @@ def export(cfg, src, rooms, doors, g, centres, entrances, conn_kinds):
 
     cols = ["room_id", "level", "number", "name", "category", "area_m2", "z_floor", "z_ceiling", "geometry"]
     rooms[cols].reset_index(drop=True).to_crs(WEB_CRS).to_file(out / "rooms.geojson", **geojson)
+    # Wall linework as thin polygons, merged per level, so the web map can extrude them.
     walls = read(src, "walls")
-    walls[["level", "cad_layer", "z_floor", "geometry"]].to_crs(WEB_CRS).to_file(out / "walls.geojson", **geojson)
+    walls["geometry"] = walls.buffer(WALL_HALF_WIDTH, cap_style="flat")
+    walls = walls[["level", "geometry"]].dissolve("level").explode().reset_index()
+    walls["geometry"] = walls.simplify(0.02)
+    walls.to_crs(WEB_CRS).to_file(out / "walls.geojson", **geojson)
     doors[["cand_id", "level", "kind", "room_a", "room_b", "geometry"]].to_crs(WEB_CRS).to_file(
         out / "doors.geojson", **geojson)
 

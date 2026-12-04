@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>P Building navigator</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="vendor/maplibre-gl/maplibre-gl.css">
+  <link rel="stylesheet" href="css/app.css">
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <div id="map" aria-label="Map of P Building"></div>
+
+  <aside id="panel">
+    <div id="handle" class="handle" role="button" tabindex="0" aria-label="Expand or collapse panel"></div>
+    <header>
+      <h1>P Building</h1>
+      <span class="sub">Mawson Lakes · indoor navigation demo</span>
+    </header>
+
+    <div class="search">
+      <input id="q" type="search" placeholder="Search room number or name" autocomplete="off"
+             aria-label="Search rooms" aria-controls="results">
+      <ul id="results" role="listbox" hidden></ul>
+    </div>
+
+    <section class="trip" aria-label="Start and destination">
+      <div class="end">
+        <span class="tag from">From</span>
+        <span id="from-label" class="val"></span>
+        <button id="from-clear" class="x" type="button" aria-label="Clear start" hidden>×</button>
+      </div>
+      <div class="end">
+        <span class="tag to">To</span>
+        <span id="to-label" class="val"></span>
+        <button id="to-clear" class="x" type="button" aria-label="Clear destination" hidden>×</button>
+      </div>
+      <div class="row">
+        <button id="locate" type="button">Use my location</button>
+        <button id="swap" type="button" aria-label="Swap start and destination">⇅ Swap</button>
+        <label class="switch"><input id="stepfree" type="checkbox"> Step-free</label>
+      </div>
+      <p id="message" class="message" role="status" hidden></p>
+    </section>
+
+    <section id="route" aria-label="Route" hidden>
+      <p id="summary" class="summary"></p>
+      <div id="strip" class="strip" aria-label="Floors used by the route"></div>
+      <ol id="steps" class="steps"></ol>
+    </section>
+
+    <details class="legend">
+      <summary>Legend</summary>
+      <ul id="legend"></ul>
+    </details>
+    <p class="note">Demo: door and stair topology is approximated, not surveyed.</p>
+  </aside>
+
+  <nav id="rail" class="rail" aria-label="Floors"></nav>
+  <button id="tilt" class="tilt" type="button" aria-pressed="false" title="Toggle tilted 3D view">3D</button>
+</body>
+</html>

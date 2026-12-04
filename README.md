@@ -37,6 +37,16 @@ Node.js >= 20 is needed for tests.
 Check the setup with
 `powershell -ExecutionPolicy Bypass -File scripts\project_check.ps1`.
 
+## Web app
+Plain HTML/CSS/ES modules (`index.html`, `css\`, `js\`, `data\`); no build
+step and no external tiles or CDNs at runtime. Map library: MapLibre GL JS
+6.21.0 (BSD-3-Clause), vendored unmodified from the npm package `dist\` in
+`vendor\maplibre-gl\` (`maplibre-gl.mjs`, `maplibre-gl-worker.mjs`,
+`maplibre-gl.css`, `LICENSE.txt`).
+
+Serve locally from the repo root: `python -m http.server 8000`, then open
+http://localhost:8000/. Use my location needs https or localhost.
+
 ## Usage
 TODO (build, test, serve and publish; added in PLAN.md step 5).
 

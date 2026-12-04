@@ -33,10 +33,12 @@ export function loadGraph(json) {
   };
 }
 
-// Route between two room ids. Returns {found: true, path, coords, seconds,
-// levels, vertical} or {found: false, message}.
+// Route between two places, each a room id or a node index (e.g. an entrance).
+// Returns {found: true, path, coords, seconds, levels, vertical} or
+// {found: false, message}.
 export function route(g, fromId, toId, { stepFree = false } = {}) {
-  const s = g.rooms[fromId], t = g.rooms[toId];
+  const node = (x) => (typeof x === 'number' && x >= 0 && x < g.n ? x : g.rooms[x]);
+  const s = node(fromId), t = node(toId);
   if (s === undefined || t === undefined) {
     return { found: false, message: `Unknown room: ${s === undefined ? fromId : toId}` };
   }
