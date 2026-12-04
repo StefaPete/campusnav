@@ -414,6 +414,17 @@ def qa_checks(rooms, doors, conns, n_rejected, g, centres, conn_kinds, stops, at
     return {"failed": bool(fails), "report": "\n".join(lines), "summary": summary}
 
 
+def polygon_parts(geom):
+    """Non-empty Polygons inside any (Multi)Polygon or GeometryCollection."""
+    parts = []
+    for p in shapely.get_parts(geom):
+        if p.geom_type == "Polygon" and not p.is_empty:
+            parts.append(p)
+        elif p.geom_type in ("MultiPolygon", "GeometryCollection"):
+            parts += polygon_parts(p)
+    return parts
+
+
 def write_json(path, obj):
     path.write_text(json.dumps(obj, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
 
@@ -421,7 +432,9 @@ def write_json(path, obj):
 def export(cfg, src, rooms, doors, g, centres, entrances, conn_kinds):
     out = cfg["data_dir"]
     out.mkdir(exist_ok=True)
-    geojson = dict(driver="GeoJSON", layer_options={"RFC7946": "YES"})
+    # Not RFC7946 mode: GDAL's RFC7946 writer turns some many-holed wall polygons
+    # into GeometryCollections, which MapLibre does not draw.
+    geojson = dict(driver="GeoJSON", layer_options={"COORDINATE_PRECISION": 7})
 
     xyz = np.array(g.nodes)
     lon, lat = Transformer.from_crs(WORK_CRS, WEB_CRS, always_xy=True).transform(xyz[:, 0], xyz[:, 1])
@@ -460,8 +473,11 @@ def export(cfg, src, rooms, doors, g, centres, entrances, conn_kinds):
     # Wall linework as thin polygons, merged per level, so the web map can extrude them.
     walls = read(src, "walls")
     walls["geometry"] = walls.buffer(WALL_HALF_WIDTH, cap_style="flat")
-    walls = walls[["level", "geometry"]].dissolve("level").explode().reset_index()
+    walls = walls[["level", "geometry"]].dissolve("level")
     walls["geometry"] = walls.simplify(0.02)
+    walls = gpd.GeoDataFrame(  # keep polygon parts only: web renderers drop GeometryCollections
+        [(lv, p) for lv, g in walls.geometry.items() for p in polygon_parts(g)],
+        columns=["level", "geometry"], crs=walls.crs)
     walls.to_crs(WEB_CRS).to_file(out / "walls.geojson", **geojson)
     doors[["cand_id", "level", "kind", "room_a", "room_b", "geometry"]].to_crs(WEB_CRS).to_file(
         out / "doors.geojson", **geojson)

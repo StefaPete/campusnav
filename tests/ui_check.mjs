@@ -1,0 +1,209 @@
+// Browser check of the web app (PLAN.md acceptance items) in headless Chrome via
+// the DevTools protocol. No packages: Node >= 22 (global WebSocket) + installed Chrome.
+//   node tests/ui_check.mjs http://127.0.0.1:8765/
+// Chrome: $CHROME_PATH, else the standard Windows install folders. Profile and
+// screenshots go to the system temp folder. Exit code 0 = all checks passed,
+// 1 = a check failed, 2 = could not run (no Chrome / no WebSocket).
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+const BASE = process.argv[2] ?? 'http://127.0.0.1:8000/';
+const ORIGIN = new URL(BASE).origin;
+const chrome = [process.env.CHROME_PATH,
+  join(process.env.ProgramFiles ?? '', 'Google/Chrome/Application/chrome.exe'),
+  join(process.env['ProgramFiles(x86)'] ?? '', 'Google/Chrome/Application/chrome.exe'),
+  join(process.env.LOCALAPPDATA ?? '', 'Google/Chrome/Application/chrome.exe'),
+  join(process.env['ProgramFiles(x86)'] ?? '', 'Microsoft/Edge/Application/msedge.exe'),
+].find((p) => p && existsSync(p));
+if (!chrome || typeof WebSocket === 'undefined') {
+  console.log(`NOT RUN  ${chrome ? 'Node has no global WebSocket (need Node >= 22)' : 'Chrome/Edge not found (set CHROME_PATH)'}`);
+  process.exit(2);
+}
+
+const work = mkdtempSync(join(tmpdir(), 'campusnav-ui-'));
+const profile = join(work, 'profile');
+const proc = spawn(chrome, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`,
+  '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--no-first-run', '--no-default-browser-check',
+  'about:blank'], { stdio: 'ignore' });
+
+const results = [];
+const errors = [];
+const check = (name, ok, detail = '') => results.push({ name, ok: !!ok, detail });
+let ws;
+
+try {
+  let port;
+  for (let i = 0; i < 100 && !port; i++) {
+    try { port = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0]; } catch { await sleep(100); }
+  }
+  const target = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: 'PUT' })).json();
+  ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((r) => ws.addEventListener('open', r, { once: true }));
+  let seq = 0;
+  const pending = new Map();
+  ws.addEventListener('message', (m) => {
+    const msg = JSON.parse(m.data);
+    if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg); pending.delete(msg.id); }
+    const p = msg.params;
+    if (msg.method === 'Runtime.exceptionThrown') errors.push(p.exceptionDetails.exception?.description ?? p.exceptionDetails.text);
+    if (msg.method === 'Runtime.consoleAPICalled' && ['error', 'warning'].includes(p.type)) {
+      errors.push(`console.${p.type}: ${p.args.map((a) => a.value ?? a.description).join(' ')}`);
+    }
+    if (msg.method === 'Log.entryAdded' && p.entry.level === 'error') errors.push(`${p.entry.text} ${p.entry.url ?? ''}`);
+  });
+  const send = (method, params = {}) => new Promise((res, rej) => {
+    const id = ++seq;
+    pending.set(id, (msg) => (msg.error ? rej(new Error(`${method}: ${msg.error.message}`)) : res(msg.result)));
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+  const ev = async (expr) => {
+    const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
+    if (r.exceptionDetails) throw new Error(`eval failed: ${expr}\n${r.exceptionDetails.exception?.description}`);
+    return r.result.value;
+  };
+  const waitFor = async (expr, ms = 20000) => {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) { try { if (await ev(expr)) return true; } catch { /* page loading */ } await sleep(150); }
+    throw new Error(`timeout waiting for ${expr}`);
+  };
+  const idle = () => waitFor('window.campusnav && campusnav.map.loaded() && !campusnav.map.isMoving()');
+  const shot = async (name) => {
+    await sleep(400);
+    const { data } = await send('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(join(work, `${name}.png`), Buffer.from(data, 'base64'));
+  };
+  const open = async (path) => { await send('Page.navigate', { url: BASE + path }); await sleep(300); await idle(); await sleep(300); };
+  const text = (id) => ev(`document.getElementById('${id}').textContent.trim()`);
+  const room = (number) => ev(`(async () => (await (await fetch('data/search.json')).json()).find((r) => r.number === '${number}'))()`);
+
+  await send('Runtime.enable'); await send('Log.enable'); await send('Page.enable');
+
+  // ---------- desktop 1280 x 800 ----------
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  await open('');
+  await shot('desktop_initial');
+  check('map loads with L1 rooms', await ev(`campusnav.state.level === 1 && campusnav.map.queryRenderedFeatures({layers:['rooms-fill']}).length > 20`));
+  check('all requests same origin (no tiles/CDN)', await ev(`performance.getEntriesByType('resource').every((e) => e.name.startsWith(location.origin))`));
+
+  for (const q of ['P2-43', '2-43', '243', 'planetarium']) {
+    const first = await ev(`(() => { const i = document.getElementById('q'); i.value = ${JSON.stringify(q)};
+      i.dispatchEvent(new Event('input')); return document.querySelector('#results li')?.textContent.replace(/\\s+/g, ' ').trim(); })()`);
+    check(`search "${q}"`, q === 'planetarium' ? /planetarium/i.test(first) : /^P2-43/.test(first), first);
+  }
+  await ev(`(() => { const i = document.getElementById('q'); i.value = 'P2-43'; i.dispatchEvent(new Event('input'));
+    document.querySelector('#results li[data-i="0"]').click(); })()`);
+  await idle();
+  check('search result switches floor and highlights room', await ev(`campusnav.state.level === 2 && campusnav.state.selected === 'L2-P2-43'
+    && !!document.querySelector('.card') && campusnav.map.queryRenderedFeatures({layers:['room-hl']}).length > 0`));
+  await ev(`[...document.querySelectorAll('.card button')].find((b) => b.textContent === 'Go here').click()`);
+  check('Go here sets destination', await ev(`campusnav.state.to?.id === 'L2-P2-43'`));
+
+  await ev(`document.querySelector('#rail button[data-level="1"]').click()`);
+  const p110 = await room('P1-10');
+  await ev(`void campusnav.map.jumpTo({ center: [${p110.lon}, ${p110.lat}], zoom: 19.5 })`);
+  await idle();
+  const [x, y] = await ev(`(() => { const p = campusnav.map.project([${p110.lon}, ${p110.lat}]); return [p.x, p.y]; })()`);
+  for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+  await sleep(400);
+  check('tap room on visible floor offers Go here / Start here', await ev(`document.querySelector('.card h3')?.textContent === 'P1-10'
+    && [...document.querySelectorAll('.card button')].map((b) => b.textContent).join('|') === 'Go here|Start here'`));
+  await ev(`[...document.querySelectorAll('.card button')].find((b) => b.textContent === 'Start here').click()`);
+  await idle();
+  check('map click sets start and route is computed', await ev(`campusnav.state.from?.id === 'L1-P1-10' && campusnav.state.result?.found === true`));
+  check('URL carries from/to', await ev(`(() => { const p = new URLSearchParams(location.search); return p.get('from') === 'P1-10' && p.get('to') === 'P2-43'; })()`));
+  check('route solid on active floor, dashed elsewhere', await ev(`(() => { const f = campusnav.map.queryRenderedFeatures({layers:['route-active']});
+    return f.length > 0 && f.every((x) => x.properties.level === campusnav.state.level)
+      && JSON.stringify(campusnav.map.getFilter('route-other')).includes('!='); })()`));
+  check('floor strip and rail mark used floors', await ev(`[...document.querySelectorAll('#strip button')].map((b) => b.textContent).join('>') === 'L1>L2'
+    && [...document.querySelectorAll('#rail button.used')].map((b) => b.textContent).sort().join() === 'L1,L2'`));
+  check('step list shown', await ev(`document.querySelectorAll('#steps li').length >= 3`), await text('summary'));
+  await shot('desktop_route');
+  await ev(`document.querySelector('#steps li.floor').click()`);
+  await idle();
+  check('floor-change step switches visible floor', await ev(`campusnav.state.level === 2`));
+
+  await open('?from=P1-14&to=P2-41&stepfree=1');
+  check('?stepfree=1 P1-14 -> P2-41 uses the lift', await ev(`campusnav.state.result?.found && document.getElementById('stepfree').checked
+    && campusnav.state.result.vertical.map((v) => v.via).join() === 'lift'`));
+  await open('?from=P1-10&to=P3-03&stepfree=1');
+  const msg = await text('message');
+  check('step-free to L3 shows "no step-free route"', /no step-free route/i.test(msg) && await ev(`document.getElementById('route').hidden`), msg);
+  await ev(`document.getElementById('stepfree').click()`);
+  await idle();
+  check('standard P1-10 -> P3-03 uses the central stair', await ev(`campusnav.state.result?.found
+    && campusnav.state.result.vertical.some((v) => v.via === 'stair_central')`));
+
+  await ev(`document.getElementById('tilt').click()`);
+  await sleep(900); await idle();
+  check('tilt extrudes active-floor walls', await ev(`(() => { const f = campusnav.map.queryRenderedFeatures({layers:['walls-3d']});
+    return campusnav.map.getPitch() > 50 && f.length > 0 && f.every((x) => x.properties.level === campusnav.state.level); })()`));
+  await shot('desktop_tilt');
+  await ev(`document.getElementById('tilt').click()`);
+  await sleep(900); await idle();
+  check('flat view restored', await ev(`campusnav.map.getPitch() < 1 && campusnav.map.getLayoutProperty('walls-flat', 'visibility') !== 'none'`));
+
+  const ms = await ev(`(async () => { const { loadGraph, route } = await import('./js/router.js');
+    const g = loadGraph(await (await fetch('data/graph.json')).json()); const out = [];
+    for (const [a, b, sf] of [['L1-P1-10','L2-P2-28',false], ['L1-P1-52','L3-P3-03',false], ['L1-P1-14','L2-P2-41',true], ['L1-P1-10','L3-P3-03',true]]) {
+      const t0 = performance.now(); route(g, a, b, { stepFree: sf }); out.push(performance.now() - t0); }
+    return out; })()`);
+  check('fixture routes < 50 ms in the browser', ms.every((t) => t < 50), `${ms.map((t) => t.toFixed(2)).join(', ')} ms`);
+
+  // ---------- mobile 390 x 844 ----------
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await send('Emulation.setTouchEmulationEnabled', { enabled: true });
+  await open('?from=P1-70');
+  check('mobile ?from=P1-70 deep link', await ev(`campusnav.state.from?.id === 'L1-P1-70' && campusnav.state.level === 1`), await text('from-label'));
+  check('bottom sheet: full width, at bottom, <= half height', await ev(`(() => { const r = document.getElementById('panel').getBoundingClientRect();
+    return r.width === innerWidth && Math.abs(r.bottom - innerHeight) < 2 && r.height <= innerHeight * 0.5; })()`));
+  check('no horizontal overflow at 390 px', await ev(`document.documentElement.scrollWidth <= 390`));
+  await ev(`document.getElementById('handle').click()`);
+  await sleep(400);
+  check('sheet handle expands the sheet', await ev(`(() => { const p = document.getElementById('panel');
+    return p.classList.contains('open') && parseFloat(getComputedStyle(p).maxHeight) > innerHeight * 0.5; })()`));
+  await open('?from=P1-70&to=P2-28');
+  check('mobile route with steps; floor rail above sheet', await ev(`(() => { const r = document.getElementById('rail').getBoundingClientRect(),
+    p = document.getElementById('panel').getBoundingClientRect();
+    return !document.getElementById('route').hidden && document.querySelectorAll('#steps li').length >= 3 && r.bottom < p.top; })()`));
+  await shot('mobile_route');
+
+  const b = await ev(`(async () => (await (await fetch('data/levels.json')).json()).bounds)()`);
+  const outside = { latitude: b[1] - 0.0003, longitude: (b[0] + b[2]) / 2 };
+  const locate = async (expect) => {
+    await ev(`document.getElementById('locate').click()`);
+    await waitFor(`${expect}.test(document.getElementById('message').textContent)`, 8000).catch(() => {});
+    return text('message');
+  };
+  await send('Browser.grantPermissions', { origin: ORIGIN, permissions: ['geolocation'] });
+  await send('Emulation.setGeolocationOverride', { ...outside, accuracy: 8 });
+  let m = await locate('/Starting from/');
+  check('Use my location outdoors: blue dot, start at nearest L1 entrance', await ev(`campusnav.map.querySourceFeatures('me').length > 0
+    && campusnav.state.from?.node !== undefined && campusnav.state.result?.found`), m);
+  await shot('mobile_location');
+  await send('Emulation.setGeolocationOverride', { ...outside, accuracy: 250 });
+  m = await locate('/accuracy is poor/i');
+  check('poor GPS accuracy: clear message', /accuracy is poor/i.test(m), m);
+  await send('Emulation.setGeolocationOverride', { latitude: (b[1] + b[3]) / 2, longitude: (b[0] + b[2]) / 2, accuracy: 8 });
+  m = await locate('/inside the building/i');
+  check('inside the building: clear message', /inside the building/i.test(m), m);
+  await send('Browser.setPermission', { origin: ORIGIN, permission: { name: 'geolocation' }, setting: 'denied' });
+  m = await locate('/denied/i');
+  check('location permission denied: clear message', /denied/i.test(m), m);
+
+  check('no console errors or exceptions', errors.length === 0, errors.slice(0, 3).join(' || '));
+} catch (e) {
+  check('ui check ran to completion', false, e.message.split('\n')[0]);
+} finally {
+  ws?.close();
+  proc.kill();
+  await sleep(500);
+  try { rmSync(profile, { recursive: true, force: true }); } catch { /* Chrome may still hold files */ }
+}
+
+for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}${r.detail ? `  [${r.detail}]` : ''}`);
+const failed = results.filter((r) => !r.ok).length;
+console.log(`ui_check: ${results.length - failed}/${results.length} passed; screenshots in ${work}`);
+process.exit(failed ? 1 : 0);
