@@ -58,23 +58,23 @@ Out: data\levels.json, data\search.json, data\rooms.geojson,
    safety check and my approval.
 
 ## Acceptance criteria
-- [ ] Search finds all numbered rooms by number or name; selecting one
+- [x] Search finds all numbered rooms by number or name; selecting one
       switches floor and highlights the room.
-- [ ] Tapping a room on the visible floor offers Go here / Start here.
-- [ ] Desktop start can be set by search, map click or ?from= URL.
-- [ ] Routes cross floors via stairs; step-free routes use the lift between
+- [x] Tapping a room on the visible floor offers Go here / Start here.
+- [x] Desktop start can be set by search, map click or ?from= URL.
+- [x] Routes cross floors via stairs; step-free routes use the lift between
       L1 and L2; any step-free request involving L3 shows a clear
       "no step-free route" message.
-- [ ] Route line shows on the active floor; floor strip marks used floors.
-- [ ] Tilt toggle extrudes active-floor walls; flat view still works.
-- [ ] Mobile (390 px wide): bottom sheet usable; Use my location shows a
+- [x] Route line shows on the active floor; floor strip marks used floors.
+- [x] Tilt toggle extrudes active-floor walls; flat view still works.
+- [x] Mobile (390 px wide): bottom sheet usable; Use my location shows a
       blue dot outdoors; ?from=P1-70 deep link works.
-- [ ] Build QA passes: every numbered room connected in the standard profile.
-- [ ] node --test passes; each route computes in < 50 ms.
-- [ ] Raw inputs unchanged (SHA-256 check in verify.ps1).
-- [ ] Site runs from a local static server (python -m http.server) with no
+- [x] Build QA passes: every numbered room connected in the standard profile.
+- [x] node --test passes; each route computes in < 50 ms.
+- [x] Raw inputs unchanged (SHA-256 check in verify.ps1).
+- [x] Site runs from a local static server (python -m http.server) with no
       backend; README explains build, test, serve and publish.
-- [ ] Public-repo safety check run with no unresolved findings before push.
+- [x] Public-repo safety check run with no unresolved findings before push.
 
 ## Constraints
 - Stack and safety rules as in AGENTS.md. Reuse existing dependencies.
