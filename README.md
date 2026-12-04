@@ -6,6 +6,9 @@ with a step-free option and a schematic 2.5D MapLibre view. Routing runs in
 the browser; there is no backend. See [PLAN.md](PLAN.md) for scope and
 acceptance criteria.
 
+Repo: https://github.com/StefaPete/campusnav -
+Site (once published): https://stefapete.github.io/campusnav/
+
 Status: in development (PLAN.md step 1 done).
 
 ## Data

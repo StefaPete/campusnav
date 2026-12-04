@@ -47,9 +47,9 @@
 ## Data and filesystem safety
 - Build outputs go to data\ (web files), gis\qa_report.md and
   gis\edits.gpkg (first run only). Nothing else is written.
-- Repo is public (github.com/stefanpeters, MIT). Raw CAD data, the zip, the
-  PDF, gis\P_Building_indoor.gpkg and config.yaml stay gitignored.
-- Before any commit or push: run the group public-repo safety check
+- Repo is public (github.com/StefaPete/campusnav, MIT). Raw CAD data, the
+  zip, the PDF, gis\P_Building_indoor.gpkg and config.yaml stay gitignored.
+- Before any commit or push: run the public-repo safety check
   (credentials, partner data, personal info, files > 5 MB, local paths) and
   ask me. Ask before creating the GitHub repo or enabling Pages.
 - No credentials in the repo.

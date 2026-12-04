@@ -15,10 +15,10 @@ Out: data\levels.json, data\search.json, data\rooms.geojson,
      tests\router.test.mjs; scripts\verify.ps1, scripts\project_check.ps1
 
 ## Repo
-- Proposed name: campusnav-prototype (confirm before creating).
-- Public under github.com/stefanpeters, MIT licence (Stefan Peters), branch
-  main, GitHub Pages from the repo root of main.
-- Add per group standard: LICENSE, README.md (purpose, data section with
+- Repo: github.com/StefaPete/campusnav (public), MIT licence (Stefan
+  Peters), branch main, GitHub Pages from the repo root of main:
+  https://stefapete.github.io/campusnav/
+- Add: LICENSE, README.md (purpose, data section with
   sources and Box location TODO, setup, usage, licence), .gitignore,
   environment.yml (conda-forge), config.example.yaml.
 
@@ -29,8 +29,8 @@ Out: data\levels.json, data\search.json, data\rooms.geojson,
    (approved). Record SHA-256 of raw inputs in gis\raw_hashes.txt.
    STOP and report.
 2. Candidates: scripts\build_data.py --candidates writes doors_review
-   (door clusters + open seams, status=auto) and an empty connectors layer
-   to gis\edits.gpkg. Report counts per floor. STOP for QGIS review.
+   (door clusters + open seams, status=auto) and a connectors layer from
+   vertical_connectors plus proposed L2 stops to gis\edits.gpkg. Report counts per floor. STOP for QGIS review.
 3. Graph + router: build_data.py builds the visibility graph per space
    (polygon shrunk 0.3 m), vertical edges from connectors (walk 1.2 m/s,
    stairs 15 s/floor, lift 30 s + 10 s/floor), web export and QA checks;
@@ -42,6 +42,12 @@ Out: data\levels.json, data\search.json, data\rooms.geojson,
    rooms + 2 unnamed spaces (one L2, one L3); room_labels has 184 points =
    the 183 numbered rooms + P3-E02 Observation Platform, which has no
    boundary.
+   edits.gpkg review: status is auto / ok / reject; use every row except
+   reject. Fail the build if any doors_review row with a non-empty note is
+   still status=auto. Attach each proposed L2 connector stop to the nearest
+   walkable L2 space within 3 m (stair cores have no room polygon) unless its
+   point was moved or room_id was filled in by hand; list every attachment
+   in gis\qa_report.md.
 4. Web app in one batch: map with floor rail and floor strip, room fills by
    category, tilt toggle (active-floor wall extrusion), search, tap room ->
    Go here / Start here, From/To panel, route line + step list, step-free
