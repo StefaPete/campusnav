@@ -38,9 +38,9 @@ test('findRoom resolves numbers and room ids for deep links', () => {
 // Phase 2c: building search (synthetic entries: the campus building files are local only).
 const buildings = [
   { kind: 'building', code: 'P', name: 'P Building' },
-  { kind: 'building', code: 'MM', name: 'Mawson Centre' },
-  { kind: 'building', code: 'GP', name: 'Planetarium store' },
-  { kind: 'building', code: '', name: 'Sports hall' },
+  { kind: 'building', code: 'TX', name: 'Test Centre' },
+  { kind: 'building', code: 'QZ', name: 'Storage shed' },
+  { kind: 'building', code: '', name: 'Example hall' },
 ];
 
 test('exact building code ranks first: "P" -> P Building, then rooms', () => {
@@ -52,15 +52,15 @@ test('exact building code ranks first: "P" -> P Building, then rooms', () => {
 });
 
 test('code prefixes: rooms before buildings on equal rank', () => {
-  const r = search(rooms, [...buildings, { kind: 'building', code: 'PH', name: 'Physics' }], 'P', 1000);
+  const r = search(rooms, [...buildings, { kind: 'building', code: 'PX', name: 'Example lab' }], 'P', 1000);
   assert.equal(r[0].code, 'P');
-  assert.ok(r.findIndex((x) => x.code === 'PH') > r.findLastIndex((x) => !x.kind));
+  assert.ok(r.findIndex((x) => x.code === 'PX') > r.findLastIndex((x) => !x.kind));
 });
 
 test('buildings found by code (any case) and by name', () => {
-  assert.equal(search(rooms, buildings, 'mm')[0].code, 'MM');
-  assert.equal(search(rooms, buildings, 'mawson cen')[0].code, 'MM');
-  assert.ok(search(rooms, buildings, 'sports').some((x) => x.name === 'Sports hall'));
+  assert.equal(search(rooms, buildings, 'tx')[0].code, 'TX');
+  assert.equal(search(rooms, buildings, 'test cen')[0].code, 'TX');
+  assert.ok(search(rooms, buildings, 'example h').some((x) => x.name === 'Example hall'));
 });
 
 test('rooms keep their ranking next to buildings', () => {
