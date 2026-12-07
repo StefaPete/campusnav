@@ -444,6 +444,11 @@ code. No outdoor routing, no exploded floors, no 3D terrain at Mawson Lakes.
 5. Campus config: campuses.json gets enabled (scripts\app\config.yaml;
    only MAWSON_LAKES true). Disabled campuses keep their files but are not
    in the switcher or ?campus=; the switcher hides with one campus.
+   Before enabling another campus: its buildings_public.geojson has
+   overlapping raw OSM / MS footprint pairs (CITY_EAST 7, WAITE 4,
+   ROSEWORTHY 4, MAGILL 1; e.g. an OSM way inside an OSM relation, or an
+   MS footprint under an OSM way) that extrude on top of each other; fix
+   them first (MAWSON_LAKES: none).
 6. Data variants per campus (build_app_data.py, step buildings):
    - buildings.geojson (full, local, gitignored): as now plus has_indoor,
      height_src, name_src.
@@ -507,7 +512,8 @@ code. No outdoor routing, no exploded floors, no 3D terrain at Mawson Lakes.
    overlapping raw OSM / MS pairs CITY_EAST 7, MAGILL 1, WAITE 4,
    ROSEWORTHY 4 (OSM ways vs relations / MS; resolve before enabling).
    Frame rate (headless SwiftShader, 1280 x 800, z 17.6, buildings + indoor
-   + contours + 3D walls, rotating): ~21 fps.
+   + contours + 3D walls, rotating): ~21 fps; reported, warns below
+   20 fps, never fails (decision 2026-12-08).
 
 ### Acceptance criteria
 - P routes unchanged: the router fixtures plus a snapshot of seconds /
@@ -528,7 +534,8 @@ code. No outdoor routing, no exploded floors, no 3D terrain at Mawson Lakes.
   toggle; the three data modes full / public / none load without errors
   (missing files simulated with CDP Fetch; full is "not run" where the
   local file is absent); no request leaves the local origin; frame rate
-  reported (fails below 20 fps in headless software rendering).
+  reported (warns below 20 fps in headless software rendering; never
+  fails).
 - project_check: buildings_public.geojson and gis\p_anchor.json
   committable; buildings.geojson and campus-map data still blocked.
 

@@ -70,13 +70,14 @@ if (-not (Test-Path (Join-Path $root '.git'))) {
     else { Add-Result 'raw data excluded' 'PASS' 'no raw inputs or config.yaml committable' }
 
     # Phase 2 footprints: inputs, work folder, PDF renders, footprint GeoPackages incl. manual AOIs (except
-    # split_manual), lookup CSVs and the web GeoJSONs (campus-map content: blocked until the map owner agrees)
+    # split_manual), lookup CSVs, QA reports / label checks (gis/footprints/qa/: codes and names) and the web
+    # GeoJSONs (campus-map content: blocked until the map owner agrees)
     $fp = @($files | Where-Object {
-        $_ -match '^data/(campusMap_PDF|3dCityModel|DEM)/|^gis/footprints/_work/|^gis/footprints/.*\.png$|^data/campus_buildings\.geojson$|^data/campus/[^/]+/buildings\.geojson$|^data/campus_boundaries\.geojson$|^gis/footprints/lookup/.*\.csv$|^tools/' -or
+        $_ -match '^data/(campusMap_PDF|3dCityModel|DEM)/|^gis/footprints/_work/|^gis/footprints/.*\.png$|^data/campus_buildings\.geojson$|^data/campus/[^/]+/buildings\.geojson$|^data/campus_boundaries\.geojson$|^gis/footprints/lookup/.*\.csv$|^gis/footprints/qa/|^tools/' -or
         $_ -match '^gis/footprints/.*\.geojson$' -or
         ($_ -match '^gis/footprints/.*\.gpkg$' -and $_ -notmatch '_split_manual\.gpkg$') })
     if ($fp.Count) { Add-Result 'footprint data excluded' 'FAIL' ($fp -join ', ') }
-    else { Add-Result 'footprint data excluded' 'PASS' 'no map PDFs/renders, 3D model, work files, footprint gpkg or web GeoJSON committable' }
+    else { Add-Result 'footprint data excluded' 'PASS' 'no map PDFs/renders, 3D model, work files, footprint gpkg, QA reports or web GeoJSON committable' }
 
     # Phase 2c public building data (ODbL, committable): every campus file present and committable, allowed fields
     # only (no campus codes / names / statuses), OSM / MS geometry only; gis/p_anchor.json committable

@@ -66,7 +66,7 @@ if ($hasNode) {
             else {
                 $out = node tests/ui_check.mjs "http://127.0.0.1:$Port/" 2>&1 | Out-String
                 $code = $LASTEXITCODE
-                $fails = ($out -split "`r?`n" | Where-Object { $_ -like 'FAIL*' }) -join '; '
+                $fails = ($out -split "`r?`n" | Where-Object { $_ -like 'FAIL*' -or $_ -like 'WARN*' -or $_ -like 'FPS*' }) -join '; '
                 $status = switch ($code) { 0 { 'passed' } 2 { 'not run' } default { 'failed' } }
                 $detail = (Get-LastLine $out 'ui_check:|NOT RUN') -replace '; screenshots in.*', ''
                 Add-Result 'UI check (tests\ui_check.mjs)' $status "$detail $fails".Trim()

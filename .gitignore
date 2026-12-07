@@ -16,6 +16,8 @@ data/DEM/
 
 # Footprint pipeline: caches, MS tiles, page renders, crops, intermediate and final GeoPackages
 gis/footprints/_work/
+# QA reports and label checks list campus-map codes and names: blocked like the lookups
+gis/footprints/qa/
 gis/footprints/**/*.gpkg
 gis/footprints/**/*.png
 gis/footprints/**/*.geojson
