@@ -92,6 +92,15 @@ try {
     throw new Error(`timeout waiting for ${expr}`);
   };
   const idle = () => waitFor('window.campusnav && campusnav.map.loaded() && !campusnav.map.isMoving()');
+  const pressEnter = async () => {
+    for (const type of ['keyDown', 'keyUp']) {
+      await send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' ? { text: String.fromCharCode(13) } : {}) });
+    }
+  };
+  const attribFolded = `(() => { const a = document.querySelector('.maplibregl-ctrl-attrib');
+    return !!a && a.classList.contains('maplibregl-compact') && !a.classList.contains('maplibregl-compact-show'); })()`;
+  const attribOpen = `(() => { const a = document.querySelector('.maplibregl-ctrl-attrib'), l = a?.querySelector('a.about-link');
+    return !!a && a.classList.contains('maplibregl-compact-show') && !!l && l.getBoundingClientRect().width > 0; })()`;
   const shot = async (name) => {
     await sleep(400);
     const { data } = await send('Page.captureScreenshot', { format: 'png' });
@@ -338,6 +347,12 @@ try {
   check('public search: OSM names only ("P" -> P first, "mawson centre" found, campus-map name "P Building" not found)',
     pubSearch.P[0]?.[0] === 'bldg' && /^P\b/.test(pubSearch.P[0][1]) && pubSearch['mawson centre'][0]?.[0] === 'bldg'
       && !pubSearch['P Building'].some(([c]) => c === 'bldg'), JSON.stringify([pubSearch.P[0], pubSearch['mawson centre'][0]]));
+  check('desktop: compact attribution folded on load', await waitFor(attribFolded, 5000).then(() => true, () => false));
+  await ev(`document.querySelector('.maplibregl-ctrl-attrib-button').focus()`);
+  await pressEnter();
+  await sleep(300);
+  check('desktop: (i) opens the attribution by keyboard (focus + Enter)', await ev(attribOpen)
+    && await ev(`document.activeElement?.classList.contains('maplibregl-ctrl-attrib-button')`));
   check('desktop: Data & attribution link visible right of the panel', await ev(`(() => {
     const r = document.querySelector('.maplibregl-ctrl-attrib a.about-link').getBoundingClientRect();
     return r.width > 0 && r.left > document.getElementById('panel').getBoundingClientRect().right && r.right <= innerWidth; })()`));
@@ -348,6 +363,25 @@ try {
   await shot('desktop_about');
   await ev(`document.getElementById('about-close').click()`);
   check('Data & attribution note closes', await ev(`!document.getElementById('about').open`));
+  // attribution folded on load at 1920 x 1080 too (also after a campus switch); (i) click opens it, the link opens the note
+  await send('Emulation.setDeviceMetricsOverride', { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false });
+  await open('?campus=CITY_EAST');
+  check('1920 x 1080: attribution folded on load', await waitFor(attribFolded, 5000).then(() => true, () => false));
+  await shot('desktop1920_attribution_folded');
+  await ev(`(() => { const s = document.getElementById('campus'); s.value = 'WAITE'; s.dispatchEvent(new Event('change')); })()`);
+  await idle();
+  check('1920 x 1080: still folded after a campus switch', await ev(attribFolded));
+  await ev(`document.querySelector('.maplibregl-ctrl-attrib-button').click()`);
+  await sleep(300);
+  check('1920 x 1080: (i) click expands it (Data & attribution link, Buildings, ELVIS, Protomaps)', await ev(attribOpen)
+    && await ev(`(() => { const t = document.querySelector('.maplibregl-ctrl-attrib').textContent;
+      return ['Buildings © OpenStreetMap contributors, Microsoft Building Footprints (ODbL)', 'ELVIS / Geoscience Australia',
+        'DEW / Location SA', 'Protomaps'].every((x) => t.includes(x)); })()`));
+  await shot('desktop1920_attribution_open');
+  await ev(`document.querySelector('.maplibregl-ctrl-attrib a.about-link').click()`);
+  check('1920 x 1080: Data & attribution note opens from the expanded attribution', await ev(`document.getElementById('about').open`));
+  await ev(`document.getElementById('about-close').click()`);
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
   overrides.set(`${mawson}buildings_public.geojson`, 404);
   await open('');
   check('no building data: mode none, indoor map still works', await ev(`campusnav.state.campusData?.buildings === 'none'
@@ -554,9 +588,7 @@ try {
   await send('Emulation.setTouchEmulationEnabled', { enabled: true });
   await open('?from=P1-70');
   check('mobile ?from=P1-70 deep link', await ev(`campusnav.state.from?.id === 'L1-P1-70' && campusnav.state.level === 1`), await text('from-label'));
-  const collapsed = `(() => { const a = document.querySelector('.maplibregl-ctrl-attrib');
-    return !!a && a.classList.contains('maplibregl-compact') && !a.classList.contains('maplibregl-compact-show'); })()`;
-  check('mobile: compact attribution collapsed on load', await waitFor(collapsed, 5000).then(() => true, () => false));
+  check('mobile: compact attribution collapsed on load', await waitFor(attribFolded, 5000).then(() => true, () => false));
   check('bottom sheet: full width, at bottom, <= half height', await ev(`(() => { const r = document.getElementById('panel').getBoundingClientRect();
     return r.width === innerWidth && Math.abs(r.bottom - innerHeight) < 2 && r.height <= innerHeight * 0.5; })()`));
   check('no horizontal overflow at 390 px', await ev(`document.documentElement.scrollWidth <= 390`));
@@ -601,7 +633,7 @@ try {
   check('mobile public mode: buildings and P marker, attribution collapsed', await ev(`campusnav.state.campusData?.buildings === 'public'
     && campusnav.map.queryRenderedFeatures({ layers: ['campus-bldg-3d'] }).length > 5
     && campusnav.map.queryRenderedFeatures({ layers: ['campus-bldg-indoor-label'] }).length === 1`)
-    && await waitFor(collapsed, 5000).then(() => true, () => false));
+    && await waitFor(attribFolded, 5000).then(() => true, () => false));
   await shot('mobile_public_campus_view');
   await click(await pPoint());
   check('mobile public mode: P popup', await ev(`document.querySelector('.bcard h3')?.textContent === 'P'`));

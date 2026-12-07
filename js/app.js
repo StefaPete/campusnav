@@ -161,8 +161,9 @@ map.on('load', () => {
     map.on('mouseleave', id, () => { map.getCanvas().style.cursor = ''; });
   }
   map.on('zoom', updateLabels);
-  // compact attribution: MapLibre opens it on load; collapse it on phones (the (i) button reopens it)
-  if (isMobile()) map.once('idle', () => document.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show'));
+  // compact attribution: MapLibre opens it on load; folded on every screen size (the (i) button, a <summary>
+  // reachable by keyboard, opens it with the Data & attribution link)
+  map.once('idle', () => document.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show'));
 
   applyLevel();
   initFromUrl();

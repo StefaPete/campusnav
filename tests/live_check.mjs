@@ -126,6 +126,16 @@ try {
   await open('?from=P1-10&to=P3-03&stepfree=1');
   check('step-free to L3: "no step-free route" message', await ev(`/no step-free route/i.test(document.getElementById('message').textContent)`));
   await open('');
+  const folded = `(() => { const a = document.querySelector('.maplibregl-ctrl-attrib');
+    return !!a && a.classList.contains('maplibregl-compact') && !a.classList.contains('maplibregl-compact-show'); })()`;
+  check('desktop 1280 x 800: attribution folded on load', await waitFor(folded, 8000).then(() => true, () => false));
+  await ev(`document.querySelector('.maplibregl-ctrl-attrib-button').click()`);
+  await sleep(300);
+  check('desktop: (i) expands the attribution with the Data & attribution link', await ev(`(() => {
+    const a = document.querySelector('.maplibregl-ctrl-attrib'), l = a.querySelector('a.about-link'), t = a.textContent;
+    return a.classList.contains('maplibregl-compact-show') && l.getBoundingClientRect().width > 0
+      && ['Microsoft Building Footprints (ODbL)', 'ELVIS / Geoscience Australia', 'DEW / Location SA', 'Protomaps'].every((x) => t.includes(x)); })()`));
+  await shot('live_desktop_attribution_open');
   await ev(`document.querySelector('.maplibregl-ctrl-attrib a.about-link').click()`);
   check('Data & attribution note opens', await ev(`(() => { const d = document.getElementById('about'), t = d.textContent;
     return d.open && /OpenStreetMap/.test(t) && /Microsoft/.test(t) && /ELVIS/.test(t) && /DEW/.test(t); })()`));
@@ -177,6 +187,33 @@ try {
         `mode ${v.mode}, zoom ${v.zoom.toFixed(2)}, buildings ${v.bldg}${out.length ? `, clamp failed ${out.join('')}` : ''}`);
     }
   }
+
+  // ---------- 1920 x 1080: attribution folded; Phase 2e: CITY_EAST 3D terrain on / off ----------
+  await send('Emulation.setDeviceMetricsOverride', { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false });
+  await open('?campus=CITY_EAST');
+  check('desktop 1920 x 1080: attribution folded on load', await waitFor(folded, 8000).then(() => true, () => false));
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  await open('?campus=CITY_EAST');
+  await ev(`document.getElementById('tilt').click()`);
+  await sleep(900);
+  await ev(`void campusnav.map.jumpTo({ center: [138.6047, -34.9190], zoom: 18.3, pitch: 50, bearing: 0 })`);
+  await tiles();
+  const t3 = await ev(`(() => { const m = campusnav.map;
+    const f = m.querySourceFeatures('campus-bldg').find((x) => x.properties.osm_name === 'Barr Smith Library');
+    if (!f) return { terrain: !!m.getTerrain() };
+    const pts = (f.geometry.type === 'Polygon' ? [f.geometry.coordinates] : f.geometry.coordinates).flatMap((q) => q.flatMap((r) => r.slice(0, -1)));
+    const t = m.queryTerrainElevation([pts.reduce((a, q) => a + q[0], 0) / pts.length, pts.reduce((a, q) => a + q[1], 0) / pts.length]);
+    const p = f.properties;
+    return { terrain: m.getTerrain()?.source === 'dem3d', expr: JSON.stringify(m.getPaintProperty('campus-bldg-3d', 'fill-extrusion-height')).includes('roof_ahd'),
+      roof: t + Math.max(3, p.roof_ahd - p.ground_ctr_m), roof_ahd: p.roof_ahd, pitch: m.getPitch() }; })()`);
+  check('CITY_EAST 3D: terrain on, Barr Smith Library roof at roof_ahd (+-1 m)', t3.terrain && t3.expr && t3.pitch > 49.9
+    && Math.abs(t3.roof - t3.roof_ahd) < 1, `roof ${t3.roof?.toFixed(1)} m, roof_ahd ${t3.roof_ahd}`);
+  await shot('live_CITY_EAST_3d');
+  await ev(`document.getElementById('tilt').click()`);
+  await sleep(900); await idle();
+  check('CITY_EAST flat: terrain off, plain heights', await ev(`!campusnav.map.getTerrain() && campusnav.map.getPitch() < 1
+    && !JSON.stringify(campusnav.map.getPaintProperty('campus-bldg-3d', 'fill-extrusion-height')).includes('roof_ahd')`));
+  await shot('live_CITY_EAST_flat');
 
   // ---------- network ----------
   const pm = [...statuses].filter(([u]) => u.endsWith('.pmtiles'));
