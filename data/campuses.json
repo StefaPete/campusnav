@@ -23,7 +23,7 @@
    "dem_coverage": 1.0,
    "contour_interval_m": 1,
    "enabled": true,
-   "terrain_3d": false,
+   "terrain_3d": true,
    "buildings": "campus/CITY_EAST/buildings.geojson",
    "buildings_public": "campus/CITY_EAST/buildings_public.geojson",
    "contours": "campus/CITY_EAST/contours.geojson"

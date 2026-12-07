@@ -705,7 +705,7 @@ campus only. Switching campus is a view change; it clears From / To.
   (checked by reading the archive in the page); at pitch 50 reported.
 - Public files: no pair of footprints overlapping > 0.5 m2.
 - Search and routing never cross campuses; rooms only at MAWSON_LAKES.
-- 3D terrain only at WAITE; has_indoor only P.
+- 3D terrain only at WAITE (Phase 2e: + CITY_EAST); has_indoor only P.
 - Use my location: messages outside the campus / in another enabled campus.
 - verify.ps1 passes; project_check passes; no requests outside the origin.
 
@@ -722,6 +722,47 @@ campus only. Switching campus is a view change; it clears From / To.
   z11+ campus tiles exist at every sampled point, so MapLibre's lower-zoom
   tiles for the distant part are still from campus.pmtiles. No 3x basemap
   (decision 2026-12-08).
+
+## Phase 2e - City East on 3D terrain
+
+### Status (2026-12-08): implemented locally (one slice), not pushed
+
+### Objective
+3D terrain for CITY_EAST like WAITE (terrain_3d: {WAITE, CITY_EAST}); basemap,
+hillshade, contours, labels and campus buildings on the DEM when 3D is on.
+CITY_WEST not enabled (17 m relief; the same switch would work: + 0.2 MiB, no
+building sinks > 3 m). Exaggeration 1.0.
+
+### Findings (Stage A)
+- terrain_3d.pmtiles: 7.2 MiB (WAITE) -> 9.8 MiB (+ CITY_EAST, 148 tiles);
+  stays on the < 50 MB tile exemption list.
+- MapLibre 6.21 fill-extrusion on terrain: one ground elevation per feature
+  (per tile piece) at its centroid (mean of all ring vertices without the
+  closing one); flat roofs, no tilt; with base 0 the walls start 10 m below the
+  centroid ground (fills downhill gaps < 10 m). On slopes the uphill side
+  sinks by (max ground - centroid ground): up to 9.6 m at CITY_EAST (Barr
+  Smith, Horace Lamb, Hetzel; North Terrace ~37.5 m vs river terrace ~28 m).
+- Clamp / min zoom unchanged with terrain; labels sit on the terrain; no
+  route lines at CITY_EAST; frame rate at 390 x 844 (headless, software GL)
+  ~2/3 of the flat view.
+
+### Design (decision 2026-12-08: option 2 with an absolute roof level)
+- Build (buildings step, buildings.roof_ahd_campuses: [CITY_EAST]): per
+  footprint with ground_m, roof_ahd = max DEM inside + displayed height
+  (extrude_m, at least 3 m) and ground_ctr_m = DEM at MapLibre's centroid.
+  Both DEM-derived public fields (data_check, project_check). QA report:
+  uphill corrections and downhill gaps (ground_ctr_m - min DEM) >= 10 m
+  (none at CITY_EAST, max 9.5 m public).
+- App, only while 3D terrain is on: fill-extrusion-height = roof_ahd -
+  ground_ctr_m (base 0); terrain off: heights unchanged.
+- Known limit: buildings cut by tile borders get one ground per piece, so
+  the roof can step slightly between pieces.
+
+### Acceptance criteria
+- CITY_EAST tilts to 3D terrain; rendered roof (terrain at the centroid +
+  height) matches roof_ahd (ui_check: p50 < 0.5 m, p90 < 1.5 m).
+- Terrain off: plain heights. roof_ahd only at CITY_EAST; no downhill gap
+  >= 10 m. verify.ps1 passes.
 
 ## Phase 3 - Detailed building plans (stub, not started; plans expected mid-December 2026)
 ### Objective
@@ -831,6 +872,17 @@ One row per file in gis\plans\inventory.csv (local only):
 ### Stop points
 After the inventory; after the fits (residual review); after the P
 re-anchoring. Acceptance thresholds are set after the inventory.
+
+### Acceptance criteria (recorded 2026-12-08; thresholds after the inventory)
+- Topology source per indoor building: levels / building metadata carry
+  topology_src = approximated | plans. Routing from the surveyed CAD doors and
+  stairs sets plans.
+- The note "Demo: door and stair topology is approximated, not surveyed."
+  (panel, and the P line in the Data & attribution note) shows only while the
+  selected building is approximated; it is gone for buildings routed from
+  the plans. Checked in ui_check for both values.
+- Phase 2e roof_ahd (DEM max + estimated height) is replaced by the plan RLs
+  (AHD roof / top levels) for buildings with floor plans.
 
 ## Constraints
 - Stack and safety rules as in AGENTS.md. Reuse existing dependencies.

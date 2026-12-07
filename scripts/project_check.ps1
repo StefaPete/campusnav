@@ -82,7 +82,7 @@ if (-not (Test-Path (Join-Path $root '.git'))) {
     # Phase 2c public building data (ODbL, committable): every campus file present and committable, allowed fields
     # only (no campus codes / names / statuses), OSM / MS geometry only; gis/p_anchor.json committable
     $pubFields = @('src_id', 'geom_src', 'osm_name', 'floors', 'floors_src', 'height_m', 'height_src', 'ground_m',
-                   'ground_src', 'has_indoor', 'extrude_m', 'extrude_src')
+                   'ground_src', 'has_indoor', 'extrude_m', 'extrude_src', 'roof_ahd', 'ground_ctr_m')  # Phase 2e: DEM-derived
     $pubBad = @()
     $pubFiles = @(Get-ChildItem (Join-Path $root 'data\campus') -Filter buildings_public.geojson -Recurse -ErrorAction SilentlyContinue)
     foreach ($f in $pubFiles) {

@@ -381,6 +381,35 @@ try {
   check('3D toggle: terrain on (WAITE elevation from the DEM)', await ev(`campusnav.map.getTerrain()?.source === 'dem3d' && campusnav.map.getPitch() > 49.9`)
     && elev > 80 && elev < 300, `${elev?.toFixed?.(1)} m`);
   await shot('campus_WAITE_3d');
+  // Phase 2e: CITY_EAST 3D terrain; buildings extruded to roof_ahd (absolute) while terrain is on: the rendered roof
+  // (terrain at MapLibre's centroid + height) matches roof_ahd; terrain off restores the plain heights
+  await open('?campus=CITY_EAST');
+  await ev(`document.getElementById('tilt').click()`);
+  await sleep(900);
+  await ev(`void campusnav.map.jumpTo({ center: [138.6046, -34.9192], zoom: 17.5, pitch: 50, bearing: 0 })`);
+  await tilesReady();
+  const roofs = await ev(`(() => { const m = campusnav.map, seen = new Set(), d = [];
+    for (const f of m.querySourceFeatures('campus-bldg')) {
+      const p = f.properties, id = p.src_id ?? p.bldg_uid;
+      if (typeof p.roof_ahd !== 'number' || seen.has(id)) continue;
+      seen.add(id);
+      const polys = f.geometry.type === 'Polygon' ? [f.geometry.coordinates] : f.geometry.coordinates;
+      const pts = polys.flatMap((poly) => poly.flatMap((r) => r.slice(0, -1)));
+      const c = [pts.reduce((a, q) => a + q[0], 0) / pts.length, pts.reduce((a, q) => a + q[1], 0) / pts.length];
+      const t = m.queryTerrainElevation(c);
+      if (t != null) d.push(Math.abs(t + Math.max(3, p.roof_ahd - p.ground_ctr_m) - p.roof_ahd));
+    }
+    d.sort((x, y) => x - y);
+    return { n: d.length, p50: d[d.length >> 1], p90: d[Math.floor(d.length * 0.9)] }; })()`);
+  check('CITY_EAST 3D: terrain on, buildings extruded to roof_ahd (rendered roof vs roof_ahd: p50 < 0.5 m, p90 < 1.5 m)',
+    await ev(`campusnav.map.getTerrain()?.source === 'dem3d' && JSON.stringify(campusnav.map.getPaintProperty('campus-bldg-3d',
+      'fill-extrusion-height')).includes('roof_ahd')`) && roofs.n > 10 && roofs.p50 < 0.5 && roofs.p90 < 1.5,
+    `${roofs.n} buildings in view, |roof - roof_ahd| p50 ${roofs.p50?.toFixed(2)} m, p90 ${roofs.p90?.toFixed(2)} m`);
+  await shot('campus_CITY_EAST_3d');
+  await ev(`document.getElementById('tilt').click()`);
+  await sleep(900); await idle();
+  check('CITY_EAST flat: terrain off, plain building heights', await ev(`!campusnav.map.getTerrain()
+    && !JSON.stringify(campusnav.map.getPaintProperty('campus-bldg-3d', 'fill-extrusion-height')).includes('roof_ahd')`));
 
   // ---------- Phase 2d: every campus: deep link, min zoom, clamp at four edges, coarse tiles, selector, data modes ----------
   const CS = campusJson.campuses.filter((c) => c.enabled);

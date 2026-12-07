@@ -61,7 +61,7 @@ if (levels && search && graph && rooms && walls && doors) {
 // Phase 2c: public building data (committable, ODbL): per campus, OSM / MS geometry and allowed fields only;
 // the campus with the pilot has exactly one has_indoor P, the others none; Phase 2d: no overlapping footprints.
 const PUBLIC_FIELDS = new Set(['src_id', 'geom_src', 'osm_name', 'floors', 'floors_src', 'height_m', 'height_src', 'ground_m',
-  'ground_src', 'has_indoor', 'extrude_m', 'extrude_src']);
+  'ground_src', 'has_indoor', 'extrude_m', 'extrude_src', 'roof_ahd', 'ground_ctr_m']); // Phase 2e: DEM-derived
 const campusesJson = load('campuses.json');
 
 // overlap area of two footprints by point sampling (0.25 m grid, local metres): pairs with intersecting bboxes only
@@ -124,6 +124,16 @@ for (const c of campusesJson?.campuses ?? []) {
   } else {
     check(`${name}: no has_indoor (P only)`, indoor.length === 0, indoor.map((f) => f.properties.src_id).join());
   }
+  // Phase 2e: roof_ahd / ground_ctr_m only where 3D terrain uses them (CITY_EAST); roof above the centroid ground
+  const roofs = fs.filter((f) => f.properties.roof_ahd != null);
+  if (c.id === 'CITY_EAST') {
+    const bad = roofs.filter((f) => typeof f.properties.ground_ctr_m !== 'number'
+      || f.properties.roof_ahd - f.properties.ground_ctr_m < Math.max(3, f.properties.extrude_m) - 0.01);
+    check(`${name}: roof_ahd + ground_ctr_m on > 95 % of footprints, roof >= centroid ground + displayed height`,
+      roofs.length > 0.95 * fs.length && !bad.length, `${roofs.length} of ${fs.length}; bad: ${bad.slice(0, 3).map((f) => f.properties.src_id).join()}`);
+  } else {
+    check(`${name}: no roof_ahd (Phase 2e: CITY_EAST only)`, !roofs.length && !fields.has('ground_ctr_m'), `${roofs.length}`);
+  }
   const ov = overlaps(fs);
   check(`${name}: no overlapping footprints (> ${OVERLAP_M2} m2, Phase 2d overlap rule)`, ov.length === 0,
     ov.slice(0, 3).map(([a, b, m2]) => `${a} / ${b} ${m2.toFixed(1)} m2`).join('; '));
@@ -136,7 +146,8 @@ check('campuses.json: six campuses, all enabled, default MAWSON_LAKES', cs.lengt
 check('campuses.json: aoi_bbox inside bbox for every campus', cs.every((c) => Array.isArray(c.aoi_bbox) && c.aoi_bbox.length === 4
   && c.aoi_bbox[0] >= c.bbox[0] && c.aoi_bbox[1] >= c.bbox[1] && c.aoi_bbox[2] <= c.bbox[2] && c.aoi_bbox[3] <= c.bbox[3]
   && c.aoi_bbox[0] < c.aoi_bbox[2] && c.aoi_bbox[1] < c.aoi_bbox[3]));
-check('campuses.json: terrain_3d only for WAITE', cs.filter((c) => c.terrain_3d === true).map((c) => c.id).join() === 'WAITE');
+check('campuses.json: terrain_3d only for CITY_EAST and WAITE (Phase 2e)',
+  cs.filter((c) => c.terrain_3d === true).map((c) => c.id).sort().join() === 'CITY_EAST,WAITE');
 
 for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}${r.detail ? `  [${r.detail}]` : ''}`);
 const failed = results.filter((r) => !r.ok).length;

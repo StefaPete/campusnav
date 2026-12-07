@@ -21,6 +21,8 @@ Steps (--steps, default all):
             once), OSM name only, floors / heights only from OSM / MS; no codes, campus-map names or
             statuses; overlaps resolved (OSM before MS, larger before smaller; clipped, or dropped if
             < overlap_keep_min_share / _m2 remains), each change in the QA report
+            Phase 2e (buildings.roof_ahd_campuses): roof_ahd = max DEM inside + displayed height and
+            ground_ctr_m = DEM at MapLibre's centroid (the app extrudes roof_ahd - ground_ctr_m on 3D terrain)
   campuses  data/campuses.json (switcher: name, centre, bbox (aoi_dem: centre limit), aoi_bbox (AOI
             outline: min zoom), contour interval, DEM coverage, P
             z_offset_m = ground_m(P) - L1 z_floor, 0 since Phase 2c), data/dem_coverage.geojson (region ∩ DEM per campus: where
@@ -378,8 +380,55 @@ def ground(ds, geom, min_cover):
     return None, "none", round(cover, 3)
 
 
+def roof(ds, geom, extrude_m, min_m):
+    """Phase 2e: (roof_ahd, ground_ctr_m, ground_min, ground_max) or Nones. ground_ctr_m: DEM at the centroid as
+    MapLibre 6.21 computes it (fill-extrusion a_centroid: mean of all ring vertices without the closing one, per
+    polygon; largest part of a MultiPolygon); roof_ahd = max DEM inside + max(extrude_m, min_m)."""
+    from rasterio.mask import mask
+    part = max(getattr(geom, "geoms", [geom]), key=lambda q: q.area)
+    xy = np.vstack([np.asarray(r.coords)[:-1] for r in [part.exterior, *part.interiors]])
+    c = xy.mean(axis=0)
+    cz = float(next(ds.sample([tuple(c)]))[0])
+    a, _ = mask(ds, [geom], crop=True, filled=False)
+    v = a.compressed()
+    v = v[v > -1000]
+    if cz < -1000 or not len(v):
+        return None, None, None, None
+    lo, hi = float(v.min()), float(v.max())
+    return round(hi + max(float(extrude_m), min_m), 2), round(cz, 2), round(lo, 2), round(hi, 2)
+
+
+def roof_fields(cfg, ds, cid, X, label):
+    """roof_ahd + ground_ctr_m columns (null outside buildings.roof_ahd_campuses or without ground_m);
+    returns the QA summary (count, downhill gaps >= roof_gap_max_m, largest uphill correction)."""
+    E = cfg["buildings"]
+    X["roof_ahd"], X["ground_ctr_m"] = None, None
+    if cid not in E.get("roof_ahd_campuses", []):
+        return None
+    rows, gaps = [], []
+    for i, r in zip(X.index, X.itertuples()):
+        if r.ground_src != "dem":
+            continue
+        ra, gc, lo, hi = roof(ds, r.geometry, r.extrude_m, E["display_min_m"])
+        if ra is None:
+            continue
+        X.at[i, "roof_ahd"], X.at[i, "ground_ctr_m"] = ra, gc
+        rows.append((hi - gc, gc - lo))
+        if gc - lo >= E["roof_gap_max_m"]:
+            gaps.append(f"{getattr(r, 'src_id', None) or getattr(r, 'bldg_uid', '?')} ({gc - lo:.1f} m)")
+    X["roof_ahd"], X["ground_ctr_m"] = X["roof_ahd"].astype(float), X["ground_ctr_m"].astype(float)  # numbers, not strings
+    up = sorted(u for u, _ in rows)
+    s = {"n": len(rows), "of": len(X), "gaps": gaps, "up_max": round(up[-1], 1) if up else 0,
+         "up_gt1": sum(u > 1 for u in up), "up_gt3": sum(u > 3 for u in up),
+         "down_max": round(max((d for _, d in rows), default=0), 1)}
+    log.info("%s %s: roof_ahd for %d of %d (uphill correction max %.1f m, > 1 m: %d, > 3 m: %d; downhill gap max "
+             "%.1f m, >= %g m: %s)", cid, label, s["n"], s["of"], s["up_max"], s["up_gt1"], s["up_gt3"], s["down_max"],
+             E["roof_gap_max_m"], ", ".join(gaps) or "none")
+    return s
+
+
 PCOLS = ["src_id", "geom_src", "osm_name", "floors", "floors_src", "height_m", "height_src", "ground_m", "ground_src",
-         "has_indoor", "extrude_m", "extrude_src"]
+         "has_indoor", "extrude_m", "extrude_src", "roof_ahd", "ground_ctr_m"]
 PUBLIC_FLOORS = {"osm_levels", "est_ms_height", "est_osm_height"}  # floors from OSM / MS only
 
 
@@ -443,6 +492,11 @@ def resolve_overlaps(cfg, P):
     return out.drop(columns=["_o", "_a"]).sort_index(), changes
 
 
+def used(X, cols):
+    """cols without the Phase 2e roof columns where they are all null (campuses without roof_ahd)."""
+    return [c for c in cols if c not in ("roof_ahd", "ground_ctr_m") or X[c].notna().any()]
+
+
 def buildings(cfg, R):
     import rasterio
     out_dir, summ = cfg["fp"]["_paths"]["out_dir"], {}
@@ -457,9 +511,10 @@ def buildings(cfg, R):
             g = [ground(ds, geom, cfg["buildings"]["ground_min_cover"]) for geom in B.geometry]
             B["ground_m"], B["ground_src"], B["dem_cover"] = zip(*g) if g else ([], [], [])
             B = extrusion(cfg, B, cid == "MAWSON_LAKES")
+            roof_full = roof_fields(cfg, ds, cid, B, "full")
             cols = [c for c in BCOLS if c in B] + ["ground_m", "ground_src", "dem_cover", "has_indoor", "extrude_m",
-                                                  "extrude_src"]
-            B[cols + ["geometry"]].to_crs(4326).to_file(out, driver="GeoJSON",
+                                                  "extrude_src", "roof_ahd", "ground_ctr_m"]
+            B[used(B, cols) + ["geometry"]].to_crs(4326).to_file(out, driver="GeoJSON",
                                                          layer_options={"COORDINATE_PRECISION": 7, "RFC7946": "YES"})
             P, changes, dropped = public_buildings(cfg, cid, B)
             for c in changes:
@@ -468,8 +523,9 @@ def buildings(cfg, R):
             g = [ground(ds, geom, cfg["buildings"]["ground_min_cover"]) for geom in P.geometry]
             P["ground_m"], P["ground_src"], _ = zip(*g) if g else ([], [], [])
             P = extrusion(cfg, P, cid == "MAWSON_LAKES")
+            roof_pub = roof_fields(cfg, ds, cid, P, "public")
             pout = out.with_name("buildings_public.geojson")
-            P[PCOLS + ["geometry"]].to_crs(4326).to_file(pout, driver="GeoJSON",
+            P[used(P, PCOLS) + ["geometry"]].to_crs(4326).to_file(pout, driver="GeoJSON",
                                                           layer_options={"COORDINATE_PRECISION": 7, "RFC7946": "YES"})
             ov = P.sindex.query(P.geometry, predicate="intersects")
             ov = [(a, b) for a, b in ov.T if a < b and P.geometry.iloc[a].intersection(P.geometry.iloc[b]).area > 1]
@@ -485,6 +541,7 @@ def buildings(cfg, R):
                                     "kb": round(pout.stat().st_size / 1e3, 1)},
                          "extrude": {k: int(v) for k, v in B.extrude_src.value_counts().items()},
                          "extrude_campus": {k: int(v) for k, v in B[B.zone == "campus"].extrude_src.value_counts().items()},
+                         "roof": {"full": roof_full, "public": roof_pub},
                          "partial": int(((B.dem_cover < 1) & (B.ground_src == "dem")).sum()),
                          "missing": [f"{u} ({z}, DEM cover {c:.0%})" for u, z, c in zip(miss.bldg_uid, miss.zone, miss.dem_cover)]}
             log.info("%s: %d buildings, ground_m %d, partly covered %d, without ground_m %d -> %s",
@@ -560,6 +617,14 @@ def campuses(cfg, R):
         L += [f"| {k} | {v.get('extrude_campus', {}).get('height_m', 0)} | {v.get('extrude_campus', {}).get('floors', 0)} | "
               f"{v.get('extrude_campus', {}).get('default', 0)} | {v.get('extrude_campus', {}).get('indoor', 0)} | "
               f"{v.get('extrude', {}).get('default', 0)} of {v['n']} |" for k, v in bs.items()]
+        L += ["", "## Buildings on 3D terrain (Phase 2e)", "",
+              "roof_ahd = max DEM inside the footprint + displayed height; ground_ctr_m = DEM at the MapLibre centroid;"
+              " with 3D terrain on the app extrudes roof_ahd - ground_ctr_m (base 0: walls from 10 m below the centroid"
+              f" ground). The downhill gap (ground_ctr_m - min DEM) must stay < {E['roof_gap_max_m']} m.", "",
+              "| campus | variant | with roof_ahd | uphill correction max m | > 1 m | > 3 m | downhill gap max m | gaps >= limit |",
+              "|---|---|---|---|---|---|---|---|"]
+        L += [f"| {k} | {var} | {r['n']} of {r['of']} | {r['up_max']} | {r['up_gt1']} | {r['up_gt3']} | {r['down_max']} | "
+              f"{', '.join(r['gaps']) or 'none'} |" for k, v in bs.items() for var, r in v.get("roof", {}).items() if r]
         L += ["", "## Public building variant (data/campus/<ID>/buildings_public.geojson, committable, ODbL)", "",
               "Raw OSM ways / MS footprints named in ref_ids (merges and splits undone, PDF-only shapes dropped),"
               " OSM name only, floors / heights from OSM / MS only; fields: " + ", ".join(PCOLS) + ".", "",

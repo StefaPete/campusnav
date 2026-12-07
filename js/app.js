@@ -28,6 +28,12 @@ const WALL_HEIGHT_M = 3;
 const INDOOR_SWITCH_ZOOM = 17.5; // below: P as a footprint extrusion with its marker; from here: indoor layers
 const STOREY_M = 3.8, DEFAULT_FLOORS = 2; // extrusion fallback for files without extrude_m
 const MIN_EXTRUDE_M = 3;      // display only: no building drawn lower than this (data unchanged)
+const BLDG_HEIGHT = ['max', MIN_EXTRUDE_M, ['coalesce', ['get', 'extrude_m'], ['get', 'height_m'],
+  ['*', ['coalesce', ['get', 'floors'], DEFAULT_FLOORS], STOREY_M]]];
+// with 3D terrain (Phase 2e): absolute roof level roof_ahd minus the DEM at MapLibre's centroid (ground_ctr_m)
+const BLDG_HEIGHT_TERRAIN = ['case', ['all', ['==', ['typeof', ['get', 'roof_ahd']], 'number'],
+  ['==', ['typeof', ['get', 'ground_ctr_m']], 'number']],
+['max', MIN_EXTRUDE_M, ['-', ['get', 'roof_ahd'], ['get', 'ground_ctr_m']]], BLDG_HEIGHT];
 const BUILDING_ZOOM = 18.6;   // Enter building / building search: P fitted, at most this zoom
 const NAME_SOURCES = { lookup: 'campus map', osm: 'OpenStreetMap' };
 
@@ -95,8 +101,7 @@ map.on('load', () => {
   // campus buildings (file may be missing): light-grey extrusions (flat at pitch 0); the building with
   // indoor data (has_indoor) is drawn as its footprint only below INDOOR_SWITCH_ZOOM
   const indoor = ['to-boolean', ['get', 'has_indoor']];
-  const height = ['max', MIN_EXTRUDE_M, ['coalesce', ['get', 'extrude_m'], ['get', 'height_m'],
-    ['*', ['coalesce', ['get', 'floors'], DEFAULT_FLOORS], STOREY_M]]];
+  const height = BLDG_HEIGHT;
   // building view: other buildings fade to 35 %, P's extrusion fades out (zoom-driven; opacity cannot be data-driven)
   const fade = (from, to, z0, z1) => ['interpolate', ['linear'], ['zoom'], z0, from, z1, to];
   add({ id: 'campus-bldg-3d', type: 'fill-extrusion', source: 'campus-bldg', filter: ['!', indoor],
@@ -625,10 +630,14 @@ $('tilt').onclick = () => {
   applyTerrain();
   map.easeTo({ pitch: state.tilt ? TILT_PITCH : 0, bearing: state.tilt ? -20 : 0, duration: 600 });
 };
-// 3D terrain only when tilted and the campus has relief worth it (campuses.json terrain_3d)
+// 3D terrain only when tilted and the campus has relief worth it (campuses.json terrain_3d). MapLibre stands
+// each extrusion on the DEM at its centroid (walls from 10 m below it), so on slopes the uphill side sinks:
+// with terrain on, buildings with roof_ahd (Phase 2e) are extruded to that absolute roof level instead.
 function applyTerrain() {
   const on = state.tilt && CAMPUSES.get(state.campus)?.terrain_3d === true;
-  if (on !== !!map.getTerrain()) map.setTerrain(on ? { source: 'dem3d', exaggeration: 1 } : null);
+  if (on === !!map.getTerrain()) return;
+  map.setTerrain(on ? { source: 'dem3d', exaggeration: 1 } : null);
+  map.setPaintProperty('campus-bldg-3d', 'fill-extrusion-height', on ? BLDG_HEIGHT_TERRAIN : BLDG_HEIGHT);
 }
 $('contours').onclick = () => {
   state.contours = !state.contours;
