@@ -256,9 +256,26 @@ def main():
                 tf, info = icp(tf, kind, gsrc, gdst, cent, bld.area.to_numpy(), ms, G)
                 rep.update(info)
                 rep["rmse_gcp_after_icp_m"] = round(rmse(tf, gsrc, gdst)[0], 2)
+            # transform choice (README): LOO of affine and TPS side by side; TPS only if affine LOO > max_rmse_m
+            # and TPS is clearly better (< tps_better_frac of affine) -> set pdf_overrides.<pdf>.transform
+            sm = G.get("tps_smoothing", 0.0)
+            la = loo_rmse("affine", gsrc, gdst, sm)
+            lt = loo_rmse("tps", gsrc, gdst, sm) if len(gsrc) >= 6 else None
+            rep["loo_affine_m"], rep["loo_tps_m"] = (None if v is None else round(v, 2) for v in (la, lt))
+            rep["tps_suggested"] = bool(la is not None and lt is not None and la > G["max_rmse_m"]
+                                        and lt < G.get("tps_better_frac", 0.75) * la)
+            log.info("%s: LOO affine %s m, TPS %s m%s", stem, rep["loo_affine_m"], rep["loo_tps_m"],
+                     " -> TPS suggested" if rep["tps_suggested"] else "")
+            # GCP minimum per frame (warn only): min_gcp with ICP, min_gcp_sparse where ICP has < sparse_ms_matches pairs
+            pairs = max([h["pairs"] for h in rep.get("hist", [])] or [0])
+            need = G.get("min_gcp", 4) if pairs >= G.get("sparse_ms_matches", 15) else G.get("min_gcp_sparse", 6)
+            rep["ms_matches"], rep["min_gcp"] = pairs, need
+            if len(gsrc) < need:
+                log.warning("%s: %d GCPs < %d recommended (%d MS matches for ICP)", stem, len(gsrc), need, pairs)
             worst = rep.get("loo_rmse_m") or rep["rmse_gcp_m"]
             if worst > G["max_rmse_m"]:
-                log.warning("%s: RMSE %.2f m > %.1f m - check GCPs or use transform: tps", stem, worst, G["max_rmse_m"])
+                log.warning("%s: RMSE %.2f m > %.1f m - check GCPs%s", stem, worst, G["max_rmse_m"],
+                            " or use transform: tps" if rep["tps_suggested"] and kind != "tps" else "")
             f = lambda xy: tf(xy)
             bg = gpd.GeoDataFrame(bld.drop(columns="geometry"),
                                   geometry=[shapely.transform(g, f) for g in bld.geometry], crs=crs)

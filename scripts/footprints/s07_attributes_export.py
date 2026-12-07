@@ -13,8 +13,11 @@ Sources, in priority order
   (floors_src = plans).
 App / Phase 3 keys
   bldg_uid    <CAMPUS_ID>_<bldg_no> (bldg_no = map code, upper case, the style of the plans' room
-              numbers, e.g. P -> rooms P1-25); unlabelled: <CAMPUS_ID>_U<nnn>, numbered by centroid
-              (north to south, then west to east) so it is stable across re-runs of the same inputs.
+              numbers, e.g. P -> rooms P1-25); named-only (a name on the map, no code; bldg_no empty):
+              <CAMPUS_ID>_N_<SLUG OF NAME> (fpcommon.bldg_key, stable while the name is); unlabelled:
+              <CAMPUS_ID>_U<nnn>, numbered by centroid (north to south, then west to east) so it is
+              stable across re-runs of the same inputs. bldg_no is aligned with the floor-plan building
+              identifiers in Phase 3.
   shared_geom true when one map shape carries several codes (e.g. H;J): one row per code, same
               geometry, until a manual split (s04, manual/<ID>_split_manual.gpkg) separates them.
   pos_acc_m   1.5 (pos_acc_ref_m) for reference geometry (MS / confirmed*); PDF-derived:
@@ -34,7 +37,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 
-from fpcommon import aoi_path, campuses, cli, log, wd, run
+from fpcommon import aoi_path, bldg_key, campuses, cli, log, wd, run
 
 COLS = ["bldg_uid", "campus_id", "campus", "bldg_no", "bldg_name", "au_building", "shared_geom", "floors", "floors_src",
         "height_m", "height_src", "zone", "status", "geom_src", "pos_acc_m", "anchor_ok", "match_iou", "hausdorff_m",
@@ -54,32 +57,41 @@ def read_lookup(cfg, cid):
         p = d / n
         if p.exists():
             df = pd.read_csv(p, dtype=str).fillna("")
-            return {norm_code(r["bldg_no"]): r for _, r in df.iterrows()}, n
+            return {bldg_key(r["bldg_no"], r["bldg_name"]): r for _, r in df.iterrows()}, n
     return {}, None
 
 
 def explode_codes(B):
-    """one row per code; rows of a multi-code map shape share the geometry (shared_geom true)."""
+    """one row per code; rows of a multi-code map shape share the geometry (shared_geom true).
+    Named-only shapes (no code) with several names 'A;B' likewise get one row per name."""
     rows = []
     for _, r in B.iterrows():
         codes = list(dict.fromkeys(norm_code(x) for x in str(r["bldg_no"]).split(";") if norm_code(x)))
+        nm = str(r.get("bldg_name_pdf") or "")
+        names = [x.strip() for x in nm.split(";") if x.strip()] if not codes and ";" in nm else []
         for code in codes or [""]:
-            d = r.to_dict()
-            d["bldg_no"], d["shared_geom"] = code, len(codes) > 1
-            rows.append(d)
+            for name in names or [None]:
+                d = r.to_dict()
+                d["bldg_no"], d["shared_geom"] = code, len(codes) > 1 or len(names) > 1
+                if name is not None:
+                    d["bldg_name_pdf"] = name
+                rows.append(d)
     return gpd.GeoDataFrame(rows, geometry="geometry", crs=B.crs)
 
 
 def assign_uids(B, cid):
-    """<cid>_<code>; duplicates get _2, _3 (warning); unlabelled <cid>_U001.. ordered north->south, west->east."""
+    """<cid>_<code> or <cid>_N_<SLUG> (named-only); duplicates get _2, _3 (warning); unlabelled <cid>_U001..
+    ordered north->south, west->east."""
     uid = pd.Series("", index=B.index, dtype=object)
-    coded = B["bldg_no"] != ""
+    names = B["bldg_name_pdf"].fillna("") if "bldg_name_pdf" in B else pd.Series("", index=B.index)
+    key = pd.Series([bldg_key(c, n) for c, n in zip(B["bldg_no"], names)], index=B.index)
+    coded = key != ""
     seen = {}
     for k in B.index[coded]:
-        u = f"{cid}_{B.at[k, 'bldg_no']}"
+        u = f"{cid}_{key[k]}"
         seen[u] = seen.get(u, 0) + 1
         if seen[u] > 1 and not B.at[k, "shared_geom"]:
-            log.warning("%s: code %s on %d separate footprints - uid %s_%d", cid, B.at[k, "bldg_no"], seen[u], u, seen[u])
+            log.warning("%s: code / name %s on %d separate footprints - uid %s_%d", cid, key[k], seen[u], u, seen[u])
         uid[k] = u if seen[u] == 1 else f"{u}_{seen[u]}"
     c = B.geometry[~coded].centroid
     order = sorted(c.index, key=lambda k: (-round(c[k].y), round(c[k].x)))
@@ -167,15 +179,17 @@ def main():
         B["bldg_no"] = B["bldg_no_pdf"].fillna("")
         B = explode_codes(B)
         # lookup keep = no (e.g. NOT_A_BUILDING): drop the row, keep it in layer qa_dropped for QA_report.md
-        drop = B["bldg_no"].map(lambda x: x in lk and str(lk[x].get("keep", "")).strip().lower() == "no")
-        dropped = B[drop].assign(lookup_name=lambda d: d["bldg_no"].map(lambda x: lk[x]["bldg_name"]),
-                                 lookup_notes=lambda d: d["bldg_no"].map(lambda x: lk[x].get("notes", "")))
+        # lookup key: code, or N_<SLUG> of the map name for named-only buildings
+        B["lk_key"] = [bldg_key(c, n) for c, n in zip(B["bldg_no"], B["bldg_name_pdf"].fillna(""))]
+        drop = B["lk_key"].map(lambda x: x in lk and str(lk[x].get("keep", "")).strip().lower() == "no")
+        dropped = B[drop].assign(lookup_name=lambda d: d["lk_key"].map(lambda x: lk[x]["bldg_name"]),
+                                 lookup_notes=lambda d: d["lk_key"].map(lambda x: lk[x].get("notes", "")))
         B = B[~drop].copy()
         if len(dropped):
-            log.info("%s: lookup keep=no -> dropped %s", c["id"], sorted(dropped["bldg_no"]))
+            log.info("%s: lookup keep=no -> dropped %s", c["id"], sorted(dropped["lk_key"]))
         names, fl, fls, hs, hsrc = [], [], [], [], []
         for _, r in B.iterrows():
-            codes = [x for x in str(r["bldg_no"]).split(";") if x]
+            codes = [x for x in str(r["bldg_no"]).split(";") if x] or ([r["lk_key"]] if r["lk_key"] else [])
             nm = " / ".join(lk[x]["bldg_name"] for x in codes if x in lk and lk[x]["bldg_name"])
             names.append(nm or (r["bldg_name_pdf"] or ""))
             ov = next((lk[x]["floors_override"] for x in codes if x in lk and lk[x].get("floors_override")), "")
@@ -224,7 +238,7 @@ def main():
         log.info("%s: anchor_ok %d of %d campus-zone buildings; MGA copy %s (%s)", c["id"],
                  int((B.anchor_ok & (B.zone == "campus")).sum()), n_c, mga.name, crs_out)
         if len(dropped):
-            dropped[["bldg_no", "lookup_name", "lookup_notes", "status", "zone", "area_m2", "pdf_poly_id", "ref_ids",
+            dropped[["bldg_no", "lk_key", "lookup_name", "lookup_notes", "status", "zone", "area_m2", "pdf_poly_id", "ref_ids",
                      "geometry"]].to_file(out, layer="qa_dropped", driver="GPKG")
         try:
             gpd.read_file(cp, layer="qa_removed").to_file(out, layer="qa_removed", driver="GPKG")

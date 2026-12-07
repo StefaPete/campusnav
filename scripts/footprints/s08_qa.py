@@ -35,11 +35,11 @@ def open_questions(od, cid):
         for _, r in pd.read_csv(p, dtype=str).fillna("").iterrows():
             notes, dropped = r.get("notes", "").strip(), r.get("keep", "").strip().lower() == "no"
             if notes.upper().startswith("PENDING"):
-                L.append(f"- lookup `{r['bldg_no']}`: {notes}")
+                L.append(f"- lookup `{r['bldg_no'] or r['bldg_name']}`: {notes}")
             elif not r["bldg_name"].strip() and not dropped:
-                L.append(f"- lookup `{r['bldg_no']}`: no name ({p.name})")
+                L.append(f"- lookup `{r['bldg_no'] or r['bldg_name']}`: no name ({p.name})")
             elif draft and notes:
-                L.append(f"- lookup `{r['bldg_no']}`: {notes}")
+                L.append(f"- lookup `{r['bldg_no'] or r['bldg_name']}`: {notes}")
     return L + ([] if len(L) > 1 else ["- none"]) + [""]
 
 
@@ -94,13 +94,15 @@ def main():
             cz = B[B.zone == "campus"]
             L.append(f"- anchor_ok (plan georeferencing targets): {int(cz.anchor_ok.sum())} of {len(cz)} campus-zone "
                      f"buildings; shared_geom rows: {int(B['shared_geom'].sum()) if 'shared_geom' in B else 0}")
-        unl = B[(B.zone == "campus") & (B.bldg_no.fillna("") == "")]
-        if len(unl):
-            L.append(f"- ⚠ {len(unl)} campus buildings without building number (check lookup / labels)\n")
+        nocode = (B.zone == "campus") & (B.bldg_no.fillna("") == "")
+        named = nocode & B.bldg_uid.str.contains("_N_", regex=False)       # named-only (map name, no code)
+        if nocode.any():
+            L.append(f"- ⚠ {int(nocode.sum())} campus buildings without building number ({int(named.sum())} of them "
+                     f"named-only, bldg_uid <ID>_N_<NAME>; check lookup / labels)\n")
         try:
             dr = gpd.read_file(bp, layer="qa_dropped")
             L.append("\n### Dropped by lookup (keep = no)")
-            L += [f"- `{r.bldg_no}` {r.lookup_name or ''} ({r.status}, {r.area_m2:.0f} m²): {r.lookup_notes or ''}"
+            L += [f"- `{r.bldg_no or getattr(r, 'lk_key', '')}` {r.lookup_name or ''} ({r.status}, {r.area_m2:.0f} m²): {r.lookup_notes or ''}"
                   for r in dr.itertuples()]
         except Exception:
             pass

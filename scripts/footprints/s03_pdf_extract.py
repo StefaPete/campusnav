@@ -8,8 +8,9 @@ Outputs per PDF page (or per frame of a page) in _work/pdf/<stem>/ :
   fill_colours.csv/png  colour histogram incl. how many building-code labels fall inside each
   legend.csv            code -> name pairs parsed from legend/index text
   crops/                one zoomed crop per building polygon (crop_dpi) + contact sheets sheet_NN.png
-  codes_visual.csv      (written by hand / Claude: pdf_poly_id, code, confidence, note) - label
-                        source when code_regex finds no text codes (codes drawn as outlines)
+  codes_visual.csv      (written by hand / Claude: pdf_poly_id, code, name, confidence, note, px, py) -
+                        label source when code_regex finds no text codes (codes drawn as outlines);
+                        name only for named-only buildings (no code on the map; code empty)
 and per campus  out_dir/lookup/<ID>_building_lookup_draft.csv  (existing rows are kept; edit ->
 <ID>_building_lookup.csv) and out_dir/qa/<ID>_label_check.md (legend grid vs polygon grid etc.)
 
@@ -35,7 +36,7 @@ import shapely
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import polygonize
 
-from fpcommon import (campus_pdfs, campuses, cli, colour_close, find_pdf, frame_region, hex2rgb, log,
+from fpcommon import (bldg_key, campus_pdfs, campuses, cli, colour_close, find_pdf, frame_region, hex2rgb, log,
                       pdf_settings, pdf_stem, rgb2hex, run, wd)
 
 
@@ -120,7 +121,15 @@ def extract_page(cfg, pdf_path, pno: int, S: dict, frame: str | None = None):
     stem = pdf_stem(pdf_path.name, pno, frame)
     od = wd(cfg, "pdf", stem, "x").parent
     pix = page.get_pixmap(dpi=S["dpi"], alpha=False, clip=clip)
-    pix.save(od / "page.png")
+    # page.png is written only when the render changed: it may be open in the georeferencer, and GCP
+    # files refer to its pixels (a frame with GCPs must keep its render: stop instead of overwriting)
+    png, pp = pix.tobytes("png"), od / "page.png"
+    if not (pp.exists() and pp.read_bytes() == png):
+        gcp = [f for f in ("page.png.points", "page.png.aux.xml", "gcps.csv") if (od / f).exists()]
+        if pp.exists() and gcp:
+            raise SystemExit(f"{stem}: render differs from page.png but GCPs exist ({', '.join(gcp)}) - "
+                             "dpi / frame box changed? Restore them or redo the GCPs.")
+        pp.write_bytes(png)
     # region filter in pixel space: keep shapes / labels whose representative point is in the frame
     keep_area = to_px(shapely.box(clip.x0, clip.y0, clip.x1, clip.y1), s, ox, oy)
     drop_area = shapely.union_all([to_px(shapely.box(*b), s, ox, oy) for b in excl]) if excl else None
@@ -232,6 +241,8 @@ def extract_page(cfg, pdf_path, pno: int, S: dict, frame: str | None = None):
         au = []
 
     bld = merge_pieces(geoms)
+    # cut shapes at the frame: the PDF clips them visually, but their paths run on (e.g. into the grid ruler)
+    bld = gpd.GeoDataFrame(geometry=bld.geometry.intersection(keep_area)) if len(bld) else bld
     bld = bld[bld.area >= S.get("min_building_area_px", 0)].reset_index(drop=True)
     au_u = shapely.union_all(au) if au else None
     bld["au_building"] = [bool(au_u is not None and g.intersection(au_u).area >= 0.5 * g.area) for g in bld.geometry]
@@ -443,11 +454,20 @@ def apply_visual_codes(bld, vc, stem):
         log.warning("  %s: codes_visual.csv rows matching no polygon (re-read crops?): %s", stem, miss)
     for k, b in bld.iterrows():
         r = m.get(k)
+        if r is not None:       # confidence also for unlabelled reads (label check lists low / medium ones)
+            bld.at[k, "code_conf"] = str(r.get("confidence", "")).strip().lower()
         if r is not None and r["code"].strip():
             bld.at[k, "bldg_no"] = ";".join(c.strip() for c in r["code"].split(";") if c.strip())
-            bld.at[k, "code_src"], bld.at[k, "code_conf"] = "visual", r.get("confidence", "")
+            bld.at[k, "code_src"] = "visual"
+        elif r is not None and str(r.get("name", "")).strip():      # named-only building (no code on the map)
+            # several names on one shape: 'A;B' like codes H;J (s07: one row per name, shared_geom)
+            bld.at[k, "bldg_name_pdf"] = ";".join(n.strip() for n in str(r["name"]).split(";") if n.strip())
+            bld.at[k, "code_src"] = "visual_name"
     bld["n_codes"] = [len([c for c in x.split(";") if c]) for x in bld["bldg_no"]]
-    single = bld["bldg_no"].where((bld["bldg_no"] != "") & (bld["n_codes"] == 1))
+    # pieces with the same single code, or the same single name of a named-only building, dissolve
+    single = pd.Series([bldg_key(c, nm if src == "visual_name" and ";" not in nm else "") if n <= 1 else None
+                        for c, nm, n, src in zip(bld["bldg_no"], bld["bldg_name_pdf"], bld["n_codes"], bld["code_src"])],
+                       index=bld.index).replace("", None)
     grp = single.fillna(pd.Series([f"_{i}" for i in range(len(bld))], index=bld.index))
     rows = []   # explicit group + union (GeoDataFrame.dissolve(sort=False) misaligned geometry and attributes)
     for _, g in bld.groupby(grp, sort=False):
@@ -509,6 +529,9 @@ def main():
                     r = rows.setdefault(code, {"campus_id": c["id"], "bldg_no": code, "bldg_name": ""})
                     if not r["bldg_name"]:
                         r["bldg_name"] = b["bldg_name_pdf"]
+                if b.get("code_src") == "visual_name":                   # named-only: empty bldg_no
+                    for nm in filter(None, str(b["bldg_name_pdf"]).split(";")):
+                        rows.setdefault(bldg_key("", nm), {"campus_id": c["id"], "bldg_no": "", "bldg_name": nm})
         lk = write_lookup_draft(lookup_dir / f"{c['id']}_building_lookup_draft.csv", c["id"], rows)
         label_check(cfg, c, pd.concat(blds, ignore_index=True), lk)
 
@@ -520,28 +543,33 @@ LOOKUP_COLS = ["campus_id", "bldg_no", "bldg_name", "grid", "floors_override", "
 def write_lookup_draft(p, cid, rows):
     """rows found in this run are added; rows already in the draft (e.g. a transcribed legend) are kept."""
     old = pd.read_csv(p, dtype=str).fillna("") if p.exists() else pd.DataFrame(columns=LOOKUP_COLS)
-    new = pd.DataFrame([r for k, r in rows.items() if k not in set(old["bldg_no"])], columns=["campus_id", "bldg_no", "bldg_name"])
+    have = {bldg_key(c, n) for c, n in zip(old["bldg_no"], old["bldg_name"])}
+    new = pd.DataFrame([r for k, r in rows.items() if k not in have], columns=["campus_id", "bldg_no", "bldg_name"])
     df = pd.concat([old, new], ignore_index=True).fillna("")
     for col in LOOKUP_COLS:
         if col not in df.columns:
             df[col] = ""
     df["campus_id"] = cid
-    df = df[LOOKUP_COLS + [x for x in df.columns if x not in LOOKUP_COLS]].sort_values("bldg_no")
+    df = df[LOOKUP_COLS + [x for x in df.columns if x not in LOOKUP_COLS]]
+    df = df.iloc[sorted(range(len(df)), key=lambda i: bldg_key(df["bldg_no"].iat[i], df["bldg_name"].iat[i]))]
     df.to_csv(p, index=False)
     return df
 
 
 def label_check(cfg, c, bld, lk):
-    """cross-check codes against the legend: grid cell, low-confidence reads, codes without polygon,
-    university polygons without code -> out_dir/qa/<ID>_label_check.md (reviewed at Gate 3)."""
+    """cross-check codes (and names of named-only buildings) against the legend: grid cell, low-confidence
+    reads, codes without polygon, university polygons without code or name -> out_dir/qa/<ID>_label_check.md (reviewed at Gate 3)."""
     if not len(bld):
         return
-    has = bld[bld["bldg_no"] != ""]
-    # legend = named rows (transcribed / parsed); codes s03 only added from the map have no name yet
-    leg = {r["bldg_no"]: r for _, r in lk.iterrows() if r["bldg_no"] and str(r["bldg_name"]).strip()}
+    named = bld["code_src"] == "visual_name"                 # named-only buildings (no map code)
+    has = bld[(bld["bldg_no"] != "") | named]
+    # legend = named rows (transcribed / parsed); codes s03 only added from the map have no name yet;
+    # key = code, or N_<SLUG> for a named-only building (fpcommon.bldg_key)
+    leg = {bldg_key(r["bldg_no"], r["bldg_name"]): r for _, r in lk.iterrows() if str(r["bldg_name"]).strip()}
     by_code = {}
     for _, b in has.iterrows():
-        for code in b["bldg_no"].split(";"):
+        for code in (b["bldg_no"].split(";") if b["bldg_no"] else
+                     [bldg_key("", nm) for nm in str(b["bldg_name_pdf"]).split(";") if nm]):
             by_code.setdefault(code, []).append(b)
     grid_mis, not_in_leg = [], []
     for code, bs in sorted(by_code.items()):
@@ -552,18 +580,20 @@ def label_check(cfg, c, bld, lk):
         if g and not any(g in str(b["grid_cells"]).split() for b in bs):
             grid_mis.append(f"`{code}` legend {g}, polygon cells {'; '.join(b['grid_cells'] for b in bs)} "
                             f"({', '.join(b['pdf_poly_id'] for b in bs)})")
-    low = [f"`{b['pdf_poly_id']}` read `{b['bldg_no']}`" for _, b in bld[bld["code_conf"] == "low"].iterrows()]
+    low = [f"`{b['pdf_poly_id']}` {b['code_conf']}: read `{b['bldg_no'] or b['bldg_name_pdf'] or '-'}` cells {b['grid_cells']}"
+           for _, b in bld[bld["code_conf"].isin(["low", "medium"])].sort_values("code_conf").iterrows()]
     no_poly = [f"`{k}` {r['bldg_name']} ({r.get('grid', '')})" for k, r in sorted(leg.items()) if k not in by_code]
     au_nocode = [f"`{b['pdf_poly_id']}` cells {b['grid_cells']}"
-                 for _, b in bld[(bld["au_building"]) & (bld["bldg_no"] == "")].iterrows()]
+                 for _, b in bld[(bld["au_building"]) & (bld["bldg_no"] == "") & ~named].iterrows()]
     L = [f"# Label check - {c['name']} ({c['id']})\n",
          f"- polygons: {len(bld)} (university {int(bld['au_building'].sum())}, other {int((~bld['au_building']).sum())})",
-         f"- with code: {len(has)} (text {int((bld['code_src'] == 'text').sum())}, visual {int((bld['code_src'] == 'visual').sum())})",
+         f"- with code: {len(has) - int(named.sum())} (text {int((bld['code_src'] == 'text').sum())}, visual {int((bld['code_src'] == 'visual').sum())}); "
+         f"named-only (no code): {int(named.sum())}",
          f"- legend entries: {len(leg)}\n"]
     found = []
-    for title, items in (("Grid-cell mismatches (legend vs polygon)", grid_mis), ("Low-confidence reads", low),
+    for title, items in (("Grid-cell mismatches (legend vs polygon)", grid_mis), ("Low- and medium-confidence reads", low),
                          ("Codes read but not in the legend", not_in_leg), ("Legend codes with no polygon", no_poly),
-                         ("University polygons without a code", au_nocode)):
+                         ("University polygons without a code or name", au_nocode)):
         L.append(f"## {title} ({len(items)})")
         L += [f"- {x}" for x in items] or ["- none"]
         L.append("")

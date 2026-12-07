@@ -31,6 +31,27 @@ pilot is re-anchored to them; `lean_check.py` tests for lean before the plans ar
 Lookup column `keep`: empty or `yes` keeps the row, `no` drops it in s07 (e.g. NOT_A_BUILDING). Dropped
 rows go to layer `qa_dropped` and are listed in `QA_report.md`.
 
+**Labels.** `codes_visual.csv` has the columns `pdf_poly_id, code, name, confidence, note, px, py`.
+Rows are matched to polygons by `px/py` (from `crops/index.csv`), else by `pdf_poly_id`.
+- `code` is the map code. Several codes on one map shape are written `A;B` (shared_geom; Phase 3 splits them).
+- `name` is filled only for **named-only** buildings, which have a name on the map but no code (mainly
+  City East). Several names on one shape are written `Name1;Name2` and handled like `A;B`.
+- `confidence` is high, medium or low. Medium and low reads are listed in `qa/<ID>_label_check.md`.
+- In the lookup draft a named-only building has its name in `bldg_name` and an empty `bldg_no`.
+
+`bldg_uid` takes one of three forms:
+- `<ID>_<code>` for coded buildings;
+- `<ID>_N_<SLUG OF NAME>` for named-only buildings (e.g. `CITY_EAST_N_BARR_SMITH_LIBRARY`); this is
+  stable because it does not depend on centroid order;
+- `<ID>_U<nnn>` for grey unlabelled buildings, numbered north to south.
+
+**`bldg_no` is provisional.** It is aligned with the floor-plan building identifiers in Phase 3.
+Lookup rows marked `PENDING:` in `notes` need a human decision: codes that differ between the map
+glyph and the legend, or codes that are not in the legend.
+`legend_regex` is off (`'^$'`): the legends are outlined glyphs, and the regex matched map text such as
+"60 Light Square". Roseworthy's dark-grey numbered buildings (`#5d5c7a`) are added through
+`pdf_overrides.building_fills`.
+
 ---------------------------------------------------------------------------------------------------
 ## 1. Task and data
 
@@ -97,6 +118,9 @@ This is the same frame QGIS Georeferencer uses, so its GCP file applies directly
 - Fallbacks: `stroke` mode (outline-only maps) and `raster` mode (scanned maps, colour threshold,
   label holes removed).
 - Writes a draft lookup table per campus: `lookup/<ID>_building_lookup_draft.csv`.
+- Building shapes are clipped to the frame box, because some map shapes run past the map frame.
+- `page.png` is written only when the render changes. If the render differs while the frame
+  already has GCPs, s03 stops: the GCPs refer to the old pixels.
 
 **Step 04, georeferencing (one human step).** If the PDF is a GeoPDF, georeferencing is automatic.
 Otherwise:
@@ -118,6 +142,13 @@ Source order: GeoPDF > `.points` > `.aux.xml` > `gcps.csv`.
 The script fits a similarity, affine or **TPS** transform (TPS is for schematic maps). It then
 refines the fit by matching PDF centroids to MS centroids (ICP, worst 20 % trimmed), and reports
 RMSE and leave-one-out RMSE.
+- **Affine or TPS.** s04 logs the LOO RMSE of affine and of TPS (TPS needs ≥ 6 GCPs) and stores
+  `loo_affine_m`, `loo_tps_m` and `tps_suggested` in the report. Use TPS only if affine LOO is above
+  `max_rmse_m` (4 m) *and* TPS LOO is below `tps_better_frac` (0.75) × affine LOO. Then set
+  `pdf_overrides.<pdf>.transform: tps` for that frame. Mount Gambier is decided on its GCPs.
+- **GCP minimum per frame** (warning, not an error): `min_gcp` (4) where ICP has MS matches, and
+  `min_gcp_sparse` (6) where ICP has fewer than `sparse_ms_matches` (15) matches. Frames expected
+  to be sparse: the City East NWC inset, Whyalla campus and village, Mount Gambier.
 
 **Step 05, 3D city model.** Readers for CityGML, CityJSON, OGR vectors (including multipatch) and
 meshes (OBJ/glTF/PLY…). Each gives a footprint, `storeys` (from `storeysAboveGround` or similar),

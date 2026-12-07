@@ -98,6 +98,16 @@ def aoi_path(cfg, cid: str) -> Path:
     return cfg["_paths"]["aoi_dir"] / f"{cid}_AOI_boundary.gpkg"
 
 
+def bldg_key(code, name="") -> str:
+    """lookup / uid key: the map code (upper case), else N_<SLUG OF NAME> for named-only buildings
+    (e.g. 'Hawke Building' -> N_HAWKE_BUILDING), else ''."""
+    c = str(code or "").strip().upper()
+    if c:
+        return c
+    s = re.sub(r"[^A-Z0-9]+", "_", str(name or "").upper()).strip("_")
+    return f"N_{s}" if s else ""
+
+
 def pdf_stem(pdf_name: str, page: int, frame: str | None = None) -> str:
     s = re.sub(r"[^A-Za-z0-9_-]+", "_", Path(pdf_name).stem).strip("_")
     return f"{s}_p{page + 1}" + (f"_{frame}" if frame else "")

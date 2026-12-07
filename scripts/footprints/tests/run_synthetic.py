@@ -90,6 +90,14 @@ E = explode_codes(two)
 E["bldg_uid"] = assign_uids(E, "T")
 if sorted(E["bldg_uid"]) != ["T_H", "T_J", "T_K", "T_U001"] or E["shared_geom"].tolist() != [True, True, False, False]:
     fails.append(f"explode_codes / assign_uids: {E[['bldg_uid', 'shared_geom']].values.tolist()}")
+# named-only shapes: uid <cid>_N_<SLUG> from the name (not centroid order); 'A;B' names -> one row each
+nm = gpd.GeoDataFrame({"bldg_no": ["", "", ""], "bldg_name_pdf": ["Hawke Building", "Jordan;Johnson", ""]},
+                      geometry=[box(0, 0, 5, 5), box(10, 0, 15, 5), box(20, 0, 25, 5)], crs=8059)
+N = explode_codes(nm)
+N["bldg_uid"] = assign_uids(N, "T")
+if sorted(N["bldg_uid"]) != ["T_N_HAWKE_BUILDING", "T_N_JOHNSON", "T_N_JORDAN", "T_U001"] \
+        or N["shared_geom"].tolist() != [False, True, True, False]:
+    fails.append(f"named-only uids: {N[['bldg_uid', 'shared_geom']].values.tolist()}")
 S = gpd.GeoDataFrame({"bldg_no": ["h", "J"]}, geometry=[box(-1, -1, 12, 11), box(12, -1, 21, 11)], crs=8059)
 P = apply_split(two, S, "T")
 pc = {r.bldg_no: round(r.geometry.area) for r in P.itertuples()}
