@@ -14,10 +14,16 @@
     138.61166,
     -34.91426
    ],
+   "aoi_bbox": [
+    138.60122,
+    -34.92268,
+    138.60838,
+    -34.91697
+   ],
    "dem_coverage": 1.0,
    "contour_interval_m": 1,
-   "enabled": false,
-   "terrain_3d": true,
+   "enabled": true,
+   "terrain_3d": false,
    "buildings": "campus/CITY_EAST/buildings.geojson",
    "buildings_public": "campus/CITY_EAST/buildings_public.geojson",
    "contours": "campus/CITY_EAST/contours.geojson"
@@ -35,10 +41,16 @@
     138.59939,
     -34.91857
    ],
+   "aoi_bbox": [
+    138.58922,
+    -34.92626,
+    138.5961,
+    -34.92127
+   ],
    "dem_coverage": 1.0,
    "contour_interval_m": 1,
-   "enabled": false,
-   "terrain_3d": true,
+   "enabled": true,
+   "terrain_3d": false,
    "buildings": "campus/CITY_WEST/buildings.geojson",
    "buildings_public": "campus/CITY_WEST/buildings_public.geojson",
    "contours": "campus/CITY_WEST/contours.geojson"
@@ -55,6 +67,12 @@
     -34.81629,
     138.62606,
     -34.80368
+   ],
+   "aoi_bbox": [
+    138.61703,
+    -34.81358,
+    138.62278,
+    -34.80639
    ],
    "dem_coverage": 1.0,
    "contour_interval_m": 0.5,
@@ -83,10 +101,16 @@
     138.67922,
     -34.9055
    ],
+   "aoi_bbox": [
+    138.67172,
+    -34.91304,
+    138.67594,
+    -34.90819
+   ],
    "dem_coverage": 0.999,
    "contour_interval_m": 1,
-   "enabled": false,
-   "terrain_3d": true,
+   "enabled": true,
+   "terrain_3d": false,
    "buildings": "campus/MAGILL/buildings.geojson",
    "buildings_public": "campus/MAGILL/buildings_public.geojson",
    "contours": "campus/MAGILL/contours.geojson"
@@ -104,9 +128,15 @@
     138.64564,
     -34.96294
    ],
+   "aoi_bbox": [
+    138.63385,
+    -34.97224,
+    138.64235,
+    -34.96563
+   ],
    "dem_coverage": 0.987,
    "contour_interval_m": 5,
-   "enabled": false,
+   "enabled": true,
    "terrain_3d": true,
    "buildings": "campus/WAITE/buildings.geojson",
    "buildings_public": "campus/WAITE/buildings_public.geojson",
@@ -125,10 +155,16 @@
     138.69461,
     -34.52051
    ],
+   "aoi_bbox": [
+    138.67339,
+    -34.53346,
+    138.69135,
+    -34.52321
+   ],
    "dem_coverage": 1.0,
    "contour_interval_m": 1,
-   "enabled": false,
-   "terrain_3d": true,
+   "enabled": true,
+   "terrain_3d": false,
    "buildings": "campus/ROSEWORTHY/buildings.geojson",
    "buildings_public": "campus/ROSEWORTHY/buildings_public.geojson",
    "contours": "campus/ROSEWORTHY/contours.geojson"

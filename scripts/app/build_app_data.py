@@ -4,11 +4,14 @@ Steps (--steps, default all):
   regions   per app campus: region = aoi_dem (s01), unioned with the dem extent of an unreviewed
             <ID>_AOI_boundary_manual_DRAFT.gpkg if one exists (so the data still covers it after renaming)
   basemap   Protomaps extracts with go-pmtiles: overview (bbox, z0-overview_maxzoom) and campus
-            (regions + campus_buffer_m, campus_minzoom-campus_maxzoom) -> data/basemap/*.pmtiles
+            (regions + campus_buffer_m, unioned with the reachable view per campus: aoi_dem bbox + half
+            the viewport at the campus min zoom, largest over basemap.view_px; campus_minzoom-campus_maxzoom)
+            -> data/basemap/*.pmtiles
   terrain   Terrarium raster-dem from the DEMs only (read in place via /vsizip/), 512 px tiles,
             z minzoom-maxzoom; pixels outside region ∩ DEM gap-filled (raster-dem cannot be
             transparent: MapLibre decodes premultiplied pixels) -> MBTiles -> `pmtiles convert` -> data/terrain.pmtiles (tiles
-            touching region ∩ DEM: hillshade) + data/terrain_3d.pmtiles (plus a gap-filled skirt: 3D)
+            touching region ∩ DEM: hillshade) + data/terrain_3d.pmtiles (campuses with terrain_3d only,
+            plus a gap-filled skirt: 3D)
   contours  per campus within region and DEM -> data/campus/<ID>/contours.geojson
   buildings per campus footprints (gis/footprints/<ID>_buildings.gpkg, step 07) + ground_m = median DEM
             inside the footprint if the DEM covers >= ground_min_cover of it, else null (ground_src none)
@@ -16,8 +19,10 @@ Steps (--steps, default all):
             + data/campus/<ID>/buildings_public.geojson (committable, ODbL): the raw OSM ways / MS
             footprints named in ref_ids (merges and splits undone, PDF-only shapes dropped, shared ids
             once), OSM name only, floors / heights only from OSM / MS; no codes, campus-map names or
-            statuses
-  campuses  data/campuses.json (switcher: name, centre, bbox, contour interval, DEM coverage, P
+            statuses; overlaps resolved (OSM before MS, larger before smaller; clipped, or dropped if
+            < overlap_keep_min_share / _m2 remains), each change in the QA report
+  campuses  data/campuses.json (switcher: name, centre, bbox (aoi_dem: centre limit), aoi_bbox (AOI
+            outline: min zoom), contour interval, DEM coverage, P
             z_offset_m = ground_m(P) - L1 z_floor, 0 since Phase 2c), data/dem_coverage.geojson (region ∩ DEM per campus: where
             terrain and contours are elevation data) + QA report gis/footprints/qa/app_data_report.md
 usage: python build_app_data.py [--steps regions basemap terrain contours campuses]
@@ -39,6 +44,7 @@ import numpy as np
 import pandas as pd
 import pyogrio
 import shapely
+import shapely.prepared
 import yaml
 from shapely.geometry import box, mapping
 
@@ -90,6 +96,40 @@ def regions(cfg) -> gpd.GeoDataFrame:
     return g
 
 
+# --------------------------------------------------------------------------- view limits (js/limits.js)
+def merc(lon, lat):
+    """lon / lat -> Web Mercator world fraction (0..1, y down)."""
+    s = math.sin(math.radians(lat))
+    return (lon + 180) / 360, 0.5 - math.log((1 + s) / (1 - s)) / (4 * math.pi)
+
+
+def unmerc(x, y):
+    return x * 360 - 180, math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * y))))
+
+
+def min_zoom_for(bbox, w, h, tile=512):
+    """Phase 2d min zoom: the AOI bbox fills half the viewport width and height, capped where it still fits."""
+    (x0, y0), (x1, y1) = merc(bbox[0], bbox[3]), merc(bbox[2], bbox[1])
+    bw, bh = (x1 - x0) * tile, (y1 - y0) * tile
+    return min(max(math.log2(w / 2 / bw), math.log2(h / 2 / bh)), math.log2(w / bw), math.log2(h / bh))
+
+
+def view_boxes(R, view_px, tile=512):
+    """reachable view per campus (EPSG:4326 box): centre box (aoi_dem bbox) + half the viewport at the min
+    zoom, union over the viewports."""
+    out = {}
+    for r in R.itertuples():
+        cb = gpd.GeoSeries([r.geometry], crs=7854).to_crs(4326).total_bounds
+        ab = gpd.GeoSeries([r.boundary], crs=7854).to_crs(4326).total_bounds
+        (x0, y0), (x1, y1) = merc(cb[0], cb[3]), merc(cb[2], cb[1])
+        boxes = []
+        for w, h in view_px:
+            s = tile * 2 ** min_zoom_for(ab, w, h, tile)
+            boxes.append(box(*unmerc(x0 - w / 2 / s, y1 + h / 2 / s), *unmerc(x1 + w / 2 / s, y0 - h / 2 / s)))
+        out[r.campus_id] = box(*shapely.union_all(boxes).bounds)
+    return out
+
+
 # --------------------------------------------------------------------------- basemap
 def basemap(cfg, R):
     b, out = cfg["basemap"], cfg["data_dir"] / "basemap"
@@ -99,6 +139,11 @@ def basemap(cfg, R):
     subprocess.run([cli, "extract", src, str(out / "overview.pmtiles"), f"--bbox={bb}",
                     "--minzoom=0", f"--maxzoom={b['overview_maxzoom']}"], check=True)
     reg = R.geometry.buffer(b["campus_buffer_m"]).simplify(20).to_crs(4326).union_all()
+    views = view_boxes(R, b["view_px"])
+    reg = shapely.union_all([reg, *views.values()])
+    for cid, v in views.items():
+        log.info("%s: reachable view %s (%.1f x %.1f km)", cid, [round(c, 4) for c in v.bounds],
+                 *(d / 1e3 for d in np.ptp(np.array(gpd.GeoSeries([v], crs=4326).to_crs(7854).iloc[0].exterior.coords), axis=0)))
     rp = scratch(cfg) / "campus_region.geojson"
     rp.write_text(json.dumps({"type": "Feature", "properties": {}, "geometry": mapping(reg)}), encoding="utf-8")
     subprocess.run([cli, "extract", src, str(out / "campus.pmtiles"), f"--region={rp}",
@@ -200,10 +245,14 @@ def terrain(cfg, R):
     n = t["tile_size"]
     cov = dem_coverage(cfg["fp"], 7854)
     area = gpd.GeoSeries([R.geometry.union_all().intersection(cov)], crs=7854).to_crs(3857).iloc[0]
-    skirt = {z: area.buffer(min(t["skirt_m"] * 2 ** (t["maxzoom"] - z), t["skirt_max_m"]) / math.cos(math.radians(35)))
+    # 3D terrain only for the campuses with terrain_3d (Phase 2d: WAITE)
+    r3d = R[R.campus_id.map(lambda c: cfg.get("terrain_3d", {}).get(c, False))]
+    a3d = gpd.GeoSeries([r3d.geometry.union_all().intersection(cov)], crs=7854).to_crs(3857).iloc[0]
+    skirt = {z: a3d.buffer(min(t["skirt_m"] * 2 ** (t["maxzoom"] - z), t["skirt_max_m"]) / math.cos(math.radians(35)))
              for z in range(t["minzoom"], t["maxzoom"] + 1)}
+    log.info("terrain_3d: %s", ", ".join(r3d.campus_id) or "none")
     vrt = gdal.Open(dem_vrt(cfg))
-    fill = fill_surface(vrt, area, skirt[t["minzoom"]].bounds, t)
+    fill = fill_surface(vrt, area, shapely.union_all([area, skirt[t["minzoom"]]]).bounds, t)
     ll = gpd.GeoSeries([area], crs=3857).to_crs(4326).total_bounds
     meta = {"name": "campusnav terrain", "format": "png", "type": "baselayer", "minzoom": t["minzoom"],
             "maxzoom": t["maxzoom"], "bounds": ",".join(f"{v:.6f}" for v in ll),
@@ -214,7 +263,8 @@ def terrain(cfg, R):
     cnt = {k: 0 for k in dbs}
     m = t["fill_margin_px"]                     # tiles computed with a margin: gap fill matches across seams
     for z in range(t["minzoom"], t["maxzoom"] + 1):
-        for x, y in tiles_for(skirt[z], z):
+        sk = shapely.prepared.prep(skirt[z])
+        for x, y in sorted(set(tiles_for(skirt[z], z)) | set(tiles_for(area, z))):
             b = tile_bounds(z, x, y)
             px = (b[2] - b[0]) / n
             bb = (b[0] - m * px, b[1] - m * px, b[2] + m * px, b[3] + m * px)
@@ -226,7 +276,8 @@ def terrain(cfg, R):
             valid = inside & (h > -1000)
             out = gap_fill(h, f, valid, px * math.cos(math.radians(35)), t["fill_blend_m"])[m:m + n, m:m + n]
             png = terrarium(out)
-            for k in ("terrain", "terrain_3d") if valid[m:m + n, m:m + n].any() else ("terrain_3d",):
+            to = (("terrain",) if valid[m:m + n, m:m + n].any() else ()) + (("terrain_3d",) if sk.intersects(box(*b)) else ())
+            for k in to:
                 dbs[k].execute("INSERT INTO tiles VALUES (?, ?, ?, ?)", (z, x, 2 ** z - 1 - y, png))
                 cnt[k] += 1
         log.info("terrain z%d: %s tiles so far", z, cnt)
@@ -357,7 +408,36 @@ def public_buildings(cfg, cid, B):
                          "height_m": r.height_m if ms_h else None, "height_src": r.height_src if ms_h else "",
                          "geometry": geom}
     P = gpd.GeoDataFrame(list(rows.values()), geometry="geometry", crs=7854)
-    return P, dropped
+    return resolve_overlaps(cfg, P) + (dropped,)
+
+
+def resolve_overlaps(cfg, P):
+    """Phase 2d overlap rule: OSM before MS, larger before smaller; each next footprint minus the union of the
+    ones kept (parts < 1 m2 removed), dropped if < overlap_keep_min_share of it or < overlap_keep_min_m2 remains.
+    Returns (P without overlaps, changes)."""
+    E = cfg["buildings"]
+    P = P.assign(_o=(P.geom_src != "OSM").astype(int), _a=-P.area).sort_values(["_o", "_a", "src_id"])
+    kept, geoms, changes = [], [], []
+    for i, r in zip(P.index, P.itertuples()):
+        g = shapely.make_valid(r.geometry)
+        hit = [j for j, k in enumerate(geoms) if k.intersects(g) and k.intersection(g).area > 0.01]
+        if hit:
+            d = shapely.make_valid(g.difference(shapely.union_all([geoms[j] for j in hit])))
+            parts = [q for q in getattr(d, "geoms", [d]) if q.geom_type == "Polygon" and q.area >= 1]
+            d = shapely.union_all(parts) if parts else shapely.Polygon()
+            against = ", ".join(P.src_id.iloc[kept[j]] for j in hit)
+            if d.area < E["overlap_keep_min_share"] * g.area or d.area < E["overlap_keep_min_m2"]:
+                changes.append({"src_id": r.src_id, "action": "dropped", "area_m2": round(g.area, 1),
+                                "kept_m2": round(d.area, 1), "against": against})
+                continue
+            changes.append({"src_id": r.src_id, "action": "clipped", "area_m2": round(g.area, 1),
+                            "kept_m2": round(d.area, 1), "against": against})
+            g = d
+        kept.append(P.index.get_loc(i))
+        geoms.append(g)
+    out = P.iloc[kept].copy()
+    out["geometry"] = geoms
+    return out.drop(columns=["_o", "_a"]).sort_index(), changes
 
 
 def buildings(cfg, R):
@@ -378,7 +458,10 @@ def buildings(cfg, R):
                                                   "extrude_src"]
             B[cols + ["geometry"]].to_crs(4326).to_file(out, driver="GeoJSON",
                                                          layer_options={"COORDINATE_PRECISION": 7, "RFC7946": "YES"})
-            P, dropped = public_buildings(cfg, cid, B)
+            P, changes, dropped = public_buildings(cfg, cid, B)
+            for c in changes:
+                log.info("%s: overlap %s %s (%.1f -> %.1f m2, against %s)", cid, c["action"], c["src_id"],
+                         c["area_m2"], c["kept_m2"], c["against"])
             g = [ground(ds, geom, cfg["buildings"]["ground_min_cover"]) for geom in P.geometry]
             P["ground_m"], P["ground_src"], _ = zip(*g) if g else ([], [], [])
             P = extrusion(cfg, P, cid == "MAWSON_LAKES")
@@ -395,7 +478,7 @@ def buildings(cfg, R):
                          "public": {"n": len(P), "osm": int((P.geom_src == "OSM").sum()), "ms": int((P.geom_src == "MS").sum()),
                                     "dropped_no_ref": dropped, "overlaps": len(ov), "osm_name": int((P.osm_name != "").sum()),
                                     "floors": int(P.floors.notna().sum()), "height": int(P.height_m.notna().sum()),
-                                    "default": int((P.extrude_src == "default").sum()),
+                                    "default": int((P.extrude_src == "default").sum()), "overlap_fix": changes,
                                     "kb": round(pout.stat().st_size / 1e3, 1)},
                          "extrude": {k: int(v) for k, v in B.extrude_src.value_counts().items()},
                          "extrude_campus": {k: int(v) for k, v in B[B.zone == "campus"].extrude_src.value_counts().items()},
@@ -438,10 +521,11 @@ def campuses(cfg, R):
         e = {"id": r.campus_id, "name": cfg["names"][r.campus_id],
              "center": [round(c.x, 6), round(c.y, 6)],
              "bbox": [round(v, 5) for v in ll.total_bounds],
+             "aoi_bbox": [round(v, 5) for v in gpd.GeoSeries([r.boundary], crs=7854).to_crs(4326).total_bounds],
              "dem_coverage": round(1 - gap.area / r.geometry.area, 3),
              "contour_interval_m": cfg["contours"]["interval_m"][r.campus_id],
              "enabled": r.campus_id in cfg["enabled_campuses"],
-             "terrain_3d": cfg.get("terrain_3d", {}).get(r.campus_id, True),
+             "terrain_3d": cfg.get("terrain_3d", {}).get(r.campus_id, False),
              "buildings": f"campus/{r.campus_id}/buildings.geojson",
              "buildings_public": f"campus/{r.campus_id}/buildings_public.geojson",
              "contours": f"campus/{r.campus_id}/contours.geojson"}
@@ -481,6 +565,12 @@ def campuses(cfg, R):
         L += [f"| {k} | {p['n']} | {p['osm']} | {p['ms']} | {p['dropped_no_ref']} | {p['osm_name']} | {p['floors']} | "
               f"{p['height']} | {p['default']} | {p['overlaps']} | {p['kb']} |"
               for k, v in bs.items() if (p := v.get('public'))]
+        L += ["", "### Overlap rule (Phase 2d)", "",
+              "OSM before MS, larger before smaller; each next footprint minus the ones kept; dropped if less than"
+              f" {E['overlap_keep_min_share']:.0%} or {E['overlap_keep_min_m2']} m2 of it remains.", "",
+              "| campus | footprint | action | area m2 | kept m2 | overlapped |", "|---|---|---|---|---|---|"]
+        L += [f"| {k} | {c['src_id']} | {c['action']} | {c['area_m2']} | {c['kept_m2']} | {c['against']} |"
+              for k, v in bs.items() for c in v.get("public", {}).get("overlap_fix", [])]
     doc = {"default": cfg["default_campus"], "campuses": out,
            "attribution": {"basemap": "© OpenStreetMap contributors, Protomaps",
                            "terrain": "Elevation: ELVIS / Geoscience Australia; © Government of South Australia (DEW / Location SA)"}}

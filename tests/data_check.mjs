@@ -59,10 +59,50 @@ if (levels && search && graph && rooms && walls && doors) {
 }
 
 // Phase 2c: public building data (committable, ODbL): per campus, OSM / MS geometry and allowed fields only;
-// the enabled campus with the pilot has exactly one has_indoor P.
+// the campus with the pilot has exactly one has_indoor P, the others none; Phase 2d: no overlapping footprints.
 const PUBLIC_FIELDS = new Set(['src_id', 'geom_src', 'osm_name', 'floors', 'floors_src', 'height_m', 'height_src', 'ground_m',
   'ground_src', 'has_indoor', 'extrude_m', 'extrude_src']);
 const campusesJson = load('campuses.json');
+
+// overlap area of two footprints by point sampling (0.25 m grid, local metres): pairs with intersecting bboxes only
+const OVERLAP_M2 = 0.5, STEP = 0.25;
+function rings(g) { return g.type === 'Polygon' ? [g.coordinates] : g.coordinates; }
+function inside(polys, x, y) {
+  let hit = false;
+  for (const poly of polys) {
+    let inPoly = false;
+    for (const ring of poly) {
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const [xi, yi] = ring[i], [xj, yj] = ring[j];
+        if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inPoly = !inPoly;
+      }
+    }
+    hit ||= inPoly;
+  }
+  return hit;
+}
+function overlaps(fs) {
+  const lat0 = fs[0]?.geometry && rings(fs[0].geometry)[0][0][0][1];
+  const kx = 111320 * Math.cos((lat0 * Math.PI) / 180), ky = 110574;
+  const items = fs.map((f) => {
+    const polys = rings(f.geometry).map((poly) => poly.map((ring) => ring.map(([x, y]) => [x * kx, y * ky])));
+    const pts = polys.flat(2);
+    return { id: f.properties.src_id, polys, b: [Math.min(...pts.map((p) => p[0])), Math.min(...pts.map((p) => p[1])),
+      Math.max(...pts.map((p) => p[0])), Math.max(...pts.map((p) => p[1]))] };
+  });
+  const out = [];
+  for (let i = 0; i < items.length; i++) {
+    for (let j = i + 1; j < items.length; j++) {
+      const A = items[i], B = items[j];
+      const x0 = Math.max(A.b[0], B.b[0]), y0 = Math.max(A.b[1], B.b[1]), x1 = Math.min(A.b[2], B.b[2]), y1 = Math.min(A.b[3], B.b[3]);
+      if (x0 >= x1 || y0 >= y1) continue;
+      let n = 0;
+      for (let x = x0 + STEP / 2; x < x1; x += STEP) for (let y = y0 + STEP / 2; y < y1; y += STEP) n += inside(A.polys, x, y) && inside(B.polys, x, y);
+      if (n * STEP * STEP > OVERLAP_M2) out.push([A.id, B.id, n * STEP * STEP]);
+    }
+  }
+  return out;
+}
 for (const c of campusesJson?.campuses ?? []) {
   const name = c.buildings_public;
   let pub = null, size = 0;
@@ -81,8 +121,22 @@ for (const c of campusesJson?.campuses ?? []) {
   if (c.pilot) {
     check(`${name}: exactly one has_indoor P`, indoor.length === 1 && indoor[0].properties.has_indoor === 'P'
       && indoor[0].properties.src_id === 'OSM:way/80334987', indoor.map((f) => f.properties.src_id).join());
+  } else {
+    check(`${name}: no has_indoor (P only)`, indoor.length === 0, indoor.map((f) => f.properties.src_id).join());
   }
+  const ov = overlaps(fs);
+  check(`${name}: no overlapping footprints (> ${OVERLAP_M2} m2, Phase 2d overlap rule)`, ov.length === 0,
+    ov.slice(0, 3).map(([a, b, m2]) => `${a} / ${b} ${m2.toFixed(1)} m2`).join('; '));
 }
+
+// Phase 2d: all six app campuses enabled; aoi_bbox (min zoom) inside bbox (centre limit); 3D terrain WAITE only
+const cs = campusesJson?.campuses ?? [];
+check('campuses.json: six campuses, all enabled, default MAWSON_LAKES', cs.length === 6 && cs.every((c) => c.enabled === true)
+  && campusesJson.default === 'MAWSON_LAKES', cs.map((c) => `${c.id}:${c.enabled}`).join(' '));
+check('campuses.json: aoi_bbox inside bbox for every campus', cs.every((c) => Array.isArray(c.aoi_bbox) && c.aoi_bbox.length === 4
+  && c.aoi_bbox[0] >= c.bbox[0] && c.aoi_bbox[1] >= c.bbox[1] && c.aoi_bbox[2] <= c.bbox[2] && c.aoi_bbox[3] <= c.bbox[3]
+  && c.aoi_bbox[0] < c.aoi_bbox[2] && c.aoi_bbox[1] < c.aoi_bbox[3]));
+check('campuses.json: terrain_3d only for WAITE', cs.filter((c) => c.terrain_3d === true).map((c) => c.id).join() === 'WAITE');
 
 for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}${r.detail ? `  [${r.detail}]` : ''}`);
 const failed = results.filter((r) => !r.ok).length;

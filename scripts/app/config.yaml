@@ -7,9 +7,9 @@ pmtiles_cli: ../../tools/bin/pmtiles.exe        # go-pmtiles (gitignored; README
 # campuses shown in the app (WHYALLA and MOUNT_GAMBIER excluded)
 app_campuses: [CITY_EAST, CITY_WEST, MAWSON_LAKES, MAGILL, WAITE, ROSEWORTHY]
 default_campus: MAWSON_LAKES                    # P Building pilot
-# Phase 2c: campuses switched on in the app (the others keep their files; enable later by config)
-enabled_campuses: [MAWSON_LAKES]
-terrain_3d: {MAWSON_LAKES: false}                # 3D terrain on tilt (default true); Mawson Lakes: ~4 m relief
+# Phase 2d: all app campuses switched on (selector)
+enabled_campuses: [CITY_EAST, CITY_WEST, MAWSON_LAKES, MAGILL, WAITE, ROSEWORTHY]
+terrain_3d: {WAITE: true}                        # 3D terrain on tilt (default false; Phase 2d: WAITE only)
 
 basemap:
   # Protomaps daily build (OSM, ODbL). Extracts read it by HTTP range requests (network only at build time).
@@ -17,7 +17,10 @@ basemap:
   date: "20261207"
   overview_bbox: [138.40, -35.25, 138.95, -34.45]   # Greater Adelaide incl. Roseworthy / Gawler
   overview_maxzoom: 10
-  campus_buffer_m: 1500        # campus extract region = aoi_dem + this
+  campus_buffer_m: 1500        # campus extract region = aoi_dem + this ...
+  # ... + the reachable view per campus (Phase 2d): centre box (aoi_dem bbox) + half the viewport at the campus
+  # min zoom (js/limits.js minZoomFor, AOI bbox), largest over these viewports (w, h in px)
+  view_px: [[2560, 1440], [1920, 1080], [390, 844]]
   campus_minzoom: 11
   campus_maxzoom: 15
 
@@ -35,6 +38,10 @@ terrain:
   skirt_max_m: 30000           # ... doubling per zoom level out, capped here
 
 buildings:
+  # public variant overlap rule (Phase 2d): OSM before MS, larger before smaller; each next footprint minus
+  # the ones kept, dropped if less than this share or area remains
+  overlap_keep_min_share: 0.5
+  overlap_keep_min_m2: 10
   ground_min_cover: 0.5        # ground_m only if the DEM covers >= this fraction of the footprint
   # extrusion (Phase 2c): height_m (MS / OSM) > floors x storey_height_m > default_floors x storey_height_m;
   # the building with indoor data (has_indoor) uses the indoor top (data/levels.json)

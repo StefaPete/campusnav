@@ -66,7 +66,10 @@ building the raw OSM way or MS footprint named in its `ref_ids` (merged
 shapes split back into their OSM ways, split shapes back to one way,
 PDF-only shapes dropped), the OSM `name`, floors only from OSM
 `building:levels` or estimated from OSM / MS heights, `ground_m` from the
-DEM and `has_indoor` (P, from the indoor outline). Fields: `src_id`,
+DEM and `has_indoor` (P, from the indoor outline). Overlaps are resolved:
+OSM before MS, larger before smaller, each next footprint clipped to what
+is not yet covered, dropped if less than half (or 10 m2) remains; changes
+listed in the app-data QA report. Fields: `src_id`,
 `geom_src`, `osm_name`, `floors`, `floors_src`, `height_m`, `height_src`,
 `ground_m`, `ground_src`, `has_indoor`, `extrude_m`, `extrude_src`
 (checked by `tests\data_check.mjs` and `scripts\project_check.ps1`). Which

@@ -9,6 +9,10 @@
   campuses (campus AOI + 100 m buffer; campus, bldg_no, bldg_name, floors) and
   one <CAMPUS>_AOI_boundary.gpkg per campus, built by scripts\footprints\.
   The campus map PDF is authoritative where sources disagree.
+- Phase 2d (PLAN.md): all app campuses with a campus selector and per-campus
+  map limits. Permanent design rule: no navigation between campuses, now or
+  later. Routing only within one campus; search covers the selected campus
+  only.
 - PLAN.md acceptance criteria are the definition of done. No extra features
   (no exploded-floor view, no indoor positioning, no booking data).
 

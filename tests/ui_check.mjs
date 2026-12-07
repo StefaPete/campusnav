@@ -181,8 +181,8 @@ try {
   const enabled = campusJson.campuses.filter((c) => c.enabled).map((c) => c.id);
   check('only enabled campuses offered; switcher hidden with one', await ev(`(() => { const s = document.getElementById('campus');
     return s.options.length === ${enabled.length} && s.hidden === ${enabled.length < 2}; })()`), enabled.join(', '));
-  await open('?campus=WAITE');
-  check('disabled campus in ?campus= is ignored', await ev(`campusnav.state.campus === '${campusJson.default}'`));
+  await open('?campus=NOWHERE');
+  check('unknown campus in ?campus= is ignored', await ev(`campusnav.state.campus === '${campusJson.default}'`));
   const mode = await ev(`campusnav.state.campusData?.buildings`);
   const hasBldg = mode === 'full'; // local only: campus codes and names (not run where the file is absent)
   check(`building data mode: ${mode}`, ['full', 'public'].includes(mode));
