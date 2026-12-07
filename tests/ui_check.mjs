@@ -34,7 +34,8 @@ const errors = [];
 const external = new Set();   // any request not to the local origin (Network domain: page and workers)
 const missingBuildings = []; // 404 for campus buildings files: expected while they are unpublished
 const check = (name, ok, detail = '') => results.push({ name, ok: !!ok, detail });
-// test-only responses (CDP Fetch): URL suffix -> body; e.g. campuses.json with every campus enabled
+// test-only responses (CDP Fetch): URL suffix -> body (200) or a status number; e.g. campuses.json with every
+// campus enabled, or 404 for buildings.geojson to simulate the published site (public building data only)
 const overrides = new Map();
 let ws;
 
@@ -57,12 +58,14 @@ try {
       errors.push(`console.${p.type}: ${p.args.map((a) => a.value ?? a.description).join(' ')}`);
     }
     if (msg.method === 'Log.entryAdded' && p.entry.level === 'error') {
-      if (/\/buildings\.geojson$/.test(p.entry.url ?? '') && /404/.test(p.entry.text)) missingBuildings.push(p.entry.url);
+      if (/\/buildings(_public)?\.geojson$/.test(p.entry.url ?? '') && /404/.test(p.entry.text)) missingBuildings.push(p.entry.url);
       else errors.push(`${p.entry.text} ${p.entry.url ?? ''}`);
     }
     if (msg.method === 'Fetch.requestPaused') {
       const body = [...overrides].find(([suffix]) => p.request.url.split('?')[0].endsWith(suffix))?.[1];
       if (body === undefined) send('Fetch.continueRequest', { requestId: p.requestId });
+      else if (typeof body === 'number') send('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: body,
+        responseHeaders: [{ name: 'Content-Type', value: 'text/plain' }], body: Buffer.from('simulated').toString('base64') });
       else send('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: 200,
         responseHeaders: [{ name: 'Content-Type', value: 'application/json' }], body: Buffer.from(body).toString('base64') });
     }
@@ -179,7 +182,9 @@ try {
     return s.options.length === ${enabled.length} && s.hidden === ${enabled.length < 2}; })()`), enabled.join(', '));
   await open('?campus=WAITE');
   check('disabled campus in ?campus= is ignored', await ev(`campusnav.state.campus === '${campusJson.default}'`));
-  const hasBldg = await ev(`campusnav.state.campusData?.buildings === true`);
+  const mode = await ev(`campusnav.state.campusData?.buildings`);
+  const hasBldg = mode === 'full'; // local only: campus codes and names (not run where the file is absent)
+  check(`building data mode: ${mode}`, ['full', 'public'].includes(mode));
   await ev(`(async () => { const r = (await (await fetch('data/search.json')).json()).find((x) => x.number === 'P1-10');
     campusnav.map.jumpTo({ center: [r.lon, r.lat], zoom: 16 }); })()`);
   await tilesReady();
@@ -267,6 +272,82 @@ try {
   await ev(`void campusnav.map.jumpTo({ zoom: 19 })`);
   await tilesReady();
 
+  // ---------- frame rate: all layers on (buildings, indoor, contours, 3D walls), rotating ----------
+  await ev(`(async () => { const r = (await (await fetch('data/search.json')).json()).find((x) => x.number === 'P1-10');
+    campusnav.map.jumpTo({ center: [r.lon, r.lat], zoom: 17.6 }); })()`);
+  await ev(`document.getElementById('contours').click()`);
+  await ev(`document.getElementById('tilt').click()`);
+  await sleep(900); await tilesReady();
+  const fps = await ev(`(async () => { const m = campusnav.map; let n = 0; const on = () => n++; m.on('render', on);
+    const t0 = performance.now(); m.easeTo({ bearing: m.getBearing() + 90, duration: 3000, easing: (t) => t });
+    await new Promise((r) => m.once('moveend', r)); m.off('render', on); return n / ((performance.now() - t0) / 1000); })()`);
+  check('frame rate with all layers on >= 20 fps (headless, software rendering)', fps >= 20, `${fps.toFixed(1)} fps`);
+  await ev(`document.getElementById('tilt').click()`);
+  await ev(`document.getElementById('contours').click()`);
+  await sleep(900); await idle();
+
+  // ---------- public building data (published site): buildings.geojson missing -> buildings_public.geojson ----------
+  const bFetch = [{ urlPattern: '*buildings*.geojson*', requestStage: 'Request' }, { urlPattern: '*campuses.json*', requestStage: 'Request' }];
+  const mawson = '/data/campus/MAWSON_LAKES/';
+  overrides.set(`${mawson}buildings.geojson`, 404);
+  await send('Fetch.enable', { patterns: bFetch });
+  const publicView = async () => {
+    await open('');
+    await ev(`(async () => { const r = (await (await fetch('data/search.json')).json()).find((x) => x.number === 'P1-10');
+      campusnav.map.jumpTo({ center: [r.lon, r.lat], zoom: 16 });
+      if (innerWidth < 700) campusnav.map.panBy([0, document.getElementById('panel').offsetHeight / 2], { duration: 0 }); })()`);
+    await tilesReady();
+  };
+  await publicView();
+  check('public mode: buildings_public.geojson loaded when buildings.geojson is missing', await ev(`campusnav.state.campusData?.buildings === 'public'`),
+    await ev(`JSON.stringify(campusnav.state.campusData)`));
+  check('public mode: extrusions, OSM-name labels, P marker; no campus codes in the data', await ev(`(() => {
+    const q = (l) => campusnav.map.queryRenderedFeatures({ layers: [l] });
+    const f = campusnav.map.querySourceFeatures('campus-bldg');
+    return q('campus-bldg-3d').length > 5 && q('campus-bldg-label').length > 3 && q('campus-bldg-indoor-label').length === 1
+      && f.length > 0 && f.every((x) => !('bldg_no' in x.properties) && !('bldg_name' in x.properties) && 'src_id' in x.properties); })()`));
+  await shot('desktop_public_campus_view');
+  const pubHit = await ev(`(() => { const m = campusnav.map;
+    for (const f of m.queryRenderedFeatures({ layers: ['campus-bldg-3d'] })) {
+      if (!f.properties.osm_name) continue;
+      const g = f.geometry, ring = (g.type === 'Polygon' ? g.coordinates : g.coordinates[0])[0];
+      const c = ring.reduce((a, p) => [a[0] + p[0] / ring.length, a[1] + p[1] / ring.length], [0, 0]), p = m.project(c);
+      const top = m.queryRenderedFeatures([p.x, p.y], { layers: ['campus-bldg-3d', 'campus-bldg-indoor'] })[0];
+      if (top?.properties.src_id === f.properties.src_id && p.x > 440 && p.x < 1150 && p.y > 120 && p.y < 700)
+        return [p.x, p.y, f.properties.osm_name];
+    } return null; })()`);
+  if (pubHit) await click(pubHit);
+  check('public popup: OSM name, floors "estimated", footprint source, no codes', !!pubHit && await ev(`(() => {
+    const c = document.querySelector('.bcard'); return c?.querySelector('h3').textContent === ${JSON.stringify(pubHit?.[2] ?? '')}
+      && /estimated/.test(c.querySelector('.floors').textContent) && /Footprint: (OpenStreetMap|Microsoft)/.test(c.textContent)
+      && !/Name: campus map/.test(c.textContent); })()`), await ev(`document.querySelector('.bcard')?.innerText.replace(/\\s+/g, ' ')`));
+  await shot('desktop_public_popup');
+  await click(await pPoint());
+  check('public mode: P popup with Enter building', await ev(`document.querySelector('.bcard h3')?.textContent === 'P' && !!document.querySelector('.bcard .enter')`));
+  const pubSearch = await ev(`(() => { const i = document.getElementById('q'); const out = {};
+    for (const q of ['P', 'mawson centre', 'P Building']) { i.value = q; i.dispatchEvent(new Event('input'));
+      out[q] = [...document.querySelectorAll('#results li')].map((li) => [li.className, li.innerText.replace(/\\s+/g, ' ').trim()]); }
+    i.value = ''; i.dispatchEvent(new Event('input')); return out; })()`);
+  check('public search: OSM names only ("P" -> P first, "mawson centre" found, campus-map name "P Building" not found)',
+    pubSearch.P[0]?.[0] === 'bldg' && /^P\b/.test(pubSearch.P[0][1]) && pubSearch['mawson centre'][0]?.[0] === 'bldg'
+      && !pubSearch['P Building'].some(([c]) => c === 'bldg'), JSON.stringify([pubSearch.P[0], pubSearch['mawson centre'][0]]));
+  check('desktop: Data & attribution link visible right of the panel', await ev(`(() => {
+    const r = document.querySelector('.maplibregl-ctrl-attrib a.about-link').getBoundingClientRect();
+    return r.width > 0 && r.left > document.getElementById('panel').getBoundingClientRect().right && r.right <= innerWidth; })()`));
+  check('Data & attribution: link in the attribution opens the note (OSM / Protomaps, MS ODbL, ELVIS / DEW)', await ev(`(() => {
+    document.querySelector('.maplibregl-ctrl-attrib a.about-link').click(); const d = document.getElementById('about');
+    const t = d.textContent, ok = d.open && /OpenStreetMap/.test(t) && /Protomaps/.test(t) && /Microsoft/.test(t) && /ODbL/.test(t)
+      && /ELVIS/.test(t) && /DEW/.test(t); return ok; })()`));
+  await shot('desktop_about');
+  await ev(`document.getElementById('about-close').click()`);
+  check('Data & attribution note closes', await ev(`!document.getElementById('about').open`));
+  overrides.set(`${mawson}buildings_public.geojson`, 404);
+  await open('');
+  check('no building data: mode none, indoor map still works', await ev(`campusnav.state.campusData?.buildings === 'none'
+    && campusnav.map.queryRenderedFeatures({ layers: ['rooms-fill'] }).length > 20`));
+  await send('Fetch.disable');
+  overrides.clear();
+
   // ---------- all campuses (Phase 2b), served test-only with every campus enabled ----------
   overrides.set('/data/campuses.json', JSON.stringify({ ...campusJson, campuses: campusJson.campuses.map((c) => ({ ...c, enabled: true })) }));
   await send('Fetch.enable', { patterns: [{ urlPattern: '*campuses.json*', requestStage: 'Request' }] });
@@ -280,8 +361,8 @@ try {
         && m.queryRenderedFeatures({ layers: ['earth-c', 'earth-o', 'landuse-c', 'roads-c'] }).length > 0
         && m.isSourceLoaded('dem') && m.querySourceFeatures('contours').length > 0; })()`));
     // building files are local only (unpublished): if present they render, if missing nothing breaks
-    check(`campus ${id}: buildings ${await ev(`campusnav.state.campusData?.buildings ? 'loaded' : 'missing, handled'`)}`,
-      await ev(`campusnav.state.campusData?.contours === true && (!campusnav.state.campusData.buildings
+    check(`campus ${id}: buildings ${await ev(`campusnav.state.campusData?.buildings`)}`,
+      await ev(`campusnav.state.campusData?.contours === true && (campusnav.state.campusData.buildings === 'none'
         || campusnav.map.querySourceFeatures('campus-bldg').length > 0)`), await ev(`JSON.stringify(campusnav.state.campusData)`));
     await shot(`campus_${id}`);
   }
@@ -352,6 +433,29 @@ try {
         && campusnav.map.queryRenderedFeatures({ layers: ['rooms-fill'] }).length > 20; })()`));
     await shot('mobile_building_view');
   }
+  overrides.set(`${mawson}buildings.geojson`, 404);
+  await send('Fetch.enable', { patterns: bFetch });
+  await publicView();
+  check('mobile public mode: buildings and P marker, attribution collapsed', await ev(`campusnav.state.campusData?.buildings === 'public'
+    && campusnav.map.queryRenderedFeatures({ layers: ['campus-bldg-3d'] }).length > 5
+    && campusnav.map.queryRenderedFeatures({ layers: ['campus-bldg-indoor-label'] }).length === 1`)
+    && await waitFor(collapsed, 5000).then(() => true, () => false));
+  await shot('mobile_public_campus_view');
+  await click(await pPoint());
+  check('mobile public mode: P popup', await ev(`document.querySelector('.bcard h3')?.textContent === 'P'`));
+  await shot('mobile_public_popup');
+  await ev(`document.querySelector('.maplibregl-ctrl-attrib-button').click()`);
+  await sleep(300);
+  check('mobile: (i) opens the attribution with the Data & attribution link', await ev(`(() => {
+    const a = document.querySelector('.maplibregl-ctrl-attrib a.about-link'); return !!a && a.getBoundingClientRect().width > 0; })()`));
+  await ev(`document.querySelector('.maplibregl-ctrl-attrib a.about-link').click()`);
+  check('mobile: Data & attribution note fits the screen', await ev(`(() => { const r = document.getElementById('about').getBoundingClientRect();
+    return document.getElementById('about').open && r.left >= 0 && r.right <= innerWidth; })()`));
+  await shot('mobile_about');
+  await ev(`document.getElementById('about-close').click()`);
+  await send('Fetch.disable');
+  overrides.clear();
+  await open('?from=P1-70&to=P2-28'); // location checks below replace the start of this route
 
   const b = await ev(`(async () => (await (await fetch('data/levels.json')).json()).bounds)()`);
   const outside = { latitude: b[1] - 0.0003, longitude: (b[0] + b[2]) / 2 };

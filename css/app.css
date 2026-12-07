@@ -111,6 +111,19 @@ header .sub { color: var(--muted); font-size: 13px; }
 .bcard .btns { margin-top: 8px; }
 #results li.bldg b { min-width: 2.2em; }
 
+/* expanded attribution: wrap within the map area right of the panel (its first item is the Data & attribution link) */
+@media (min-width: 701px) {
+  .maplibregl-ctrl-bottom-right .maplibregl-ctrl-attrib.maplibregl-compact-show { max-width: calc(100vw - var(--panel-w) - 80px); }
+}
+
+/* Data & attribution dialog */
+#about { max-width: min(480px, calc(100vw - 32px)); border: 0; border-radius: 12px; padding: 16px 20px;
+  box-shadow: 0 4px 24px rgb(0 0 0 / 25%); font-size: 14px; }
+#about::backdrop { background: rgb(0 0 0 / 30%); }
+#about h2 { margin: 0 0 8px; font-size: 17px; }
+#about ul { margin: 0 0 12px; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }
+#about button { border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 6px 14px; }
+
 /* Mobile: panel becomes a bottom sheet */
 @media (max-width: 700px) {
   #panel {

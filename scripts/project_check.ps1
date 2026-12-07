@@ -78,6 +78,27 @@ if (-not (Test-Path (Join-Path $root '.git'))) {
     if ($fp.Count) { Add-Result 'footprint data excluded' 'FAIL' ($fp -join ', ') }
     else { Add-Result 'footprint data excluded' 'PASS' 'no map PDFs/renders, 3D model, work files, footprint gpkg or web GeoJSON committable' }
 
+    # Phase 2c public building data (ODbL, committable): every campus file present and committable, allowed fields
+    # only (no campus codes / names / statuses), OSM / MS geometry only; gis/p_anchor.json committable
+    $pubFields = @('src_id', 'geom_src', 'osm_name', 'floors', 'floors_src', 'height_m', 'height_src', 'ground_m',
+                   'ground_src', 'has_indoor', 'extrude_m', 'extrude_src')
+    $pubBad = @()
+    $pubFiles = @(Get-ChildItem (Join-Path $root 'data\campus') -Filter buildings_public.geojson -Recurse -ErrorAction SilentlyContinue)
+    foreach ($f in $pubFiles) {
+        $rel = 'data/campus/' + $f.Directory.Name + '/buildings_public.geojson'
+        if ($files -notcontains $rel) { $pubBad += "$rel (not committable)"; continue }
+        $j = Get-Content -LiteralPath $f.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+        $keys = @($j.features | ForEach-Object { $_.properties.PSObject.Properties.Name } | Sort-Object -Unique)
+        $extra = @($keys | Where-Object { $pubFields -notcontains $_ })
+        $src = @($j.features | Where-Object { @('OSM', 'MS') -notcontains $_.properties.geom_src })
+        if ($extra.Count) { $pubBad += "$rel extra fields: $($extra -join ' ')" }
+        if ($src.Count) { $pubBad += "$rel $($src.Count) features not OSM / MS" }
+    }
+    if ($files -notcontains 'gis/p_anchor.json') { $pubBad += 'gis/p_anchor.json not committable' }
+    if (-not $pubFiles.Count) { Add-Result 'public building data' 'WARN' 'no data/campus/<ID>/buildings_public.geojson (run build_app_data.py --steps buildings)' }
+    elseif ($pubBad.Count) { Add-Result 'public building data' 'FAIL' ($pubBad -join '; ') }
+    else { Add-Result 'public building data' 'PASS' "$($pubFiles.Count) buildings_public.geojson (OSM / MS, allowed fields) and gis/p_anchor.json committable" }
+
     # Phase 2b tile archives (published, PLAN.md Phase 2b): explicit exemption list, each < 50 MB
     $tileExempt = @('data/basemap/overview.pmtiles', 'data/basemap/campus.pmtiles', 'data/terrain.pmtiles', 'data/terrain_3d.pmtiles')
     $size = { (Get-Item -LiteralPath (Join-Path $root $args[0])).Length }

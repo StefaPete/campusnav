@@ -45,18 +45,40 @@ acceptance criteria.
   accessibility decisions.
 - Web outputs in `data\` are EPSG:4326 and published with the site.
 
-**Published vs local only (Phase 2 / 2b, complete):**
+**Published vs local only (Phase 2 / 2b / 2c):**
 
 | Published in the repo | Local only (gitignored, backed up in Box) |
 |---|---|
+| Public building footprints `data\campus\<ID>\buildings_public.geojson`: raw OpenStreetMap ways and Microsoft footprints, OSM names, heights / floors estimated from OSM / MS (ODbL 1.0, see below) | Full building data with campus codes and names `data\campus\<ID>\buildings.geojson` (the app uses it when present) |
+| `gis\p_anchor.json` (P re-anchor transform; reference footprint © OpenStreetMap contributors, ODbL) | Anchor review layers `gis\qa\p_anchor_review.gpkg` |
 | Base map `data\basemap\` (© OpenStreetMap contributors, ODbL; Protomaps) | Campus building data derived from the campus maps: `data\campus\<ID>\buildings.geojson` (incl. `ground_m`), `data\campus_buildings.geojson`, `gis\footprints\*_buildings*.gpkg` |
 | Terrain `data\terrain*.pmtiles`, contours `data\campus\<ID>\contours.geojson`, `data\dem_coverage.geojson` (ELVIS / Geoscience Australia; © Government of South Australia (DEW / Location SA)) | Building codes and names: `gis\footprints\lookup\*.csv` |
 | `data\campuses.json` (campus list, bbox, centre) and the P Building pilot data | Campus boundaries: `gis\footprints\AOI\*_AOI_boundary_manual.gpkg`, `data\campus_boundaries.geojson` |
 
 Why: building footprints, codes, names and the manual AOIs are derived from
 the campus map PDFs, whose owner has not yet agreed to publication. The app
-works without the local-only files (base map, terrain and contours still
-load). Whyalla and Mount Gambier are out of scope for this app.
+loads `buildings.geojson` if present, else `buildings_public.geojson` (the
+published site: OSM names, no codes, floors marked "estimated"), else no
+campus buildings; base map, terrain, contours and the indoor map always load.
+
+`buildings_public.geojson` holds no campus-map content: for each footprint
+building the raw OSM way or MS footprint named in its `ref_ids` (merged
+shapes split back into their OSM ways, split shapes back to one way,
+PDF-only shapes dropped), the OSM `name`, floors only from OSM
+`building:levels` or estimated from OSM / MS heights, `ground_m` from the
+DEM and `has_indoor` (P, from the indoor outline). Fields: `src_id`,
+`geom_src`, `osm_name`, `floors`, `floors_src`, `height_m`, `height_src`,
+`ground_m`, `ground_src`, `has_indoor`, `extrude_m`, `extrude_src`
+(checked by `tests\data_check.mjs` and `scripts\project_check.ps1`). Which
+buildings are included follows the campus footprint selection (campus AOI +
+100 m buffer); the AOI polygon itself is not published.
+
+Building data licence: the footprints are © OpenStreetMap contributors and
+Microsoft Global ML Building Footprints, both under the Open Database
+Licence (ODbL 1.0); `buildings_public.geojson` is a derived database under
+ODbL 1.0 (share-alike; attribution as below). Attribution, also in the app
+(attribution control and its "Data & attribution" note):
+> Buildings © OpenStreetMap contributors, Microsoft Building Footprints (ODbL) Whyalla and Mount Gambier are out of scope for this app.
 
 ## Setup
 Create a conda env from `environment.yml` (or reuse any env with geopandas,
@@ -162,6 +184,7 @@ QA: `gis\footprints\qa\app_data_report.md` (DEM gaps per campus, sizes).
 | Sprites (`data\basemap\sprites\grayscale*`) | same commit | MIT (derived from tangrams/icons) | same |
 | go-pmtiles CLI (`tools\bin\`, build only, gitignored) | v1.31.2 | BSD-3-Clause | https://github.com/protomaps/go-pmtiles |
 | pmtiles.js (`vendor\pmtiles\`) | 4.5.0 | BSD-3-Clause | npm `pmtiles` |
+| Building footprints (`data\campus\<ID>\buildings_public.geojson`) | OSM via Overpass and Microsoft Global ML Building Footprints tiles, fetched by `scripts\footprints\` (Phase 2) | ODbL 1.0 | https://www.openstreetmap.org/copyright, https://github.com/microsoft/GlobalMLBuildingFootprints |
 | Elevation (`data\terrain*.pmtiles`, `data\campus\<ID>\contours.geojson`) | DEMs in `data\DEM\` (0.5 m, AHD), obtained via ELVIS | ELVIS terms of use; no licence restriction for this use | ELVIS (Elevation Information System, Geoscience Australia / Digital Earth Australia); custodian DEW / Location SA |
 
 Elevation sources: LiDAR DEMs obtained via ELVIS (Elevation Information

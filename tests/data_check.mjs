@@ -58,6 +58,32 @@ if (levels && search && graph && rooms && walls && doors) {
   `${doors.features.length} features`);
 }
 
+// Phase 2c: public building data (committable, ODbL): per campus, OSM / MS geometry and allowed fields only;
+// the enabled campus with the pilot has exactly one has_indoor P.
+const PUBLIC_FIELDS = new Set(['src_id', 'geom_src', 'osm_name', 'floors', 'floors_src', 'height_m', 'height_src', 'ground_m',
+  'ground_src', 'has_indoor', 'extrude_m', 'extrude_src']);
+const campusesJson = load('campuses.json');
+for (const c of campusesJson?.campuses ?? []) {
+  const name = c.buildings_public;
+  let pub = null, size = 0;
+  try { size = statSync(file(name)).size; pub = JSON.parse(readFileSync(file(name), 'utf8')); } catch { /* reported below */ }
+  if (!pub) { check(`${name}: present and parses`, false); continue; }
+  const [w, s, e, n] = c.bbox, pad = 0.01; // ~1 km: footprints may reach past the campus bbox (100 m buffer)
+  const fs = pub.features;
+  const fields = new Set(fs.flatMap((f) => Object.keys(f.properties)));
+  const extra = [...fields].filter((k) => !PUBLIC_FIELDS.has(k));
+  const indoor = fs.filter((f) => f.properties.has_indoor);
+  check(`${name}: allowed fields only, OSM / MS geometry, in the campus bbox, < 5 MB`, fs.length > 0 && !extra.length
+    && fs.every((f) => ['OSM', 'MS'].includes(f.properties.geom_src) && ['Polygon', 'MultiPolygon'].includes(f.geometry.type)
+      && f.geometry.coordinates.flat(f.geometry.type === 'Polygon' ? 1 : 2).every(([x, y]) => x > w - pad && x < e + pad && y > s - pad && y < n + pad))
+    && size < 5 * 1024 * 1024,
+  `${fs.length} footprints, ${(size / 1024).toFixed(0)} kB${extra.length ? `; extra fields: ${extra.join(', ')}` : ''}`);
+  if (c.pilot) {
+    check(`${name}: exactly one has_indoor P`, indoor.length === 1 && indoor[0].properties.has_indoor === 'P'
+      && indoor[0].properties.src_id === 'OSM:way/80334987', indoor.map((f) => f.properties.src_id).join());
+  }
+}
+
 for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}${r.detail ? `  [${r.detail}]` : ''}`);
 const failed = results.filter((r) => !r.ok).length;
 console.log(`data_check: ${results.length - failed}/${results.length} passed`);

@@ -13,6 +13,10 @@ Steps (--steps, default all):
   buildings per campus footprints (gis/footprints/<ID>_buildings.gpkg, step 07) + ground_m = median DEM
             inside the footprint if the DEM covers >= ground_min_cover of it, else null (ground_src none)
             -> data/campus/<ID>/buildings.geojson (LOCAL ONLY, gitignored: campus-map derived)
+            + data/campus/<ID>/buildings_public.geojson (committable, ODbL): the raw OSM ways / MS
+            footprints named in ref_ids (merges and splits undone, PDF-only shapes dropped, shared ids
+            once), OSM name only, floors / heights only from OSM / MS; no codes, campus-map names or
+            statuses
   campuses  data/campuses.json (switcher: name, centre, bbox, contour interval, DEM coverage, P
             z_offset_m = ground_m(P) - L1 z_floor, 0 since Phase 2c), data/dem_coverage.geojson (region ∩ DEM per campus: where
             terrain and contours are elevation data) + QA report gis/footprints/qa/app_data_report.md
@@ -32,6 +36,8 @@ from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
+import pandas as pd
+import pyogrio
 import shapely
 import yaml
 from shapely.geometry import box, mapping
@@ -318,6 +324,42 @@ def ground(ds, geom, min_cover):
     return None, "none", round(cover, 3)
 
 
+PCOLS = ["src_id", "geom_src", "osm_name", "floors", "floors_src", "height_m", "height_src", "ground_m", "ground_src",
+         "has_indoor", "extrude_m", "extrude_src"]
+PUBLIC_FLOORS = {"osm_levels", "est_ms_height", "est_osm_height"}  # floors from OSM / MS only
+
+
+def public_buildings(cfg, cid, B):
+    """Raw OSM / MS footprints referenced by the campus buildings (ref_ids), deduplicated; EPSG:7854."""
+    wd = cfg["fp"]["_paths"]["work_dir"]
+    og = wd / "osm" / f"{cid}_osm_levels.gpkg"  # osm_buildings + osm_lookup (OSM ways fetched by id, s05)
+    o = pd.concat([gpd.read_file(og, layer=l)[["osm_id", "name", "geometry"]] for l in ("osm_buildings", "osm_lookup")
+                   if l in pyogrio.list_layers(og)[:, 0]]).drop_duplicates("osm_id").to_crs(7854).set_index("osm_id")
+    m = gpd.read_file(wd / "ms" / f"{cid}_ms.gpkg", layer="ms").to_crs(7854).set_index("ms_id")
+    rows, dropped = {}, 0
+    for r in B.itertuples():
+        refs = [x.strip() for x in str(r.ref_ids or "").split(";") if x.strip() and x.strip() != "None"]
+        dropped += not refs
+        for ref in refs:
+            if ref in rows:
+                continue  # merged / split / shared: each raw footprint once
+            if ref.startswith("OSM:") and ref[4:] in o.index:
+                src, geom, name = "OSM", o.geometry[ref[4:]], o["name"][ref[4:]]
+            elif ref in m.index:
+                src, geom, name = "MS", m.geometry[ref], ""
+            else:
+                log.warning("%s: %s not in the OSM / MS caches - skipped", cid, ref)
+                continue
+            fl = r.floors if r.floors_src in PUBLIC_FLOORS and r.floors == r.floors else None
+            ms_h = r.height_src in ("ms_estimate", "osm") and r.height_m == r.height_m
+            rows[ref] = {"src_id": ref, "geom_src": src, "osm_name": name if isinstance(name, str) else "",
+                         "floors": fl, "floors_src": r.floors_src if fl else "",
+                         "height_m": r.height_m if ms_h else None, "height_src": r.height_src if ms_h else "",
+                         "geometry": geom}
+    P = gpd.GeoDataFrame(list(rows.values()), geometry="geometry", crs=7854)
+    return P, dropped
+
+
 def buildings(cfg, R):
     import rasterio
     out_dir, summ = cfg["fp"]["_paths"]["out_dir"], {}
@@ -336,8 +378,25 @@ def buildings(cfg, R):
                                                   "extrude_src"]
             B[cols + ["geometry"]].to_crs(4326).to_file(out, driver="GeoJSON",
                                                          layer_options={"COORDINATE_PRECISION": 7, "RFC7946": "YES"})
+            P, dropped = public_buildings(cfg, cid, B)
+            g = [ground(ds, geom, cfg["buildings"]["ground_min_cover"]) for geom in P.geometry]
+            P["ground_m"], P["ground_src"], _ = zip(*g) if g else ([], [], [])
+            P = extrusion(cfg, P, cid == "MAWSON_LAKES")
+            pout = out.with_name("buildings_public.geojson")
+            P[PCOLS + ["geometry"]].to_crs(4326).to_file(pout, driver="GeoJSON",
+                                                          layer_options={"COORDINATE_PRECISION": 7, "RFC7946": "YES"})
+            ov = P.sindex.query(P.geometry, predicate="intersects")
+            ov = [(a, b) for a, b in ov.T if a < b and P.geometry.iloc[a].intersection(P.geometry.iloc[b]).area > 1]
+            log.info("%s: public %d footprints (OSM %d, MS %d) from %d buildings (%d without OSM / MS ref dropped), "
+                     "%d overlapping pairs, %.0f kB -> %s", cid, len(P), (P.geom_src == "OSM").sum(),
+                     (P.geom_src == "MS").sum(), len(B), dropped, len(ov), pout.stat().st_size / 1e3, pout.name)
             miss = B[B.ground_src == "none"]
             summ[cid] = {"n": len(B), "ground": int((B.ground_src == "dem").sum()),
+                         "public": {"n": len(P), "osm": int((P.geom_src == "OSM").sum()), "ms": int((P.geom_src == "MS").sum()),
+                                    "dropped_no_ref": dropped, "overlaps": len(ov), "osm_name": int((P.osm_name != "").sum()),
+                                    "floors": int(P.floors.notna().sum()), "height": int(P.height_m.notna().sum()),
+                                    "default": int((P.extrude_src == "default").sum()),
+                                    "kb": round(pout.stat().st_size / 1e3, 1)},
                          "extrude": {k: int(v) for k, v in B.extrude_src.value_counts().items()},
                          "extrude_campus": {k: int(v) for k, v in B[B.zone == "campus"].extrude_src.value_counts().items()},
                          "partial": int(((B.dem_cover < 1) & (B.ground_src == "dem")).sum()),
@@ -384,6 +443,7 @@ def campuses(cfg, R):
              "enabled": r.campus_id in cfg["enabled_campuses"],
              "terrain_3d": cfg.get("terrain_3d", {}).get(r.campus_id, True),
              "buildings": f"campus/{r.campus_id}/buildings.geojson",
+             "buildings_public": f"campus/{r.campus_id}/buildings_public.geojson",
              "contours": f"campus/{r.campus_id}/contours.geojson"}
         if r.campus_id == "MAWSON_LAKES":
             e["pilot"] = {"building": "P", "ground_m": pg, "z_offset_m": None if pg is None else round(pg - z1, 2),
@@ -413,6 +473,14 @@ def campuses(cfg, R):
         L += [f"| {k} | {v.get('extrude_campus', {}).get('height_m', 0)} | {v.get('extrude_campus', {}).get('floors', 0)} | "
               f"{v.get('extrude_campus', {}).get('default', 0)} | {v.get('extrude_campus', {}).get('indoor', 0)} | "
               f"{v.get('extrude', {}).get('default', 0)} of {v['n']} |" for k, v in bs.items()]
+        L += ["", "## Public building variant (data/campus/<ID>/buildings_public.geojson, committable, ODbL)", "",
+              "Raw OSM ways / MS footprints named in ref_ids (merges and splits undone, PDF-only shapes dropped),"
+              " OSM name only, floors / heights from OSM / MS only; fields: " + ", ".join(PCOLS) + ".", "",
+              "| campus | footprints | OSM | MS | buildings without OSM / MS ref (dropped) | with OSM name | floors |"
+              " height_m | default height | overlapping pairs | kB |", "|---|---|---|---|---|---|---|---|---|---|---|"]
+        L += [f"| {k} | {p['n']} | {p['osm']} | {p['ms']} | {p['dropped_no_ref']} | {p['osm_name']} | {p['floors']} | "
+              f"{p['height']} | {p['default']} | {p['overlaps']} | {p['kb']} |"
+              for k, v in bs.items() if (p := v.get('public'))]
     doc = {"default": cfg["default_campus"], "campuses": out,
            "attribution": {"basemap": "© OpenStreetMap contributors, Protomaps",
                            "terrain": "Elevation: ELVIS / Geoscience Australia; © Government of South Australia (DEW / Location SA)"}}

@@ -19,6 +19,7 @@
    "enabled": false,
    "terrain_3d": true,
    "buildings": "campus/CITY_EAST/buildings.geojson",
+   "buildings_public": "campus/CITY_EAST/buildings_public.geojson",
    "contours": "campus/CITY_EAST/contours.geojson"
   },
   {
@@ -39,6 +40,7 @@
    "enabled": false,
    "terrain_3d": true,
    "buildings": "campus/CITY_WEST/buildings.geojson",
+   "buildings_public": "campus/CITY_WEST/buildings_public.geojson",
    "contours": "campus/CITY_WEST/contours.geojson"
   },
   {
@@ -59,6 +61,7 @@
    "enabled": true,
    "terrain_3d": false,
    "buildings": "campus/MAWSON_LAKES/buildings.geojson",
+   "buildings_public": "campus/MAWSON_LAKES/buildings_public.geojson",
    "contours": "campus/MAWSON_LAKES/contours.geojson",
    "pilot": {
     "building": "P",
@@ -85,6 +88,7 @@
    "enabled": false,
    "terrain_3d": true,
    "buildings": "campus/MAGILL/buildings.geojson",
+   "buildings_public": "campus/MAGILL/buildings_public.geojson",
    "contours": "campus/MAGILL/contours.geojson"
   },
   {
@@ -105,6 +109,7 @@
    "enabled": false,
    "terrain_3d": true,
    "buildings": "campus/WAITE/buildings.geojson",
+   "buildings_public": "campus/WAITE/buildings_public.geojson",
    "contours": "campus/WAITE/contours.geojson"
   },
   {
@@ -125,6 +130,7 @@
    "enabled": false,
    "terrain_3d": true,
    "buildings": "campus/ROSEWORTHY/buildings.geojson",
+   "buildings_public": "campus/ROSEWORTHY/buildings_public.geojson",
    "contours": "campus/ROSEWORTHY/contours.geojson"
   }
  ],

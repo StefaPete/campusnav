@@ -62,5 +62,20 @@
   <nav id="rail" class="rail" aria-label="Floors"></nav>
   <button id="tilt" class="tilt" type="button" aria-pressed="false" title="Toggle tilted 3D view">3D</button>
   <button id="contours" class="tilt contours" type="button" aria-pressed="false" title="Show contours (height lines)">Contours</button>
+
+  <dialog id="about" aria-labelledby="about-title">
+    <h2 id="about-title">Data &amp; attribution</h2>
+    <ul>
+      <li>Base map: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>
+        (ODbL), map tiles <a href="https://protomaps.com" target="_blank" rel="noopener">Protomaps</a>.</li>
+      <li>Campus buildings: footprints © OpenStreetMap contributors and
+        <a href="https://github.com/microsoft/GlobalMLBuildingFootprints" target="_blank" rel="noopener">Microsoft Building Footprints</a>
+        (both ODbL); heights and floors estimated from them, provisional.</li>
+      <li>Elevation (hillshade, contours, 3D terrain): ELVIS / Geoscience Australia;
+        © Government of South Australia (DEW / Location SA).</li>
+      <li>P Building indoor map: demo data; door and stair topology approximated, not surveyed.</li>
+    </ul>
+    <button id="about-close" type="button">Close</button>
+  </dialog>
 </body>
 </html>

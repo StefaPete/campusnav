@@ -354,7 +354,9 @@ Building indoor pilot stays unchanged.
 ## Phase 2c - Mawson Lakes context in the P Building app
 Status (2026-12-08): Stage A approved; slice 1 (base map and buildings) done;
 slice 2 (P re-anchor + L1 = 0 heights) done and accepted (residual review
-2026-12-08); slice 3 (views, interaction, search) done; slice 4 open.
+2026-12-08); slice 3 (views, interaction, search) done and accepted;
+slice 4 (public variant and checks) done, push awaiting approval (push
+checklist).
 Added to slice 3 (2026-12-08): compact MapLibre attribution, collapsed on
 load (mobile); minimum display extrusion 3 m (rendering only, data
 unchanged).
@@ -491,9 +493,21 @@ code. No outdoor routing, no exploded floors, no 3D terrain at Mawson Lakes.
    walls source without tile simplification (tolerance 0: dark triangle
    artefacts below zoom ~18.5); search ties: rooms before buildings
    (exact code first).
-4. Public variant and checks: osm_name in s07, buildings_public.geojson,
-   load order full / public / none, data_check, project_check, README
-   (ODbL attribution, published vs local), frame-rate check.
+4. (done 2026-12-08) Public variant and checks: osm_name in s07 (slice 1),
+   buildings_public.geojson, load order full / public / none, data_check,
+   project_check, README (ODbL attribution, published vs local), frame-rate
+   check. Also: public popup = OSM name or "Building" + floors "estimated"
+   + footprint source, no codes; public search = OSM names only (exact name
+   ranks first); "Data & attribution" note from the (i) attribution.
+   buildings_public.geojson is built from the raw OSM ways / MS footprints
+   named in ref_ids (osm_buildings + osm_lookup caches), not from the
+   conflated shapes: merges and splits undone, PDF-only shapes dropped,
+   shared refs once. Mawson Lakes: 67 footprints (65 OSM, 2 MS), 2 PDF-only
+   buildings dropped, no overlaps, 42 kB. Other campuses (disabled):
+   overlapping raw OSM / MS pairs CITY_EAST 7, MAGILL 1, WAITE 4,
+   ROSEWORTHY 4 (OSM ways vs relations / MS; resolve before enabling).
+   Frame rate (headless SwiftShader, 1280 x 800, z 17.6, buildings + indoor
+   + contours + 3D walls, rotating): ~21 fps.
 
 ### Acceptance criteria
 - P routes unchanged: the router fixtures plus a snapshot of seconds /
@@ -608,6 +622,12 @@ One row per file in gis\plans\inventory.csv (local only):
      constrained. OSM and MS are roof-edge outlines (eaves may add
      width); the roof-lean / ground reference check (item 5) also bears
      on this.
+   - Conclusion (2026-12-08): the error is anisotropic (longer but
+     narrower than OSM), so the pilot error is likely non-uniform (affine,
+     different E-W and N-S scales), not a single wrong scale factor. Two
+     field measurements settle it - one long E-W and one short N-S
+     exterior wall - or the true-scale CAD plan. No change to the anchor
+     until then (gis\p_anchor.json stays rigid).
 7. Attributes: floors_src = plans (floors = plan levels above ground), a
    levels table per building, has_indoor = true in buildings.geojson where
    indoor data exists.

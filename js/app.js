@@ -1,7 +1,8 @@
 // P Building navigator: map, floors, search, room card, route panel, location; campus switcher,
 // basemap, hillshade, contours and 3D terrain (Phase 2b); campus buildings as extrusions with code
 // labels and the indoor-available marker; campus view (zoom < 17.5) and building view (>= 17.5: indoor
-// layers and floor rail, other buildings faded), building popups, Enter building, building search (Phase 2c).
+// layers and floor rail, other buildings faded), building popups, Enter building, building search; building data
+// full (local) -> public (OSM / MS, published) -> none (Phase 2c).
 import * as maplibregl from '../vendor/maplibre-gl/maplibre-gl.mjs';
 import { basemapStyle, contourLayers } from './basemap.js';
 import { loadGraph, route } from './router.js';
@@ -64,7 +65,7 @@ const map = new maplibregl.Map({
   bounds: levelsJson.bounds,
   fitBoundsOptions: { padding: padding() },
   maxPitch: 60,
-  attributionControl: { compact: true },
+  attributionControl: { compact: true, customAttribution: '<a href="#about" class="about-link">Data &amp; attribution</a>' },
 });
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
 window.campusnav = { map, state }; // handle for debugging and checks
@@ -83,7 +84,9 @@ map.on('load', () => {
   map.addSource('rooms', { type: 'geojson', data: dataUrl('rooms.geojson') });
   // no tile simplification: simplified many-holed wall polygons triangulate wrongly below zoom ~18.5
   map.addSource('walls', { type: 'geojson', data: dataUrl('walls.geojson'), tolerance: 0 });
-  for (const id of ['route', 'ends', 'me', 'contours', 'campus-bldg']) map.addSource(id, { type: 'geojson', data: empty });
+  for (const id of ['route', 'ends', 'me', 'contours']) map.addSource(id, { type: 'geojson', data: empty });
+  map.addSource('campus-bldg', { type: 'geojson', data: empty,
+    attribution: 'Buildings © OpenStreetMap contributors, Microsoft Building Footprints (ODbL)' });
   for (const l of contourLayers()) add({ ...l, layout: { ...l.layout, visibility: 'none' } });
   // campus buildings (file may be missing): light-grey extrusions (flat at pitch 0); the building with
   // indoor data (has_indoor) is drawn as its footprint only below INDOOR_SWITCH_ZOOM
@@ -93,7 +96,8 @@ map.on('load', () => {
   // building view: other buildings fade to 35 %, P's extrusion fades out (zoom-driven; opacity cannot be data-driven)
   const fade = (from, to, z0, z1) => ['interpolate', ['linear'], ['zoom'], z0, from, z1, to];
   add({ id: 'campus-bldg-3d', type: 'fill-extrusion', source: 'campus-bldg', filter: ['!', indoor],
-    paint: { 'fill-extrusion-color': ['case', ['to-boolean', ['get', 'au_building']], '#d6d3cc', '#e4e2dd'],
+    // university buildings darker (full data); public data has no au_building: all darker
+    paint: { 'fill-extrusion-color': ['case', ['any', ['to-boolean', ['get', 'au_building']], ['has', 'src_id']], '#d6d3cc', '#e4e2dd'],
       'fill-extrusion-height': height, 'fill-extrusion-opacity': fade(0.85, 0.35, 17, 18) } });
   add({ id: 'campus-bldg-indoor', type: 'fill-extrusion', source: 'campus-bldg', filter: indoor, maxzoom: INDOOR_SWITCH_ZOOM,
     paint: { 'fill-extrusion-color': '#e7b3cf', 'fill-extrusion-height': height,
@@ -117,11 +121,13 @@ map.on('load', () => {
   add({ id: 'route-active', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: { 'line-color': ROUTE, 'line-width': 5 } });
   const labelPaint = { 'text-color': '#4a4740', 'text-halo-color': '#ffffff', 'text-halo-width': 1.5 };
+  // label: campus code (full data) or OSM name (public data)
+  const code = ['coalesce', ['get', 'bldg_no'], ['get', 'osm_name'], ''];
   add({ id: 'campus-bldg-label', type: 'symbol', source: 'campus-bldg', minzoom: 15, filter: ['all', ['!', indoor],
-    ['!=', ['coalesce', ['get', 'bldg_no'], ''], '']],
-  layout: { 'text-field': ['get', 'bldg_no'], 'text-font': ['Noto Sans Medium'], 'text-size': 12 }, paint: labelPaint }, true);
+    ['!=', code, '']],
+  layout: { 'text-field': code, 'text-font': ['Noto Sans Medium'], 'text-size': 12 }, paint: labelPaint }, true);
   add({ id: 'campus-bldg-indoor-label', type: 'symbol', source: 'campus-bldg', filter: indoor, maxzoom: INDOOR_SWITCH_ZOOM,
-    layout: { 'text-field': ['format', ['coalesce', ['get', 'bldg_no'], ['get', 'has_indoor']], { 'font-scale': 1.2 },
+    layout: { 'text-field': ['format', ['coalesce', ['get', 'bldg_no'], ['get', 'osm_name'], ['get', 'has_indoor']], { 'font-scale': 1.2 },
       '\nindoor map', { 'font-scale': 0.8 }], 'text-font': ['Noto Sans Medium'], 'text-size': 12, 'text-allow-overlap': true },
     paint: { ...labelPaint, 'text-color': ROUTE } }, true);
   map.addLayer({ id: 'ends', type: 'circle', source: 'ends', paint: {
@@ -169,14 +175,16 @@ async function setCampus(id, { fit }) {
   state.campus = id;
   $('campus').value = id;
   if (fit) map.fitBounds(c.bbox, { padding: padding(), duration: 0 });
-  const [contours, buildings] = await Promise.all([optionalJson(c.contours), optionalJson(c.buildings)]);
+  // building data: full (local, campus codes and names) -> public (OSM / MS footprints, OSM names) -> none
+  const [contours, full] = await Promise.all([optionalJson(c.contours), optionalJson(c.buildings)]);
+  const buildings = full ?? (c.buildings_public ? await optionalJson(c.buildings_public) : null);
   if (state.campus !== id) return; // switched again meanwhile
   map.getSource('contours').setData(contours ?? empty);
   map.getSource('campus-bldg').setData(buildings ?? empty);
-  state.campusData = { contours: !!contours, buildings: !!buildings };
-  state.buildings = (buildings?.features ?? []).filter((f) => f.properties.bldg_no || f.properties.bldg_name)
-    .map((f) => ({ kind: 'building', code: f.properties.bldg_no ?? '', name: f.properties.bldg_name ?? '',
-      props: f.properties, center: centre(f.geometry) }));
+  state.campusData = { contours: !!contours, buildings: full ? 'full' : buildings ? 'public' : 'none' };
+  const named = (p) => (full ? { code: p.bldg_no ?? '', name: p.bldg_name ?? '' } : { code: '', name: p.osm_name ?? '' });
+  state.buildings = (buildings?.features ?? []).map((f) => ({ kind: 'building', ...named(f.properties),
+    props: f.properties, center: centre(f.geometry) })).filter((b) => b.code || b.name);
   applyTerrain();
   const u = new URL(location.href);
   if (id === campusesJson.default) u.searchParams.delete('campus'); else u.searchParams.set('campus', id);
@@ -256,8 +264,12 @@ function openCard(room, lngLat) {
 }
 
 // ---------- campus buildings: popup, Enter building (Phase 2c) ----------
+const isPublic = (p) => 'src_id' in p; // public data: OSM / MS footprint, OSM name, no codes
+
 function floorsText(p) {
   if (p.has_indoor) return `${LEVELS.length} floors (indoor map)`;
+  if (isPublic(p)) return p.floors > 0 ? `${p.floors} floor${p.floors > 1 ? 's' : ''} · estimated`
+    : `Floors unknown · drawn as ${DEFAULT_FLOORS} floors, estimated`;
   if (p.floors > 0) return `${p.floors} floor${p.floors > 1 ? 's' : ''} · provisional${
     p.floors_src === 'est_ms_height' || p.floors_src === 'est_osm_height' ? ', estimated from height' : ''}`;
   return `Floors unknown · drawn as ${DEFAULT_FLOORS} floors, estimated`;
@@ -269,11 +281,13 @@ function openBuilding(p, lngLat) {
   state.selected = null;
   const el = document.createElement('div');
   el.className = 'card bcard';
-  const title = p.bldg_no || p.bldg_name || 'Building';
-  const src = NAME_SOURCES[p.name_src] ?? p.name_src;
+  const pub = isPublic(p);
+  const title = (pub ? p.osm_name : p.bldg_no || p.bldg_name) || 'Building';
+  const src = pub ? `Footprint: ${p.geom_src === 'MS' ? 'Microsoft Building Footprints' : 'OpenStreetMap'}`
+    : NAME_SOURCES[p.name_src] ? `Name: ${NAME_SOURCES[p.name_src]}` : p.name_src ? `Name: ${p.name_src}` : '';
   el.innerHTML = `<h3>${esc(title)}</h3>${p.bldg_name && p.bldg_name !== title ? `<p>${esc(p.bldg_name)}</p>` : ''}
     <p class="floors">${esc(floorsText(p))}</p>
-    ${src ? `<p class="src">Name: ${esc(src)}</p>` : p.bldg_no || p.bldg_name ? '' : '<p class="src">No code or name</p>'}
+    ${src ? `<p class="src">${esc(src)}</p>` : p.bldg_no || p.bldg_name ? '' : '<p class="src">No code or name</p>'}
     ${p.has_indoor ? '<div class="btns"><button class="go enter" type="button">Enter building</button></div>' : ''}`;
   el.querySelector('.enter')?.addEventListener('click', enterBuilding);
   bpopup = new maplibregl.Popup({ closeButton: true, maxWidth: '260px', offset: 4 }).setLngLat(lngLat).setDOMContent(el).addTo(map);
@@ -558,6 +572,11 @@ $('contours').onclick = () => {
   $('contours').setAttribute('aria-pressed', state.contours);
   for (const id of ['contours', 'contour-labels']) map.setLayoutProperty(id, 'visibility', state.contours ? 'visible' : 'none');
 };
+// "Data & attribution" (link in the (i) attribution; the attribution HTML is re-rendered, so delegate)
+document.addEventListener('click', (e) => {
+  if (e.target.closest('a.about-link')) { e.preventDefault(); $('about').showModal(); }
+});
+$('about-close').onclick = () => $('about').close();
 const toggleSheet = () => $('panel').classList.toggle('open');
 $('handle').onclick = toggleSheet;
 $('handle').onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleSheet(); } };
