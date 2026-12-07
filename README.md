@@ -77,6 +77,17 @@ the routing graph (visibility graph per room, stairs 15 s/floor, lift
 files in `data\`. Exits with code 1 if a QA check fails (for example a
 numbered room not connected, or a flagged review row still `auto`).
 
+The P plans are re-anchored onto P's OpenStreetMap footprint (way/80334987)
+by a rigid fit (rotation + translation, scale 1): `scripts\fit_plan.py`
+writes `gis\p_anchor.json`, and `build_data.py` moves every exported
+coordinate by it (the graph is built in the raw frame, so routes are
+identical). `build_data.py --no-anchor` (or `enabled: false` in the JSON)
+builds the raw positions. The fit QA is in `gis\qa_report.md`; review
+layers for QGIS go to `gis\qa\p_anchor_review.gpkg` (local). Heights in
+`data\` start at the L1 floor: z_floor 0 / 4 / 8 m (raw 18 / 22 / 26 m,
+`z_raw_offset` 18 in `levels.json`). The reference footprint in
+`p_anchor.json` is © OpenStreetMap contributors, ODbL.
+
 `build_data.py --candidates` created `gis\edits.gpkg` once for review; it
 refuses to overwrite it.
 

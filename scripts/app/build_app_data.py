@@ -14,7 +14,7 @@ Steps (--steps, default all):
             inside the footprint if the DEM covers >= ground_min_cover of it, else null (ground_src none)
             -> data/campus/<ID>/buildings.geojson (LOCAL ONLY, gitignored: campus-map derived)
   campuses  data/campuses.json (switcher: name, centre, bbox, contour interval, DEM coverage, P
-            z_offset_m = ground_m(P) - 18), data/dem_coverage.geojson (region ∩ DEM per campus: where
+            z_offset_m = ground_m(P) - L1 z_floor, 0 since Phase 2c), data/dem_coverage.geojson (region ∩ DEM per campus: where
             terrain and contours are elevation data) + QA report gis/footprints/qa/app_data_report.md
 usage: python build_app_data.py [--steps regions basemap terrain contours campuses]
 """
@@ -369,6 +369,8 @@ def campuses(cfg, R):
                   "| campus | region | region ha | without DEM ha | campus (AOI) without DEM ha | contour lines |",
                   "|---|---|---|---|---|---|"]
     pg = p_ground(cfg)
+    z1 = next(l["z_floor"] for l in json.loads((cfg["data_dir"] / "levels.json").read_text(encoding="utf-8"))["levels"]
+              if l["level"] == 1)  # 0 since Phase 2c (raw 18 m: z_raw_offset)
     for r in R.itertuples():
         gap = r.geometry.difference(cov)
         bgap = r.boundary.difference(cov)
@@ -384,8 +386,9 @@ def campuses(cfg, R):
              "buildings": f"campus/{r.campus_id}/buildings.geojson",
              "contours": f"campus/{r.campus_id}/contours.geojson"}
         if r.campus_id == "MAWSON_LAKES":
-            e["pilot"] = {"building": "P", "ground_m": pg, "z_offset_m": None if pg is None else round(pg - 18, 2),
-                          "note": "pilot floor heights (L1 18 m) are not AHD: add z_offset_m to place them on the DEM"}
+            e["pilot"] = {"building": "P", "ground_m": pg, "z_offset_m": None if pg is None else round(pg - z1, 2),
+                          "note": "pilot floor heights (levels.json z_floor, L1 = 0) are not AHD: "
+                                  "AHD = z + z_offset_m (ground_m: median DEM inside the anchored L1 outline)"}
         out.append(e)
         cp = cfg["data_dir"] / e["contours"]
         L.append(f"| {r.campus_id} | {r.src} | {r.geometry.area / 1e4:.1f} | {gap.area / 1e4:.2f} | "
@@ -414,7 +417,8 @@ def campuses(cfg, R):
            "attribution": {"basemap": "© OpenStreetMap contributors, Protomaps",
                            "terrain": "Elevation: ELVIS / Geoscience Australia; © Government of South Australia (DEW / Location SA)"}}
     (cfg["data_dir"] / "campuses.json").write_text(json.dumps(doc, indent=1, ensure_ascii=False), encoding="utf-8")
-    L += ["", f"- P Building ground (median DEM inside the L1 outline): {pg} m AHD; z_offset_m = {pg} - 18",
+    L += ["", f"- P Building ground (median DEM inside the anchored L1 outline): {pg} m AHD; "
+               f"z_offset_m = {pg} - {z1} (L1 z_floor)",
           "- No data cannot be transparent in raster-dem (MapLibre decodes premultiplied pixels: alpha 0"
           " destroys the elevation). terrain.pmtiles (hillshade) holds only tiles touching region ∩ DEM;"
           " pixels outside region ∩ DEM in those tiles are gap-filled (coarse smoothed surface + decaying"

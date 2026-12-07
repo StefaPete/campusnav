@@ -6,6 +6,8 @@ P/
 gis/P_Building_indoor.gpkg
 # local notes (may hold local paths / personal info)
 gis/notes/
+# QA review layers for QGIS (local; e.g. gis/qa/p_anchor_review.gpkg)
+gis/qa/
 
 # Phase 2 raw inputs (read-only, never published)
 data/campusMap_PDF/

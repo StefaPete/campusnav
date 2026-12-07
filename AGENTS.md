@@ -63,7 +63,8 @@
 
 ## Data and filesystem safety
 - Build outputs go to data\ (web files), gis\qa_report.md,
-  gis\p_anchor.json (P re-anchor parameters, committable) and
+  gis\p_anchor.json (P re-anchor parameters, committable),
+  gis\qa\p_anchor_review.gpkg (anchor review layers, gitignored) and
   gis\edits.gpkg (first run only); footprints to gis\footprints\ and the one
   web file data\campus_buildings.geojson. Nothing else is written.
 - Repo is public (github.com/StefaPete/campusnav, MIT). Raw CAD data, the

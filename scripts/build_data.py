@@ -5,15 +5,22 @@
       connectors (connectors) to gis/edits.gpkg for human review in QGIS.
       Runs once: refuses to touch an existing edits.gpkg.
 
-  python scripts/build_data.py
+  python scripts/build_data.py [--no-anchor]
       Build the routing graph from the reviewed gis/edits.gpkg, run QA checks
       (gis/qa_report.md) and export the web files to data/. Exit code 1 if a
       QA check fails.
+      The graph is built in the raw frame; every exported coordinate (graph
+      nodes, rooms, walls, doors, outlines) is moved by the rigid P re-anchor
+      in gis/p_anchor.json (scripts/fit_plan.py), unless --no-anchor or enabled
+      false there (raw positions). Inputs are unchanged; routes are identical.
+      Heights: z = raw z - L1 floor (z_raw_offset 18 m), so L1 is at 0.
+      Writes gis/qa/p_anchor_review.gpkg (anchor review layers for QGIS).
 
 Paths come from config.yaml (relative to the repo root). Processing is in
 EPSG:7854, web files are EPSG:4326.
 """
 import argparse
+import heapq
 import json
 import sys
 from collections import Counter
@@ -31,6 +38,12 @@ from shapely.geometry.polygon import orient
 from shapely.ops import nearest_points
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # fit_plan (also under python -I)
+from fit_plan import apply_anchor, boundary_points, residuals, transform_xy, within_limits  # noqa: E402
+
+ANCHOR_FILE = ROOT / "gis" / "p_anchor.json"
+ANCHOR_REVIEW = ROOT / "gis" / "qa" / "p_anchor_review.gpkg"
+ANCHOR = None  # set by build(): the applied anchor dict, or None for raw positions
 WORK_CRS = "EPSG:7854"
 WEB_CRS = "EPSG:4326"
 
@@ -76,6 +89,30 @@ def read(gpkg, layer):
     gdf = gpd.read_file(gpkg, layer=layer)
     assert gdf.crs.to_string() == WORK_CRS, f"{layer}: unexpected CRS {gdf.crs}"
     return gdf
+
+
+def moved(gdf):
+    """Copy of a raw-frame GeoDataFrame moved by the P anchor (unchanged if no anchor is applied).
+    The graph is built in the raw frame and only exported coordinates move, so routes are identical
+    (point_on_surface and the visibility tests are not rotation-invariant at float precision)."""
+    if not ANCHOR:
+        return gdf
+    return gdf.set_geometry(gpd.GeoSeries(apply_anchor(np.asarray(gdf.geometry.values), ANCHOR),
+                                          index=gdf.index, crs=gdf.crs))
+
+
+def load_anchor(use):
+    """(anchor dict or None, note) from gis/p_anchor.json."""
+    if not use:
+        return None, "not applied (--no-anchor): raw positions"
+    if not ANCHOR_FILE.exists():
+        return None, "not applied: gis/p_anchor.json missing (run scripts/fit_plan.py)"
+    a = json.loads(ANCHOR_FILE.read_text(encoding="utf-8"))
+    if a.get("crs") != WORK_CRS:
+        sys.exit(f"gis/p_anchor.json: CRS {a.get('crs')} is not {WORK_CRS}")
+    if not a.get("enabled", True):
+        return None, "not applied: enabled false in gis/p_anchor.json (raw positions)"
+    return a, "applied"
 
 
 def room_refs(rooms):
@@ -288,7 +325,9 @@ def components(n, edges, skip=()):
     return [find(i) for i in range(n)]
 
 
-def build(cfg):
+def build(cfg, use_anchor=True):
+    global ANCHOR
+    ANCHOR, anchor_note = load_anchor(use_anchor)
     src = cfg["indoor_gpkg"]
     rooms = read(src, "rooms").set_index("room_id", drop=False)
     doors, conns, n_rejected = read_edits(cfg["edits_gpkg"])
@@ -339,12 +378,16 @@ def build(cfg):
         factor = 1.0 if room["category"] in OPEN_CATEGORIES else THROUGH_FACTOR
         centres[rid] = room_graph(g, room, anchors[rid], factor)
 
+    anchor_lines, anchor_summary = anchor_qa(src, anchor_note, fails)
     qa = qa_checks(rooms, doors, conns, n_rejected, g, centres, conn_kinds, stops, attachments, fails)
-    cfg["qa_report"].write_text(qa["report"], encoding="utf-8")
-    export(cfg, src, rooms, doors, g, centres, entrances, conn_kinds)
+    cfg["qa_report"].write_text(qa["report"] + "\n" + "\n".join(anchor_lines) + "\n", encoding="utf-8")
+    export(cfg, src, rooms, doors, g, centres, entrances, conn_kinds, anchor_note)
+    review = anchor_review(cfg, src, g, centres, conn_kinds) if ANCHOR else "not written (no anchor applied)"
     print(qa["summary"])
+    print(anchor_summary)
     print(f"wrote {cfg['qa_report'].name} and data/: levels.json search.json rooms.geojson "
           "walls.geojson doors.geojson graph.json")
+    print(f"anchor review: {review}")
     if qa["failed"]:
         sys.exit("QA failed: see gis/qa_report.md")
 
@@ -414,6 +457,118 @@ def qa_checks(rooms, doors, conns, n_rejected, g, centres, conn_kinds, stops, at
     return {"failed": bool(fails), "report": "\n".join(lines), "summary": summary}
 
 
+def anchor_qa(src, note, fails):
+    """P re-anchor QA: residuals of the L1 outline against the reference footprint, raw and as built."""
+    lines = ["## P re-anchor (gis/p_anchor.json, scripts/fit_plan.py)", "", f"- Anchor: {note}."]
+    if not ANCHOR_FILE.exists():
+        return lines, f"P anchor: {note}"
+    a = json.loads(ANCHOR_FILE.read_text(encoding="utf-8"))
+    ref = shapely.from_wkt(a["reference"]["wkt"])
+    raw = read(src, "floor_outlines")
+    raw = raw.geometry[raw["level"] == 1].union_all()
+    built = apply_anchor(raw, ANCHOR) if ANCHOR else raw
+    before, after = residuals(raw, ref), residuals(built, ref)
+    lim = a["limits"]
+    lines += [f"- Reference: {a['reference']['id']} ({a['reference']['attribution']}), "
+              f"{a['reference']['area_m2']} m²; pilot L1 outline {a['plan']['area_m2']} m².",
+              f"- Transform ({a['crs']}, scale 1): rotation {a['rotation_deg']:+.3f} deg about "
+              f"({a['origin'][0]}, {a['origin'][1]}), then dx {a['dx']:+.3f} / dy {a['dy']:+.3f} m "
+              f"(shift {a['shift_m']} m).",
+              f"- Limits: median <= {lim['median_m']} m, RMS <= {lim['rms_m']} m, IoU >= {lim['iou_min']}; "
+              "max and Hausdorff reported only.", "",
+              "| L1 outline vs footprint | median m | RMS m | max m | Hausdorff m | IoU | centroid dx / dy m |",
+              "|---|---|---|---|---|---|---|",
+              *[f"| {k} | {r['median_m']} | {r['rms_m']} | {r['max_m']} | {r['hausdorff_m']} | {r['iou']} | "
+                f"{r['centroid_dx_m']} / {r['centroid_dy_m']} |"
+                for k, r in (("raw", before), ("as built", after))], ""]
+    if ANCHOR and not within_limits(after, lim):
+        fails.append(f"P anchor residuals outside the limits: {after}")
+    return lines, (f"P anchor: {note}; as built median {after['median_m']} m, RMS {after['rms_m']} m, "
+                   f"max {after['max_m']} m, Hausdorff {after['hausdorff_m']} m, IoU {after['iou']}")
+
+
+FIXTURE_ROUTES = [("L1-P1-10", "L2-P2-28", False), ("L1-P1-52", "L3-P3-03", False),
+                  ("L1-P1-14", "L2-P2-41", True), ("L1-P1-10", "L3-P3-03", True)]
+
+
+def dijkstra(g, s, t, skip):
+    """Shortest path (edge cost) between node ids; edge kinds in skip are closed. (seconds, path) or None."""
+    adj = {}
+    for a, b, cost, sec, kind in g.edges:
+        if kind not in skip:
+            adj.setdefault(a, []).append((b, cost, sec))
+            adj.setdefault(b, []).append((a, cost, sec))
+    dist, prev, heap = {s: 0.0}, {}, [(0.0, s)]
+    while heap:
+        d, u = heapq.heappop(heap)
+        if u == t:
+            break
+        if d > dist[u]:
+            continue
+        for v, cost, sec in adj.get(u, []):
+            if d + cost < dist.get(v, np.inf):
+                dist[v], prev[v] = d + cost, (u, sec)
+                heapq.heappush(heap, (d + cost, v))
+    if t not in dist:
+        return None
+    path, seconds = [t], 0.0
+    while path[-1] != s:
+        u, sec = prev[path[-1]]
+        path.append(u)
+        seconds += sec
+    return seconds, path[::-1]
+
+
+def anchor_review(cfg, src, g, centres, conn_kinds):
+    """gis/qa/p_anchor_review.gpkg (EPSG:7854) for the QGIS review of the P re-anchor."""
+    a = json.loads(ANCHOR_FILE.read_text(encoding="utf-8"))
+    ref = shapely.from_wkt(a["reference"]["wkt"])
+    raw = read(src, "floor_outlines")
+    raw = raw.geometry[raw["level"] == 1].union_all()
+    anchored = apply_anchor(raw, ANCHOR)
+    pts = boundary_points(anchored)
+    near = shapely.get_coordinates(shapely.line_interpolate_point(
+        shapely.line_merge(ref.boundary), shapely.line_locate_point(shapely.line_merge(ref.boundary), shapely.points(pts))))
+    ent = read(cfg["edits_gpkg"], "doors_review")
+    ent = ent[(ent["kind"] == "entrance") & (ent["status"] != "reject")][["cand_id", "level", "status", "geometry"]]
+    stairs = {k for k, v in conn_kinds.items() if v == "stair"}
+    routes = []
+    for frm, to, sf in FIXTURE_ROUTES:
+        r = dijkstra(g, centres[frm], centres[to], stairs if sf else set())
+        if r:
+            path = r[1]
+            levels = [g.nodes[i][2] for i in path]
+            routes.append({"from_room": frm, "to_room": to, "step_free": sf, "seconds": round(r[0], 2),
+                           "levels": "-".join(str(l) for k, l in enumerate(levels) if k == 0 or l != levels[k - 1]),
+                           "connectors": ",".join(k for u, v in zip(path, path[1:]) for x, y, _, _, k in g.edges
+                                                  if {x, y} == {u, v} and k in conn_kinds),
+                           "geometry": shapely.LineString(transform_xy([g.nodes[i][:2] for i in path], ANCHOR))})
+    layers = {
+        "osm_footprint": gpd.GeoDataFrame({"osm_id": [a["reference"]["id"]], "attribution": [a["reference"]["attribution"]]},
+                                          geometry=[ref], crs=WORK_CRS),
+        "l1_outline_raw": gpd.GeoDataFrame({"level": [1]}, geometry=[raw], crs=WORK_CRS),
+        "l1_outline_anchored": gpd.GeoDataFrame({"level": [1]}, geometry=[anchored], crs=WORK_CRS),
+        "entrances_raw": ent,
+        "entrances_anchored": moved(ent),
+        "route_fixtures_anchored": gpd.GeoDataFrame(routes, crs=WORK_CRS),
+        "residual_vectors": gpd.GeoDataFrame(
+            {"dist_m": np.round(np.linalg.norm(pts - near, axis=1), 3)},
+            geometry=shapely.linestrings(np.stack([pts, near], axis=1)), crs=WORK_CRS),
+    }
+    out = ANCHOR_REVIEW
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.unlink(missing_ok=True)
+    for i, (name, gdf) in enumerate(layers.items()):
+        gdf.to_file(out, layer=name, driver="GPKG", mode="w" if i == 0 else "a")
+    rv = layers["residual_vectors"]
+    worst = rv.loc[rv["dist_m"].idxmax()]
+    c = worst.geometry.coords[0]
+    return (f"wrote {out.relative_to(ROOT).as_posix()} ({len(rv)} residual vectors, max {worst['dist_m']} m at "
+            f"{c[0]:.1f}, {c[1]:.1f}; fixture routes: "
+            + ", ".join(f"{r['from_room']}->{r['to_room']}{' sf' if r['step_free'] else ''} {r['seconds']} s"
+                        for r in routes) + ")")
+
+
 def polygon_parts(geom):
     """Non-empty Polygons inside any (Multi)Polygon or GeometryCollection."""
     parts = []
@@ -429,15 +584,16 @@ def write_json(path, obj):
     path.write_text(json.dumps(obj, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
 
 
-def export(cfg, src, rooms, doors, g, centres, entrances, conn_kinds):
+def export(cfg, src, rooms, doors, g, centres, entrances, conn_kinds, anchor_note):
     out = cfg["data_dir"]
     out.mkdir(exist_ok=True)
     # Not RFC7946 mode: GDAL's RFC7946 writer turns some many-holed wall polygons
     # into GeometryCollections, which MapLibre does not draw.
     geojson = dict(driver="GeoJSON", layer_options={"COORDINATE_PRECISION": 7})
 
-    xyz = np.array(g.nodes)
-    lon, lat = Transformer.from_crs(WORK_CRS, WEB_CRS, always_xy=True).transform(xyz[:, 0], xyz[:, 1])
+    xyz = np.array(g.nodes)  # raw frame; only the exported coordinates move with the anchor
+    exy = transform_xy(xyz[:, :2], ANCHOR) if ANCHOR else xyz[:, :2]
+    lon, lat = Transformer.from_crs(WORK_CRS, WEB_CRS, always_xy=True).transform(exy[:, 0], exy[:, 1])
     nodes = [[round(float(a), 7), round(float(b), 7), int(lv)] for a, b, lv in zip(lon, lat, xyz[:, 2])]
     # A* lower bound: fastest horizontal progress per second of any edge (walking or connectors).
     speed = WALK_SPEED
@@ -459,17 +615,25 @@ def export(cfg, src, rooms, doors, g, centres, entrances, conn_kinds):
         for r in numbered.itertuples()])
 
     levels = pyogrio.read_dataframe(src, layer="levels")
-    outlines = read(src, "floor_outlines").to_crs(WEB_CRS).set_index("level")
+    z0 = float(levels.loc[levels["level"] == 1, "z_floor"].iloc[0])  # raw L1 floor (18 m) -> 0
+    outlines = moved(read(src, "floor_outlines")).to_crs(WEB_CRS).set_index("level")
     round7 = lambda geom: shapely.transform(geom, lambda c: c.round(7))
+    anchor = {"applied": bool(ANCHOR), "note": anchor_note}
+    if ANCHOR:
+        anchor.update({k: ANCHOR[k] for k in ("crs", "rotation_deg", "origin", "dx", "dy", "shift_m")},
+                      source="gis/p_anchor.json", reference=ANCHOR["reference"]["id"])
     write_json(out / "levels.json", {
         "bounds": [round(v, 7) for v in outlines.total_bounds],
-        "levels": [{"level": int(lv.level), "name": lv.level_name, "z_floor": float(lv.z_floor),
+        "z_raw_offset": z0, "z_note": "z_floor = raw floor height - z_raw_offset (L1 floor at 0 m)",
+        "anchor": anchor,
+        "levels": [{"level": int(lv.level), "name": lv.level_name, "z_floor": float(lv.z_floor) - z0,
                     "storey_height": float(lv.storey_height),
                     "outline": mapping(round7(outlines.geometry[lv.level]))}
                    for lv in levels.itertuples()]})
 
     cols = ["room_id", "level", "number", "name", "category", "area_m2", "z_floor", "z_ceiling", "geometry"]
-    rooms[cols].reset_index(drop=True).to_crs(WEB_CRS).to_file(out / "rooms.geojson", **geojson)
+    rooms = rooms.assign(z_floor=rooms["z_floor"] - z0, z_ceiling=rooms["z_ceiling"] - z0)
+    moved(rooms[cols].reset_index(drop=True)).to_crs(WEB_CRS).to_file(out / "rooms.geojson", **geojson)
     # Wall linework as thin polygons, merged per level, so the web map can extrude them.
     walls = read(src, "walls")
     walls["geometry"] = walls.buffer(WALL_HALF_WIDTH, cap_style="flat")
@@ -478,20 +642,21 @@ def export(cfg, src, rooms, doors, g, centres, entrances, conn_kinds):
     walls = gpd.GeoDataFrame(  # keep polygon parts only: web renderers drop GeometryCollections
         [(lv, p) for lv, g in walls.geometry.items() for p in polygon_parts(g)],
         columns=["level", "geometry"], crs=walls.crs)
-    walls.to_crs(WEB_CRS).to_file(out / "walls.geojson", **geojson)
-    doors[["cand_id", "level", "kind", "room_a", "room_b", "geometry"]].to_crs(WEB_CRS).to_file(
+    moved(walls).to_crs(WEB_CRS).to_file(out / "walls.geojson", **geojson)
+    moved(doors[["cand_id", "level", "kind", "room_a", "room_b", "geometry"]]).to_crs(WEB_CRS).to_file(
         out / "doors.geojson", **geojson)
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--candidates", action="store_true", help="write gis/edits.gpkg for review (once)")
+    p.add_argument("--no-anchor", action="store_true", help="build the raw positions (ignore gis/p_anchor.json)")
     args = p.parse_args()
     cfg = load_config()
     if args.candidates:
-        candidates(cfg)
+        candidates(cfg)  # raw positions: edits.gpkg is reviewed against the raw GeoPackage
     else:
-        build(cfg)
+        build(cfg, use_anchor=not args.no_anchor)
 
 
 if __name__ == "__main__":

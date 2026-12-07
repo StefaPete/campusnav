@@ -22,7 +22,13 @@ if (levels && search && graph && rooms && walls && doors) {
   const LEVELS = new Set([1, 2, 3]);
 
   check('bounds are WGS84 near Mawson Lakes', w > 138.5 && e < 138.7 && s > -34.9 && n < -34.7, levels.bounds.join(', '));
-  check('levels L1-L3 at 18/22/26 m', levels.levels.map((l) => `${l.level}:${l.z_floor}`).join() === '1:18,2:22,3:26');
+  check('levels L1-L3 at 0/4/8 m, z_raw_offset 18 (raw 18/22/26 m)', levels.levels.map((l) => `${l.level}:${l.z_floor}`).join() === '1:0,2:4,3:8'
+    && levels.z_raw_offset === 18);
+  const a = levels.anchor ?? {};
+  check('P re-anchor recorded and applied (gis/p_anchor.json)', a.applied === true && a.crs === 'EPSG:7854'
+    && [a.rotation_deg, a.dx, a.dy].every(Number.isFinite) && a.origin?.length === 2 && Math.hypot(a.dx, a.dy) < 5,
+    a.applied ? `rotation ${a.rotation_deg} deg, dx ${a.dx} dy ${a.dy} m` : a.note);
+  check('rooms z_floor in 0/4/8 m', rooms.features.every((f) => [0, 4, 8].includes(f.properties.z_floor)));
 
   const nNodes = graph.nodes.length;
   const validNode = (i) => Number.isInteger(i) && i >= 0 && i < nNodes;

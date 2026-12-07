@@ -63,8 +63,8 @@
    "pilot": {
     "building": "P",
     "ground_m": 7.03,
-    "z_offset_m": -10.97,
-    "note": "pilot floor heights (L1 18 m) are not AHD: add z_offset_m to place them on the DEM"
+    "z_offset_m": 7.03,
+    "note": "pilot floor heights (levels.json z_floor, L1 = 0) are not AHD: AHD = z + z_offset_m (ground_m: median DEM inside the anchored L1 outline)"
    }
   },
   {

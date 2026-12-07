@@ -353,7 +353,11 @@ Building indoor pilot stays unchanged.
 
 ## Phase 2c - Mawson Lakes context in the P Building app
 Status (2026-12-08): Stage A approved; slice 1 (base map and buildings) done;
-slices 2-4 open.
+slice 2 (P re-anchor + L1 = 0 heights) done, awaiting residual review;
+slices 3-4 open.
+Added to slice 3 (2026-12-08): compact MapLibre attribution, collapsed on
+load (mobile); minimum display extrusion 3 m (rendering only, data
+unchanged).
 
 Decisions (2026-12-08): P fit criterion median <= 0.5 m, RMS <= 1.0 m,
 IoU >= 0.95, max / Hausdorff reported; heights from MS also for OSM
@@ -425,11 +429,14 @@ code. No outdoor routing, no exploded floors, no 3D terrain at Mawson Lakes.
    centroid + principal-axes start, trimmed ICP on densified outlines,
    scale 1) fits the pilot L1 outline to P's OSM footprint and writes
    gis\p_anchor.json (rotation_deg, origin, dx, dy, CRS 7854, reference
-   osm id, residuals before / after, enabled). build_data.py applies it to
-   every geometry read from the pilot GeoPackage and edits.gpkg (rooms,
-   walls, outlines, doors, connectors -> graph) at build time;
-   `--no-anchor` or enabled false builds the raw position. Raw inputs and
-   edits.gpkg are unchanged. levels.json records the applied transform.
+   osm id and footprint WKT, residuals before / after, enabled).
+   build_data.py builds the graph in the raw frame and applies the anchor
+   to every exported coordinate (graph nodes, search, rooms, walls, doors,
+   outlines): point_on_surface room centres and the visibility tests are
+   not rotation-invariant at float precision, so building in the moved
+   frame changed 5 edges and P1-10 -> P2-28 by 0.02 s. `--no-anchor` or
+   enabled false builds the raw position. Raw inputs and edits.gpkg are
+   unchanged. levels.json records the applied transform.
    build_app_data.py uses it for P ground_m. The fit uses OSM geometry
    only, so p_anchor.json may be committed.
 5. Campus config: campuses.json gets enabled (scripts\app\config.yaml;
@@ -461,9 +468,18 @@ code. No outdoor routing, no exploded floors, no 3D terrain at Mawson Lakes.
    extrusions with code labels, campuses.json enabled / terrain_3d, P
    "indoor available" marker; ui_check for enabled campuses only (disabled
    ones tested by serving an all-enabled campuses.json via CDP Fetch).
-2. P re-anchor + height normalisation: fit_plan.py, gis\p_anchor.json,
-   build_data.py (--no-anchor), z normalisation, P ground_m; residual
-   report before / after. STOP for residual review.
+2. (done 2026-12-08, awaiting residual review) P re-anchor + height
+   normalisation: fit_plan.py, gis\p_anchor.json, build_data.py
+   (--no-anchor), z normalisation, P ground_m; residual report before /
+   after; gis\qa\p_anchor_review.gpkg for QGIS. STOP for residual review.
+   Result: rotation +0.519 deg about the L1 centroid, dx -1.234 / dy
+   -1.543 m; L1 outline vs OSM footprint before / after: median 1.45 /
+   0.41 m, RMS 1.45 / 0.63 m, max 2.62 / 1.74 m, Hausdorff 2.74 /
+   1.82 m, IoU 0.885 / 0.954. Max along the west wall (plan 74.6 m vs
+   OSM 73.0 m long; 100 m² of plan outside the footprint, 14 m² the other
+   way). Fixture routes identical (edge table unchanged); entrances now
+   0.06-0.29 m from the footprint edge (raw 0.9-1.9 m). P ground 7.03 m
+   AHD (unchanged), z_offset_m 7.03 (AHD = z + z_offset_m).
 3. Views, interaction and search: zoom views, fades, rail visibility,
    popups, Enter building, building search (search.js + tests).
 4. Public variant and checks: osm_name in s07, buildings_public.geojson,
@@ -475,8 +491,9 @@ code. No outdoor routing, no exploded floors, no 3D terrain at Mawson Lakes.
   levels / connectors of the fixtures taken before slice 2
   (tests\route_snapshot.json) match within 0.01 s (node --test).
 - P fit (build_data QA, gis\qa_report.md): residual median <= 0.5 m,
-  RMS <= 1.0 m, IoU >= 0.95 against the P footprint in
-  buildings_public.geojson; max and Hausdorff reported; QA fails above the
+  RMS <= 1.0 m, IoU >= 0.95 against the P OSM footprint (way/80334987,
+  stored in gis\p_anchor.json; the same geometry as P in
+  buildings_public.geojson); max and Hausdorff reported; QA fails above the
   limits; `--no-anchor` reproduces the raw positions.
 - data_check: levels z_floor 0/4/8 with z_raw_offset 18; anchor recorded;
   buildings_public.geojson: allowed fields only, geom_src OSM / MS, exactly

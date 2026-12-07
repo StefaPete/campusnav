@@ -1,0 +1,56 @@
+{
+ "description": "Rigid re-anchor (scale 1) of a floor plan onto a building footprint, written by scripts/fit_plan.py; applied by scripts/build_data.py. p' = R(rotation_deg) (p - origin) + origin + (dx, dy).",
+ "enabled": true,
+ "crs": "EPSG:7854",
+ "rotation_deg": 0.519,
+ "origin": [
+  282176.862,
+  6145592.825
+ ],
+ "dx": -1.234,
+ "dy": -1.543,
+ "shift_m": 1.976,
+ "plan": {
+  "source": "gis/P_Building_indoor.gpkg layer floor_outlines where level=1",
+  "area_m2": 2485.1
+ },
+ "reference": {
+  "id": "way/80334987",
+  "source": "osm_buildings (osm_id)",
+  "attribution": "(c) OpenStreetMap contributors, ODbL 1.0",
+  "area_m2": 2398.4,
+  "wkt": "POLYGON ((282138.83 6145575.32, 282162.09 6145575.84, 282162.69 6145573.18, 282176.13 6145572.96, 282176.41 6145576, 282188.6 6145575.94, 282188.3 6145573.25, 282202.1 6145573.23, 282202.03 6145576.08, 282211.77 6145575.81, 282211.58 6145606.16, 282202.93 6145606.19, 282203.54 6145609.4, 282188.4 6145609.72, 282188.59 6145606.41, 282176.09 6145606.57, 282176.24 6145610, 282161.45 6145610.11, 282161.64 6145606.57, 282139.51 6145606.79, 282138.83 6145575.32))"
+ },
+ "fit": {
+  "method": "principal-axes start + trimmed ICP (point to boundary), best IoU",
+  "sample_step_m": 0.5,
+  "trim_quantile": 0.9,
+  "iterations": 60
+ },
+ "limits": {
+  "median_m": 0.5,
+  "rms_m": 1.0,
+  "iou_min": 0.95
+ },
+ "residuals": {
+  "before": {
+   "median_m": 1.452,
+   "rms_m": 1.451,
+   "max_m": 2.625,
+   "hausdorff_m": 2.74,
+   "iou": 0.8849,
+   "centroid_dx_m": -1.175,
+   "centroid_dy_m": -1.523
+  },
+  "after": {
+   "median_m": 0.411,
+   "rms_m": 0.626,
+   "max_m": 1.737,
+   "hausdorff_m": 1.812,
+   "iou": 0.9543,
+   "centroid_dx_m": 0.059,
+   "centroid_dy_m": 0.02
+  }
+ },
+ "created": "2026-12-08"
+}
