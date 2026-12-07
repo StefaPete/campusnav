@@ -6,6 +6,7 @@ Rule set (PDF = truth on WHAT exists and its shape; reference = better positiona
   per connected component:
     P only                         -> PDF geometry            status new_per_pdf
     R only, inside authority area  -> dropped (QA layer)      status removed_not_on_pdf
+                                      (drop_ms_only_in_campus false: kept, status ms_only_not_on_map)
     R only, outside authority area -> reference geometry      status ref_only   (surrounding buffer)
     P+R and shapes agree (IoU >= iou_agree and Hausdorff <= max(hausdorff_agree_m, 2*RMSE))
         1 P : n R                  -> union of R              status confirmed / confirmed_merged
@@ -23,6 +24,8 @@ Rule set (PDF = truth on WHAT exists and its shape; reference = better positiona
   excluded): median centroid distance PDF polygon (after ICP) -> reference footprint, and the median
   dx/dy (systematic offset) -> _work/conflate/<ID>_georef_check.json; rows carry frame + georef_indep_m.
   authority area = AOI ∩ (hull of PDF buildings + authority_hull_buffer_m)
+  reference: ms | citymodel_then_ms | osm_then_ms - OSM buildings (step 05 layer osm_buildings) where OSM
+  has them; an MS footprint is used only where OSM covers < osm_cover_frac of it (OSM is ODbL).
   final selection: building overlaps AOI+buffer by >= select_min_overlap_frac (or its point-on-surface is inside)
 """
 from __future__ import annotations
@@ -61,6 +64,8 @@ def load_reference(cfg, cid, work_area):
     ms = ms[ms.intersects(work_area)].copy()
     ms["ref_src"] = "MS"
     ms = ms.rename(columns={"ms_id": "ref_id"})
+    if cfg["conflate"]["reference"] == "osm_then_ms":
+        return osm_then_ms(cfg, cid, ms, work_area)
     if cfg["conflate"]["reference"] != "citymodel_then_ms":
         return ms
     cmp = wd(cfg, "citymodel", "citymodel_buildings.gpkg")
@@ -79,6 +84,27 @@ def load_reference(cfg, cid, work_area):
     log.info("%s: reference = %d citymodel + %d MS (outside model coverage)", cid, len(cm), len(ms_out))
     return pd.concat([cm[["ref_id", "ref_src", "height", "confidence", "geometry"]],
                       ms_out[["ref_id", "ref_src", "height", "confidence", "geometry"]]], ignore_index=True)
+
+
+def osm_then_ms(cfg, cid, ms, work_area):
+    """OSM buildings where OSM has them, else MS: an MS footprint is kept only if OSM covers less than
+    conflate.osm_cover_frac (0.5) of its area."""
+    op = wd(cfg, "osm", f"{cid}_osm_levels.gpkg")
+    try:
+        osm = gpd.read_file(op, layer="osm_buildings").to_crs(cfg["crs_work"])
+    except Exception:
+        log.warning("%s: reference=osm_then_ms but no OSM buildings (run step 05) - using MS only", cid)
+        return ms
+    osm = osm[osm.intersects(work_area)].copy()
+    osm["ref_id"], osm["ref_src"] = "OSM:" + osm["osm_id"].astype(str), "OSM"
+    osm["height"], osm["confidence"] = osm["height_m"], -1.0
+    cov = shapely.union_all(osm.geometry.values) if len(osm) else shapely.Polygon()
+    frac = ms.geometry.intersection(cov).area / ms.area
+    ms_out = ms[frac < cfg["conflate"].get("osm_cover_frac", 0.5)]
+    log.info("%s: reference = %d OSM + %d MS (not covered by OSM; %d MS replaced)", cid, len(osm), len(ms_out),
+             len(ms) - len(ms_out))
+    cols = ["ref_id", "ref_src", "height", "confidence", "geometry"]
+    return gpd.GeoDataFrame(pd.concat([osm[cols], ms_out[cols]], ignore_index=True), geometry="geometry", crs=ms.crs)
 
 
 def conflate(cfg, c):
@@ -165,7 +191,9 @@ def conflate(cfg, c):
                     removed.append({"ref_id": R.ref_id.iloc[j], "ref_src": R.ref_src.iloc[j],
                                     "area_m2": round(r.area, 1), "status": "removed_not_on_pdf", "geometry": r})
                 else:
-                    rec(r, "ref_only_small_kept" if (in_auth and small_keep) else "ref_only", R.ref_src.iloc[j], (), [j])
+                    st = ("ref_only_small_kept" if (in_auth and small_keep) else
+                          "ms_only_not_on_map" if in_auth else "ref_only")
+                    rec(r, st, R.ref_src.iloc[j], (), [j])
             continue
         uP = shapely.union_all(P.geometry.iloc[ps].values)
         uR = shapely.union_all(R.geometry.iloc[rs].values)

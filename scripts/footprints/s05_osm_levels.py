@@ -1,7 +1,9 @@
-"""Step 05 - OSM building:levels per campus -> _work/osm/<ID>_osm_levels.gpkg (layer osm_levels, EPSG:8059)
+"""Step 05 - OSM buildings per campus -> _work/osm/<ID>_osm_levels.gpkg (EPSG:8059)
+  layer osm_levels     buildings with a building:levels tag that intersect the AOI buffer (as before)
+  layer osm_buildings  all buildings (building=*, not 'no') that intersect aoi_dem: osm_id, name, building,
+                       building_levels, levels, height_m - the OSM reference of conflate.reference osm_then_ms (s06)
 
-One Overpass query per campus: OSM buildings (ways + multipolygon relations) that carry a
-building:levels tag, within the bbox of the AOI buffer (step 01), kept if they intersect the buffer.
+One Overpass query per campus (ways + multipolygon relations, bbox of aoi_dem).
 Step 07 joins them to the final footprints by best overlap; floors priority there is
 lookup floors_override > osm_levels > MS height / storey_height_m (floors_src says which).
 Licence: OSM data is ODbL - attribute "(c) OpenStreetMap contributors" wherever results are published.
@@ -32,16 +34,23 @@ def main():
             log.error("%s: no AOI - run step 01", c["id"])
             continue
         buf = gpd.read_file(ap, layer="aoi_buffer").to_crs(crs)
-        w, s, e, n = buf.to_crs(4326).total_bounds
+        dem = gpd.read_file(ap, layer="aoi_dem").to_crs(crs)
+        w, s, e, n = dem.to_crs(4326).total_bounds
         bb = f"{s:.6f},{w:.6f},{n:.6f},{e:.6f}"
-        q = (f'[out:json][timeout:120];(way["building"]["building:levels"]({bb});'
-             f'relation["building"]["building:levels"]({bb}););out geom;')
+        q = (f'[out:json][timeout:180];(way["building"]({bb});relation["building"]({bb}););out geom;')
         js = overpass_post(url, q)
         rows = [{"osm_id": oid, "name": t.get("name", ""), "building": t.get("building", ""),
                  "building_levels": t.get("building:levels", ""), "levels": parse_levels(t.get("building:levels")),
-                 "geometry": g} for oid, t, g in osm_polygons(js)]
+                 "height_m": parse_levels(t.get("height")), "geometry": g}
+                for oid, t, g in osm_polygons(js) if t.get("building", "no") != "no"]
         out = wd(cfg, "osm", f"{c['id']}_osm_levels.gpkg")
         out.unlink(missing_ok=True)
+        if rows:
+            ob = gpd.GeoDataFrame(rows, geometry="geometry", crs=4326).to_crs(crs)
+            ob = ob[ob.is_valid & ob.intersects(dem.geometry.iloc[0])]
+            if len(ob):
+                ob.to_file(out, layer="osm_buildings", driver="GPKG")
+            log.info("%s: %d OSM buildings within aoi_dem (layer osm_buildings)", c["id"], len(ob))
         rows = [r for r in rows if r["levels"] is not None and r["levels"] >= 1]
         if not rows:
             log.warning("%s: no OSM buildings with building:levels", c["id"])

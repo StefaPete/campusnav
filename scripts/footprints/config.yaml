@@ -5,6 +5,7 @@ paths:
   root: ../..
   pdf_dir: data/campusMap_PDF              # read-only input (gitignored)
   citymodel_dir: data/3dCityModel          # read-only input (gitignored); s05_citymodel set aside in Phase 2
+  dem_dir: data/DEM                        # read-only input (gitignored): SA Government LiDAR DEM zips (0.5 m, AHD)
   work_dir: gis/footprints/_work           # caches, MS tiles, renders, crops (gitignored)
   out_dir: gis/footprints                  # deliverables (*.gpkg gitignored), lookup/, qa/
   aoi_dir: gis/footprints/AOI              # <CAMPUS>_AOI_boundary.gpkg per campus
@@ -180,7 +181,8 @@ osm_levels:
 
 # --------------------------------------------------------------------------- conflation (step 06)
 conflate:
-  reference: ms                 # ms | citymodel_then_ms  (3D model footprints preferred where they exist)
+  reference: osm_then_ms        # ms | citymodel_then_ms | osm_then_ms (OSM buildings where OSM has them, else MS)
+  osm_cover_frac: 0.5           # osm_then_ms: an MS footprint is replaced where OSM covers >= this share of it
   # reference: overlapping PDF + MS (IoU >= ref_min_iou) -> MS geometry with the PDF code/name (maps are not to
   # scale; Phase 3 plans give the exact shapes). pdf: the Gate 3 rule set (PDF geometry where shapes differ).
   geometry_preference: reference
@@ -188,7 +190,7 @@ conflate:
   min_overlap_frac: 0.2         # P-M edge if overlap >= this fraction of the smaller polygon
   iou_agree: 0.70               # MS geometry kept only if IoU >= this ...
   hausdorff_agree_m: 3.0        # ... and Hausdorff <= max(this, 2*georef RMSE)
-  drop_ms_only_in_campus: true  # PDF is authoritative inside campus: MS-only = demolished/not on map
+  drop_ms_only_in_campus: false # true: MS/OSM-only in campus = removed_not_on_pdf; false: kept, ms_only_not_on_map
   keep_ms_only_min_area_m2: 0   # >0: keep small MS-only sheds in campus (flagged) even if not on the PDF
   authority_hull_buffer_m: 25   # authority area = AOI ∩ (hull of PDF buildings + this)
   select_min_overlap_frac: 0.25 # building kept if >= this share lies in AOI+buffer (or its inner point does)

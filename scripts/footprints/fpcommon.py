@@ -204,3 +204,30 @@ def clean(g):
         polys = [p for p in g.geoms if isinstance(p, (Polygon, MultiPolygon))]
         g = shapely.union_all(polys) if polys else Polygon()
     return g
+
+
+def dem_tiles(cfg) -> list[tuple[str, tuple]]:
+    """DEM GeoTIFFs inside the zips of paths.dem_dir, read in place via /vsizip/ (never extracted):
+    [(gdal path, (minx, miny, maxx, maxy) in the tile CRS)], one entry per tile name (zips overlap)."""
+    import zipfile
+    import rasterio
+    seen = {}
+    d = cfg["_paths"].get("dem_dir")
+    for z in sorted(d.glob("*.zip")) if d and d.exists() else []:
+        for n in zipfile.ZipFile(z).namelist():
+            if n.lower().endswith(".tif") and Path(n).name not in seen:
+                path = f"/vsizip/{z.resolve().as_posix()}/{n}"
+                with rasterio.open(path) as r:
+                    seen[Path(n).name] = (path, tuple(r.bounds), r.crs.to_string())
+    return [(p, b) for p, b, _ in seen.values()]
+
+
+def dem_coverage(cfg, crs):
+    """union of the DEM tile extents (assumed EPSG:7854 tiles) in crs."""
+    import shapely
+    from shapely.geometry import box
+    import geopandas as gpd
+    t = dem_tiles(cfg)
+    if not t:
+        return shapely.Polygon()
+    return gpd.GeoSeries([shapely.union_all([box(*b) for _, b in t])], crs=7854).to_crs(crs).iloc[0]

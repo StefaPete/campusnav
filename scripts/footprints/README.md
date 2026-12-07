@@ -174,7 +174,7 @@ component:
 | n PDF ↔ 1 reference, agree | reference split along the PDF buildings | `confirmed_split` |
 | shapes differ (extension, part demolition, rebuild) | **PDF geometry** | `changed_per_pdf` |
 | PDF only | **PDF geometry** (new building) | `new_per_pdf` |
-| reference only, inside campus authority area | **dropped** (demolished or not on the map), kept in layer `qa_removed` | `removed_not_on_pdf` |
+| reference only, inside campus authority area | **dropped** (demolished or not on the map), kept in layer `qa_removed`; with `drop_ms_only_in_campus: false` (default since 2026-12-07) **kept** | `removed_not_on_pdf` / `ms_only_not_on_map` |
 | reference only, in the buffer or outside the PDF's coverage | reference geometry | `ref_only` |
 
 **`conflate.geometry_preference: reference` (default since 2026-12-07)** changes how overlapping shapes
@@ -197,6 +197,12 @@ buildings in parts of the campus the map doesn't show (e.g. Roseworthy farmland)
 kept if at least 25 % of it lies in AOI+buffer, and `zone` is `campus` or `buffer`.
 With `reference: citymodel_then_ms`, the 3D-model footprints are used ahead of MS wherever the
 model has coverage (CBD).
+With `reference: osm_then_ms` (default since 2026-12-07), OSM buildings (step 05, layer
+`osm_buildings` of `_work/osm/<ID>_osm_levels.gpkg`: building=* within aoi_dem, with osm_id, name,
+building:levels) are the reference wherever OSM maps individual buildings; an MS footprint is added
+only where OSM covers less than `osm_cover_frac` (0.5) of it. `ref_ids` then read `OSM:way/<id>` or
+the MS id; the s06 log gives the OSM / MS counts per campus. OSM is ODbL: attribute
+"© OpenStreetMap contributors".
 
 **Step 07, attributes and export.**
 - `bldg_no`: PDF code(s).
@@ -212,8 +218,16 @@ Output: per campus `<ID>_buildings.gpkg` with layers `buildings`, `aoi_boundary`
 MapLibre `fill-extrusion`.
 
 **Step 08, QA.** An overlay map per campus (MS, PDF outline, final footprints by status, removed,
-AOI and buffer) and `qa/QA_report.md`. Review every feature with status `changed_per_pdf`,
-`new_per_pdf` or `removed_not_on_pdf`.
+AOI and buffer) and `qa/QA_report.md`. The report always covers **all** campuses (maps are redrawn
+only for the `--campus` selection; campuses without output say so). Review every feature with status
+`changed_per_pdf`, `new_per_pdf`, `removed_not_on_pdf` or `ms_only_not_on_map` (listed with lat/lon).
+
+**AOI drafts (`aoi_draft.py`).** `python aoi_draft.py --campus CITY_EAST CITY_WEST MAGILL` writes
+`AOI/<ID>_AOI_boundary_manual_DRAFT.gpkg` = union(OSM AOI polygon if the current AOI source is osm,
+concave hull (ratio 0.3) of the georeferenced navy map buildings + 15 m). Grey buildings and
+low-confidence uncoded navy shapes are not used. It also logs the draft aoi_dem area without DEM
+coverage (`paths.dem_dir`) and the campus buildings in it. A draft is never used by s01: check it
+in QGIS and rename it to `<ID>_AOI_boundary_manual.gpkg`, then re-run step 01.
 
 ### Output attributes (layer `buildings`)
 `campus_id, campus, bldg_no, bldg_name, au_building, floors, floors_src, height_m, height_src, zone (campus|buffer),

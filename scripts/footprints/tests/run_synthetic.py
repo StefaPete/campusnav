@@ -21,10 +21,11 @@ EXPECT = {"confirmed": 9, "confirmed_split": 2, "changed_per_pdf": 1, "new_per_p
 subprocess.run([sys.executable, str(HERE / "make_synthetic.py"), str(root)], check=True)
 
 
-def set_pref(pref):
-    """conflate.geometry_preference of the test config: pdf (Gate 3 rule set) or reference (default)."""
+def set_pref(pref, drop=True):
+    """conflate.geometry_preference of the test config: pdf (Gate 3 rule set) or reference (default);
+    drop = drop_ms_only_in_campus. The synthetic campus has no OSM layer: reference ms."""
     c = yaml.safe_load(cfg.read_text())
-    c["conflate"]["geometry_preference"] = pref
+    c["conflate"].update(geometry_preference=pref, drop_ms_only_in_campus=drop, reference="ms")
     cfg.write_text(yaml.safe_dump(c, sort_keys=False))
 
 
@@ -87,11 +88,12 @@ if out.exists():
         fails.append(f"lookup keep=no: {len(B2)} rows (want {len(B) - 1}), names {B2.loc[B2['bldg_no'] == 'A', 'bldg_name'].tolist()}")
     lkp.unlink()
     # geometry_preference reference: B (extended; IoU ~0.68 with its old MS shape) keeps the MS geometry
-    set_pref("reference")
+    set_pref("reference", drop=False)
     subprocess.run([sys.executable, str(HERE.parent / "run_pipeline.py"), "--config", str(cfg), "--steps", "06", "07", "08"])
     R3 = gpd.read_file(out, layer="buildings")
     got3 = dict(Counter(R3["status"]))
-    want3 = {**{k: v for k, v in EXPECT.items() if k != "changed_per_pdf"}, "ref_geom_pdf_differs": 1}
+    want3 = {**{k: v for k, v in EXPECT.items() if k != "changed_per_pdf"}, "ref_geom_pdf_differs": 1,
+             "ms_only_not_on_map": 1}       # D (demolished, MS only) kept with drop_ms_only_in_campus false
     if got3 != want3:
         fails.append(f"reference preference: status counts {got3} != {want3}")
     b = R3[R3["bldg_no"] == "B"]
