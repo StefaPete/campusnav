@@ -7,3 +7,11 @@ dependencies:
   - shapely>=2.0
   - pyogrio>=0.9
   - pyyaml
+  # campus footprints pipeline (scripts/footprints)
+  - pyproj
+  - scipy
+  - matplotlib
+  - requests
+  - rasterio
+  - mercantile
+  - pymupdf>=1.24

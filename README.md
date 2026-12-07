@@ -111,6 +111,30 @@ the npm package `dist\` in `vendor\maplibre-gl\` (`maplibre-gl.mjs`,
 - The two unnamed spaces have the source room ids `L2-nan` and `L3-nan`;
   they are routable but not searchable.
 
+## Campus footprints (Phase 2, in progress)
+`scripts\footprints\` builds building footprints for all Adelaide University
+campuses (campus AOI + 100 m buffer; campus, building number and name,
+floors) from the campus map PDFs, Microsoft GlobalMLBuildingFootprints and
+OpenStreetMap. See [PLAN.md](PLAN.md) (Phase 2) and
+[scripts/footprints/README.md](scripts/footprints/README.md).
+Inputs (`data\campusMap_PDF\`, `data\3dCityModel\`) and the work folder
+`gis\footprints\_work\` are not in the repo.
+```
+python scripts\footprints\tests\run_synthetic.py      # offline pipeline test
+cd scripts\footprints
+python run_pipeline.py --campus MAWSON_LAKES --steps 01 02 03
+```
+The web file `data\campus_buildings.geojson` is built locally only: it is not
+published until the owner of the campus maps agrees.
+
+Attribution (applies once `data\campus_buildings.geojson` is published):
+> Campus building footprints: derived from Microsoft Building Footprints
+> (https://github.com/microsoft/GlobalMLBuildingFootprints) and
+> © OpenStreetMap contributors, both under the Open Database License (ODbL
+> 1.0, https://opendatacommons.org/licenses/odbl/1-0/); building numbers and
+> names from the Adelaide University campus maps. The footprint data file is
+> available under the ODbL; the code in this repo remains MIT.
+
 ## Licence
 MIT - see [LICENSE](LICENSE). MapLibre GL JS: BSD-3-Clause, see
 `vendor\maplibre-gl\LICENSE.txt`.

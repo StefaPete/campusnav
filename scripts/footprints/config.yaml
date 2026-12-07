@@ -1,0 +1,162 @@
+# AU campus building footprints - pipeline configuration
+# Lives in scripts/footprints/ (root = ../.. = repo root). Tracked: relative paths, no secrets.
+
+paths:
+  root: ../..
+  pdf_dir: data/campusMap_PDF              # read-only input (gitignored)
+  citymodel_dir: data/3dCityModel          # read-only input (gitignored); s05_citymodel set aside in Phase 2
+  work_dir: gis/footprints/_work           # caches, MS tiles, renders, crops (gitignored)
+  out_dir: gis/footprints                  # deliverables (*.gpkg gitignored), lookup/, qa/
+  aoi_dir: gis/footprints/AOI              # <CAMPUS>_AOI_boundary.gpkg per campus
+  web_geojson: data/campus_buildings.geojson   # the only published file (WGS84); not committed until map-owner OK
+
+crs_work: EPSG:8059        # GDA2020 / SA Lambert (metres, state-wide)
+buffer_m: 100              # surrounding buffer around each campus AOI
+
+# --------------------------------------------------------------------------- campuses
+# center = approximate [lon, lat], only used to search OSM + select MS tiles.
+# pdfs   = file names (relative to pdf_dir, or bare names found recursively).
+#          Use "name.pdf:2" for page 2. FILL IN after running 00_inventory.py.
+# A hand-edited <ID>_AOI_boundary_manual.gpkg in aoi_dir always wins over OSM.
+campuses:
+  - id: CITY_EAST
+    name: Adelaide City Campus East
+    center: [138.6055, -34.9205]
+    search_radius_m: 900
+    pdfs: [adelaide-city-campus-east-map.pdf]
+  - id: CITY_WEST
+    name: Adelaide City Campus West
+    center: [138.5900, -34.9225]
+    search_radius_m: 600
+    pdfs: [adelaide-city-campus-west-map.pdf]
+  - id: MAWSON_LAKES
+    name: Mawson Lakes Campus
+    center: [138.6105, -34.8085]
+    search_radius_m: 900
+    pdfs: [mawson-lakes-campus-map.pdf]
+  - id: MAGILL
+    name: Magill Campus
+    center: [138.6790, -34.9150]
+    search_radius_m: 600
+    pdfs: [magill-campus-map.pdf]
+  - id: WAITE
+    name: Waite Campus
+    center: [138.6340, -34.9690]
+    search_radius_m: 1200
+    pdfs: [waite-campus-map.pdf]
+  - id: ROSEWORTHY
+    name: Roseworthy Campus
+    center: [138.6900, -34.5300]
+    search_radius_m: 2000
+    pdfs: [roseworthy-campus-map.pdf]
+  - id: MOUNT_GAMBIER
+    name: Mount Gambier Campus
+    center: [140.7660, -37.8090]
+    search_radius_m: 600
+    pdfs: [mt-gambier-campus-map.pdf]
+  - id: WHYALLA
+    name: Whyalla Campus
+    center: [137.5640, -33.0260]
+    search_radius_m: 800
+    pdfs: [whyalla-campus-map.pdf]
+
+# --------------------------------------------------------------------------- AOI (step 01)
+aoi:
+  overpass_url: https://overpass-api.de/api/interpreter
+  osm_tags: 'amenity~"university|college"'
+  # keep OSM polygons whose name matches (old + new names coexist in OSM)
+  osm_name_regex: 'Adelaide University|University of Adelaide|University of South Australia|UniSA|Waite|Roseworthy'
+  fallback_pdf_hull_buffer_m: 15     # if no OSM/manual AOI: concave hull of georef PDF buildings + this
+
+# --------------------------------------------------------------------------- Microsoft footprints (step 02)
+ms:
+  links_url: https://bfppub.blob.core.windows.net/%24web/2026-08-13/dataset-links.csv
+  location: Australia
+  quadkey_zoom: 9
+  extra_margin_m: 250                 # download margin beyond AOI+buffer
+
+# --------------------------------------------------------------------------- PDF extraction (step 03)
+pdf_defaults:
+  page: 1                 # 1-based
+  dpi: 200                # render resolution; GCP pixel coords refer to this (page.png of the page / frame)
+  mode: fill              # fill | stroke | raster   (raster = scanned/flattened PDFs)
+  # AU campus maps (InDesign, 2026): navy = university buildings, greys = other buildings.
+  # Confirmed per map in _work/pdf/<stem>/fill_colours.png.
+  building_fills: ["#121f47", "#716f8a", "#86849b", "#9e9caf"]   # auto | [hex, ...]
+  au_fills: ["#121f47"]   # -> au_building true; other building_fills -> false
+  building_strokes: []    # for mode: stroke
+  colour_tol: 14          # RGB euclidean tolerance
+  min_area_px: 120        # drop specks (in render pixels^2) before merging
+  min_building_area_px: 300   # drop merged shapes smaller than this (outlined label glyphs)
+  max_area_frac: 0.15     # drop polygons larger than this fraction of the page / frame (backgrounds)
+  # Building codes and legend are outlined glyphs, not text, so no text codes ('^$' matches nothing).
+  # Codes come from _work/pdf/<stem>/codes_visual.csv (read from crops/), names from the lookup.
+  # Generic default for text maps: '^(?:[A-Z]{1,3}\d{0,3}[A-Z]?|\d{1,3}[A-Z]?)$'
+  code_regex: '^$'
+  legend_regex: '^\s*([A-Z]{1,3}\d{0,3}[A-Z]?|\d{1,3}[A-Z]?)\s*[-–:.)]?\s+([A-Za-z].{2,})$'
+  label_max_dist_px: 45   # label outside polygon -> nearest polygon within this distance
+  clip_pt: [399.9, 51.3, 1139.3, 790.6]   # map frame in PDF points, y down (drops sidebar, logo, legend)
+  grid_pt: {box: [399.9, 51.3, 1139.3, 790.6], cols: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+            rows: [A, B, C, D, E, F, G, H, J, K]}
+  crop_dpi: 300           # crops/ for reading code glyphs
+# Per-PDF overrides. Boxes in PDF points. "est." = estimated from the 72-dpi previews, measured when
+# that campus is processed. frames = sub-maps with their own stem, page.png and GCPs.
+pdf_overrides:
+  adelaide-city-campus-east-map.pdf:        # est.: National Wine Centre inset at another scale
+    frames:
+      main: {box: [399.9, 51.3, 1139.3, 790.6], exclude: [[990, 640, 1139.3, 790.6]]}
+      nwc: [990, 640, 1139.3, 790.6]
+  adelaide-city-campus-west-map.pdf:        # est.: two panels, break at Currie St
+    frames:
+      north: [399.9, 51.3, 1139.3, 568]
+      south: [399.9, 580, 1139.3, 790.6]
+  whyalla-campus-map.pdf:                   # campus panel measured; village panel est.
+    frames:
+      campus: [399.9, 51.3, 1139.3, 494.9]
+      village: [399.9, 500, 1139.3, 790.6]
+  waite-campus-map.pdf:                     # est.: overview inset top right
+    exclude_pt: [[843, 51.3, 1139.3, 272]]
+  mt-gambier-campus-map.pdf:                # schematic map
+    transform: tps
+
+# --------------------------------------------------------------------------- georeferencing (step 04)
+georef:
+  transform: affine       # similarity | affine | tps   (tps needs >= 6 GCPs; for schematic maps)
+  tps_smoothing: 0.0
+  icp_refine: true        # refine with PDF<->MS centroid matching (robust, trimmed)
+  icp_max_dist_m: 12
+  icp_iterations: 6
+  max_rmse_m: 4.0         # warn above this
+
+# --------------------------------------------------------------------------- 3D city model (step 05)
+# Set aside in Phase 2 (PLAN.md): the ACC model is mesh-only (.blend/.fbx/.3ds/.x; KMZ with one merged
+# SketchUp .dae), ~2013, CBD only, no storeys or building ids, licence unconfirmed. Step 05c, not run.
+citymodel:
+  crs: null               # override when files carry no CRS, e.g. EPSG:7854 (MGA54 GDA2020) or EPSG:28354
+  mesh_z_up: true         # false for y-up OBJ/glTF
+  mesh_offset: [0, 0, 0]  # added to mesh coordinates (local-origin models)
+  mesh_split_components: false
+  height_attr_regex: '(?i)^(measuredheight|height|bldg_?h(eight)?|hgt|roof_?height)$'
+  storey_attr_regex: '(?i)(storeys?abovegroun|storeys|stories|floors?|levels?|num_?floors)'
+
+# --------------------------------------------------------------------------- OSM levels (step 05)
+osm_levels:
+  overpass_url: https://overpass-api.de/api/interpreter   # building:levels within AOI + buffer
+
+# --------------------------------------------------------------------------- conflation (step 06)
+conflate:
+  reference: ms                 # ms | citymodel_then_ms  (3D model footprints preferred where they exist)
+  min_overlap_frac: 0.2         # P-M edge if overlap >= this fraction of the smaller polygon
+  iou_agree: 0.70               # MS geometry kept only if IoU >= this ...
+  hausdorff_agree_m: 3.0        # ... and Hausdorff <= max(this, 2*georef RMSE)
+  drop_ms_only_in_campus: true  # PDF is authoritative inside campus: MS-only = demolished/not on map
+  keep_ms_only_min_area_m2: 0   # >0: keep small MS-only sheds in campus (flagged) even if not on the PDF
+  authority_hull_buffer_m: 25   # authority area = AOI ∩ (hull of PDF buildings + this)
+  select_min_overlap_frac: 0.25 # building kept if >= this share lies in AOI+buffer (or its inner point does)
+
+# --------------------------------------------------------------------------- attributes (step 07)
+attributes:
+  storey_height_m: 3.8          # floor-to-floor for floors estimated from height
+  min_height_for_floor_m: 2.2
+  use_ms_height_fallback: true
+  export_geojson_wgs84: true    # for the MapLibre app (fill-extrusion)

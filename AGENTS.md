@@ -5,13 +5,22 @@
   (Mawson Lakes, 3 floors) with room search, tap-to-select, free start point,
   multi-floor and step-free routing in the browser, and a schematic 2.5D
   MapLibre view, hosted on GitHub Pages.
+- Phase 2 (PLAN.md): campus building footprints for all Adelaide University
+  campuses (campus AOI + 100 m buffer; campus, bldg_no, bldg_name, floors) and
+  one <CAMPUS>_AOI_boundary.gpkg per campus, built by scripts\footprints\.
+  The campus map PDF is authoritative where sources disagree.
 - PLAN.md acceptance criteria are the definition of done. No extra features
   (no exploded-floor view, no indoor positioning, no booking data).
 
 ## Working directory
 - Root: the repo root. Work inside it only.
 - Read-only inputs, never edit, move or delete: P\, P_Building_indoor_data.zip,
-  P_Building_floorplans.pdf, gis\P_Building_indoor.gpkg (unzipped once).
+  P_Building_floorplans.pdf, gis\P_Building_indoor.gpkg (unzipped once),
+  data\campusMap_PDF\, data\3dCityModel\.
+- Human-edited footprint inputs, scripts only read them:
+  gis\footprints\AOI\<ID>_AOI_boundary_manual.gpkg,
+  gis\footprints\_work\pdf\<stem>\page.png.points (QGIS GCPs) and
+  gis\footprints\lookup\<ID>_building_lookup.csv.
 - gis\edits.gpkg is edited by a human in QGIS. Scripts may create it once
   (--candidates); afterwards only read it. Never overwrite it.
 
@@ -20,6 +29,13 @@
   scripts\build_data.py. Process in EPSG:7854, write web files in EPSG:4326.
   Read input paths from config.yaml (template config.example.yaml); no
   hard-coded absolute paths; use pathlib.
+- Footprints (Phase 2): scripts\footprints\ (steps s00-s08, run_pipeline.py,
+  its own tracked config.yaml). Work CRS EPSG:8059 (GDA2020 / SA Lambert,
+  state-wide; Whyalla is in MGA zone 53); web export EPSG:4326. Same conda
+  env (environment.yml). Network at build time is approved for Phase 2 only:
+  Overpass (OSM AOIs, building:levels) and MS GlobalMLBuildingFootprints tiles.
+  Conflation rules in s06_conflate.py change only with my OK; tune config.
+  Test: python scripts\footprints\tests\run_synthetic.py.
 - Web: plain HTML/CSS/ES modules at the repo root (index.html, css\, js\,
   data\). MapLibre GL JS pinned in vendor\maplibre-gl\. No bundler, framework
   or npm runtime dependencies. No external tile service unless approved.
@@ -46,9 +62,14 @@
 
 ## Data and filesystem safety
 - Build outputs go to data\ (web files), gis\qa_report.md and
-  gis\edits.gpkg (first run only). Nothing else is written.
+  gis\edits.gpkg (first run only); footprints to gis\footprints\ and the one
+  web file data\campus_buildings.geojson. Nothing else is written.
 - Repo is public (github.com/StefaPete/campusnav, MIT). Raw CAD data, the
-  zip, the PDF, gis\P_Building_indoor.gpkg and config.yaml stay gitignored.
+  zip, the PDFs, the 3D model, gis\P_Building_indoor.gpkg, the root
+  config.yaml, gis\footprints\_work\ and footprint GeoPackages / PNGs stay
+  gitignored. Never publish campus map PDFs or renders of them.
+- data\campus_buildings.geojson is not committed until I confirm the map
+  owner's OK for PDF-traced geometry; once published it is ODbL (MS, OSM).
 - Before any commit or push: run the public-repo safety check
   (credentials, partner data, personal info, files > 5 MB, local paths) and
   ask me. Ask before creating the GitHub repo or enabling Pages.

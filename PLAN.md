@@ -76,9 +76,97 @@ Out: data\levels.json, data\search.json, data\rooms.geojson,
       backend; README explains build, test, serve and publish.
 - [x] Public-repo safety check run with no unresolved findings before push.
 
+## Phase 2 - Campus footprints
+
+### Objective
+For each Adelaide University campus (City East, City West, Mawson Lakes,
+Magill, Waite, Roseworthy, Mount Gambier, Whyalla): building footprints of
+all buildings in the campus AOI plus a 100 m buffer, with campus, bldg_no,
+bldg_name, floors (+ au_building, floors_src); and one
+<CAMPUS>_AOI_boundary.gpkg. The campus map PDF is authoritative where sources
+disagree (conflation rules: scripts\footprints\README.md, step 06).
+
+### Inputs / outputs
+In:  data\campusMap_PDF\*.pdf (8 maps; vector, codes and legend drawn as
+     outlines, not text), MS GlobalMLBuildingFootprints (downloaded tiles,
+     ODbL), OSM campus polygons and building:levels (Overpass, ODbL), human
+     AOI edits, GCPs and lookup CSVs.
+Out: gis\footprints\<ID>_buildings.gpkg, gis\footprints\AOI\<ID>_AOI_boundary.gpkg,
+     gis\footprints\AU_campus_buildings.gpkg, gis\footprints\lookup\,
+     gis\footprints\qa\ (QA_report.md, <ID>_label_check.md; PNGs not
+     committed); data\campus_buildings.geojson (EPSG:4326, ODbL; the only
+     published file, see Constraints). Work CRS EPSG:8059 (state-wide).
+Not used: the 3D city model (data\3dCityModel\, s05_citymodel.py, step 05c).
+     It is the ACC model: mesh-only formats (.blend/.fbx/.3ds/.x, KMZ with one
+     merged SketchUp .dae), about 2013, CBD only, no storeys or building ids,
+     licence unconfirmed. Set aside for Phase 2.
+
+### Steps
+1. Integrate: tools\footprints -> scripts\footprints, paths to
+   gis\footprints, .gitignore, pymupdf + mercantile in environment.yml,
+   AGENTS.md update; frame clipping, au_building, exit codes, OSM levels step,
+   web export; synthetic test passes; s00 inventory. STOP after inventory
+   (done 2026-12-07).
+2. AOI + MS + PDF extraction (s01, s02, s03), campus by campus starting with
+   MAWSON_LAKES: frame clipping / panel frames, fill colours confirmed from
+   fill_colours.png. Labels: s03 writes a crop per building polygon
+   (_work\pdf\<stem>\crops\, never committed); Claude transcribes each map
+   legend (code, name, grid cell) into
+   gis\footprints\lookup\<ID>_building_lookup_draft.csv, reads the code
+   glyph in each crop into _work\pdf\<stem>\codes_visual.csv (pdf_poly_id,
+   code, confidence high/low, note), and s03 uses it as the label source.
+   Cross-check in qa\<ID>_label_check.md: polygon grid cell vs legend grid
+   cell, low-confidence reads, legend codes with no polygon, university
+   polygons with no code. STOP: you check AOIs in QGIS (optional
+   _manual.gpkg; Whyalla incl. student village, City East incl. National
+   Wine Centre) and set >= 6 GCPs per map frame (page.png.points).
+3. Georef, OSM levels, conflate, export, QA (s04, s05 OSM levels, s01, s06,
+   s07, s08): report RMSE / LOO RMSE, status counts, removed, % with
+   bldg_no / name / floors (by floors_src); read each QA map. STOP: you
+   review <ID>_building_lookup.csv (codes, names, floors_override) and the
+   label check; re-run s07, s08.
+4. Web export and verification: data\campus_buildings.geojson built locally,
+   ODbL/OSM attribution in README, LICENSE and the map; verify.ps1 and
+   project_check.ps1 extended. Commit/push only after the safety check and
+   my approval (and Constraints).
+
+Floors priority (s07): lookup floors_override > OSM building:levels (best
+overlap) > round(MS height / 3.8 m); floors_src names the source used.
+
+### Acceptance criteria
+- [ ] Synthetic test (scripts\footprints\tests\run_synthetic.py): 15
+      buildings (confirmed 9, confirmed_split 2, changed_per_pdf 1,
+      new_per_pdf 1, ref_only 2), 1 removed, au_building and floors priority
+      checked.
+- [ ] 8 AOI GeoPackages (aoi_boundary, aoi_buffer, aoi_ring), source recorded.
+- [ ] Every map frame georeferenced with LOO RMSE <= 4 m (or justified).
+- [ ] Every campus-zone building has campus and floors; every building on the
+      map legend has bldg_no and bldg_name; buffer buildings may lack codes.
+- [ ] au_building is true for navy (#121f47) map buildings, false for grey
+      map buildings, null for reference-only footprints.
+- [ ] floors_src is set for every building with floors (lookup_override,
+      osm_levels or est_ms_height).
+- [ ] Label check reviewed: no open grid mismatches or low-confidence reads.
+- [ ] Every changed_per_pdf / new_per_pdf / removed_not_on_pdf feature listed
+      in QA_report.md and reviewed.
+- [ ] data\campus_buildings.geojson valid EPSG:4326, < 5 MB, required fields,
+      ODbL + OSM attribution in README, LICENSE and the map.
+- [ ] Raw inputs unchanged (PDF hashes in gis\raw_hashes.txt); no PDF-derived
+      image, raw input or footprint gpkg committable; P Building checks pass.
+
+### Verification
+verify.ps1 adds: footprints synthetic test (run_synthetic.py, in %TEMP%);
+data_check.mjs checks campus_buildings.geojson (schema, bounds, size).
+project_check.ps1 adds: pymupdf/mercantile imports; campusMap_PDF,
+3dCityModel, gis\footprints\_work, footprint *.gpkg / *.png and (until the
+map-owner OK) data\campus_buildings.geojson not committable.
+
 ## Constraints
 - Stack and safety rules as in AGENTS.md. Reuse existing dependencies.
 - No server, database, bundler, CI or new services.
+- Phase 2 publication blocked until map-owner OK: data\campus_buildings.geojson
+  (PDF-traced geometry) is built locally but not committed or pushed until
+  the owner of the campus maps agrees.
 
 ## Completion report format
 TASK SUMMARY / FILES CHANGED (created, modified, deleted) / VERIFICATION

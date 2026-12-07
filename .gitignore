@@ -5,8 +5,24 @@ P/
 *.docx
 gis/P_Building_indoor.gpkg
 
-# Local config
-config.yaml
+# Phase 2 raw inputs (read-only, never published)
+data/campusMap_PDF/
+data/3dCityModel/
+data/DEM/
+
+# Footprint pipeline: caches, MS tiles, page renders, crops, intermediate and final GeoPackages
+gis/footprints/_work/
+gis/footprints/**/*.gpkg
+gis/footprints/**/*.png
+gis/footprints/lookup/*_draft.csv
+# kept: lookup/<ID>_building_lookup.csv (human-reviewed), AOI/<ID>_AOI_boundary_manual.gpkg
+# (human-edited, like gis/edits.gpkg) and qa/QA_report.md
+!gis/footprints/AOI/*_AOI_boundary_manual.gpkg
+# Web export: blocked until the map owner OKs publishing PDF-traced geometry (PLAN.md Phase 2)
+data/campus_buildings.geojson
+
+# Local config (repo root only; scripts/footprints/config.yaml is tracked)
+/config.yaml
 
 # GeoPackage / QGIS side files
 *.gpkg-wal

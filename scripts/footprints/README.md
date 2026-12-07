@@ -1,0 +1,171 @@
+# AU campus building footprints (campus map PDF + MS footprints + 3D city model)
+
+Builds a **building footprint GeoPackage per Adelaide University campus**. Each one covers every
+building inside the campus AOI plus every building in a **100 m buffer** around it. The attributes
+are **campus, building no., building name and number of floors**.
+Where the sources disagree, the **campus map PDF wins**: it is treated as the current state.
+
+Location in repo: `scripts/footprints/` (config: `config.yaml` here). Inputs `data/campusMap_PDF/` and
+`data/3dCityModel/` and everything under `gis/footprints/_work/` (MS tiles, renders, crops) are
+git-ignored, as are the footprint GeoPackages and PNGs in `gis/footprints/`. The only web file is
+`data/campus_buildings.geojson` (not committed until the map owner agrees; see PLAN.md Phase 2).
+Plan, gates and acceptance criteria: PLAN.md "Phase 2 - Campus footprints"; rules: AGENTS.md.
+
+**Changes for campusnav (Phase 2):** map frames (`clip_pt`, `exclude_pt`, `frames` = panels/insets,
+each its own stem + GCPs), `au_building` from the fill colour (`au_fills`), codes read visually from
+`crops/` into `codes_visual.csv` (the AU maps draw codes and legend as outlines, not text), label
+cross-check `qa/<ID>_label_check.md`, OSM `building:levels` as step 05 (`s05_osm_levels.py`), the 3D
+city model reader moved to step 05c and set aside, non-zero exit codes on missing inputs, and the web
+export `paths.web_geojson`. Test: `python tests/run_synthetic.py`.
+
+---------------------------------------------------------------------------------------------------
+## 1. Task and data
+
+| Source | Role | Strength | Weakness |
+|---|---|---|---|
+| Campus map PDFs (`data/campusMap_PDF`) | **Authority**: which buildings exist now, their shape, building no. and name | current; official codes and names | not georeferenced (usually); may be schematic or generalised; often vector, sometimes flattened |
+| MS GlobalMLBuildingFootprints | **Geometric reference**: accurate outlines; height estimate | positionally good; covers the buffer zone | imagery 2014–2024 (outdated in places); merges or splits buildings; no names |
+| 3D city model (`data/3dCityModel`) | **Floors and height** (storeys attribute or height); optional geometric reference | measured heights; maybe `storeysAboveGround` | coverage probably CBD only (City East and West); format to be checked |
+| OSM `amenity=university` | **Campus AOI** default | quick | old UoA/UniSA names; extent needs checking |
+
+Campuses (8 AOIs): City East (North Terrace), City West, Mawson Lakes, Magill, Waite,
+Roseworthy, Mount Gambier, Whyalla. The `center` values in `config.yaml` are approximate and are
+only used to search.
+
+Work CRS: **GDA2020 / SA Lambert, EPSG:8059**. It is metric and valid state-wide (Whyalla sits in MGA zone 53, the rest in zone 54).
+
+---------------------------------------------------------------------------------------------------
+## 2. Conceptual workflow
+
+```
+            ┌────────────┐   ┌──────────────┐   ┌─────────────────┐
+ 00 inventory│ PDFs, 3D   │   │ OSM / manual │   │ MS link table   │
+            └─────┬──────┘   └──────┬───────┘   └────────┬────────┘
+                  │          01 AOI │ AOI_boundary.gpkg   │ 02 tiles ∩ AOI+buffer
+ 03 PDF extract   ▼                 ▼                     ▼
+  vector paths → polygons      AOI / buffer / ring     MS footprints (+height)
+  text → codes, names, legend         │                     │
+                  │ (pixel space)      │                     │
+ 04 georef  GCPs (QGIS) → affine/TPS ──┼──── ICP refine ◄────┤
+                  ▼                    │                     │
+           PDF buildings (EPSG:8059)   │      05 3D model → footprint, height, storeys
+                  └──────── 06 CONFLATE (PDF authoritative) ─┘
+                                     ▼
+                07 attributes: campus, bldg_no, bldg_name, floors (+src)
+                                     ▼
+            <CAMPUS>_buildings.gpkg · AU_campus_buildings.gpkg/.geojson · 08 QA maps
+```
+
+**Step 00, inventory (run first).** Classifies each PDF page: vector, raster or GeoPDF. It also
+reports fill-colour histograms, candidate building codes, OCG layers, and which campus each file
+probably belongs to. For the 3D model it reports formats, CRS hints and height/storey fields. This
+decides the PDF mode, colours, label regex and city-model reader settings.
+
+**Step 01, AOI.** One `AOI/<ID>_AOI_boundary.gpkg` per campus, with layers `aoi_boundary`,
+`aoi_buffer` (+100 m) and `aoi_ring`. The source is picked in this order:
+1. a hand-edited `<ID>_AOI_boundary_manual.gpkg`;
+2. OSM polygons, filtered by name;
+3. the hull of the georeferenced PDF buildings.
+
+Also writes `AU_campuses_AOI_boundary.gpkg`.
+
+**Step 02, MS footprints.** Reads `dataset-links.csv`. Downloads only the level-9 quadkey tiles that
+intersect each campus, caches them, clips and reprojects. Keeps `height` and `confidence` (−1 means
+none).
+
+**Step 03, PDF extraction.** Works in *PDF pixel space*: the page rendered at 200 dpi with y negated.
+This is the same frame QGIS Georeferencer uses, so its GCP file applies directly.
+- Vector mode: paths become polygons (Bézier curves flattened, even-odd holes). Buildings are picked
+  by fill colour. With `auto`, the colours that contain the building-code labels are chosen.
+- Overlapping pieces are merged, but buildings that only touch stay separate. Unlabelled annexes
+  join their labelled neighbour.
+- Code labels are matched to polygons. Names come from the legend/index, else from text inside the
+  polygon.
+- Fallbacks: `stroke` mode (outline-only maps) and `raster` mode (scanned maps, colour threshold,
+  label holes removed).
+- Writes a draft lookup table per campus: `lookup/<ID>_building_lookup_draft.csv`.
+
+**Step 04, georeferencing (one human step).** If the PDF is a GeoPDF, georeferencing is automatic.
+Otherwise:
+1. Open `_work/pdf/<stem>/page.png` in QGIS Georeferencer.
+2. Pick at least 6 well-spread building corners against an aerial basemap or the MS layer.
+3. Save the `.points` file with its default name.
+
+The script fits a similarity, affine or **TPS** transform (TPS is for schematic maps). It then
+refines the fit by matching PDF centroids to MS centroids (ICP, worst 20 % trimmed), and reports
+RMSE and leave-one-out RMSE.
+
+**Step 05, 3D city model.** Readers for CityGML, CityJSON, OGR vectors (including multipatch) and
+meshes (OBJ/glTF/PLY…). Each gives a footprint, `storeys` (from `storeysAboveGround` or similar),
+`height_m` (`measuredHeight` or zmax−zmin) and the model's coverage area.
+
+**Step 06, conflation (the core rule set).** Overlap graph PDF↔reference, evaluated per connected
+component:
+
+| Case | Result | `status` |
+|---|---|---|
+| shapes agree (IoU ≥ 0.70 and Hausdorff ≤ max(3 m, 2·RMSE)) | reference geometry: more accurate, and confirmed current by the PDF | `confirmed` |
+| 1 PDF ↔ n reference, agree | union of the reference parts | `confirmed_merged` |
+| n PDF ↔ 1 reference, agree | reference split along the PDF buildings | `confirmed_split` |
+| shapes differ (extension, part demolition, rebuild) | **PDF geometry** | `changed_per_pdf` |
+| PDF only | **PDF geometry** (new building) | `new_per_pdf` |
+| reference only, inside campus authority area | **dropped** (demolished or not on the map), kept in layer `qa_removed` | `removed_not_on_pdf` |
+| reference only, in the buffer or outside the PDF's coverage | reference geometry | `ref_only` |
+
+The authority area is the AOI ∩ the hull of the PDF buildings. This stops the rule from deleting
+buildings in parts of the campus the map doesn't show (e.g. Roseworthy farmland). A building is
+kept if at least 25 % of it lies in AOI+buffer, and `zone` is `campus` or `buffer`.
+With `reference: citymodel_then_ms`, the 3D-model footprints are used ahead of MS wherever the
+model has coverage (CBD).
+
+**Step 07, attributes and export.**
+- `bldg_no`: PDF code(s).
+- `bldg_name`: the checked lookup CSV, then the legend, then text inside the footprint.
+- `floors`: lookup override, then OSM `building:levels` (step 05, best overlap), then 3D `storeys`,
+  then round(3D height ÷ 3.8 m), then round(MS height ÷ 3.8 m). `floors_src` records which one was
+  used (`lookup_override`, `osm_levels`, `citymodel_storeys`, `est_citymodel_height`, `est_ms_height`).
+- `au_building`: true for navy (university) map buildings, false for grey ones, null if not on the map.
+- `height_m` and `height_src`.
+
+Output: per campus `<ID>_buildings.gpkg` with layers `buildings`, `aoi_boundary`, `aoi_buffer`,
+`qa_removed` and `qa_pdf_georef`, plus `AU_campus_buildings.gpkg` and a WGS84 GeoJSON for
+MapLibre `fill-extrusion`.
+
+**Step 08, QA.** An overlay map per campus (MS, PDF outline, final footprints by status, removed,
+AOI and buffer) and `qa/QA_report.md`. Review every feature with status `changed_per_pdf`,
+`new_per_pdf` or `removed_not_on_pdf`.
+
+### Output attributes (layer `buildings`)
+`campus_id, campus, bldg_no, bldg_name, au_building, floors, floors_src, height_m, height_src, zone (campus|buffer),
+status, geom_src (MS|CITYMODEL|PDF|MS_split), match_iou, hausdorff_m, ms_conf, georef_rmse_m, area_m2,
+pdf_poly_id, ref_ids, cm_obj_id, osm_id`
+
+---------------------------------------------------------------------------------------------------
+## 3. Run
+
+```bash
+# conda env from the repo-root environment.yml (same env as build_data.py)
+cd scripts/footprints
+python run_pipeline.py --steps 00            # read gis/footprints/_work/inventory/inventory.md
+#  -> edit config.yaml: campuses[].pdfs, pdf_overrides (frames/colours), transform
+python run_pipeline.py --steps 01 02 03      # check AOIs in QGIS; check _work/pdf/<stem>/fill_colours.png
+#  -> codes: read _work/pdf/<stem>/crops/sheet_*.png into codes_visual.csv, legend into the lookup draft; re-run 03
+#  -> HUMAN: QGIS Georeferencer GCPs per PDF page / frame -> _work/pdf/<stem>/page.png.points
+python run_pipeline.py --steps 04 05 06 07 08
+#  -> review qa/*.png; copy lookup/<ID>_building_lookup_draft.csv to <ID>_building_lookup.csv, fix names/floors
+python run_pipeline.py --steps 07 08         # re-export with the checked lookup
+```
+Use `--campus MAWSON_LAKES` to run one campus (Mawson Lakes is the best pilot: the P Building
+data is already known).
+
+## 4. Known limits and decisions
+- **Georeferencing is the main source of error.** Schematic or oblique maps need `transform: tps`
+  and more GCPs. Check `loo_rmse_m`; anything above about 4 m produces false `changed_per_pdf`.
+- Campus maps often leave out small sheds and plant rooms. With `drop_ms_only_in_campus: true` they
+  are removed (but listed in `qa_removed`). Set `keep_ms_only_min_area_m2: 60` to keep small ones,
+  flagged.
+- Floors estimated from height assume 3.8 m floor-to-floor. Labs and lecture theatres break that,
+  so use the lookup `floors_override` column for known buildings.
+- The derived dataset contains MS data (**ODbL**). Attribute "Microsoft Building Footprints (ODbL)"
+  and OSM in the public campusnav app.
+- `tests/make_synthetic.py` builds a synthetic campus that exercises every conflation case.

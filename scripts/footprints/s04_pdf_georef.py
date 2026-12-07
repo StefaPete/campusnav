@@ -1,0 +1,267 @@
+"""Step 04 - georeference the extracted PDF buildings -> _work/georef/<ID>_pdf_georef.gpkg
+
+Control points per PDF page (first found wins):
+  a) GeoPDF: georeferencing embedded in the PDF (read with rasterio/GDAL) -> automatic
+  b) QGIS Georeferencer file  _work/pdf/<stem>/page.png.points
+     (open page.png in Raster > Georeferencer, pick >= 6 well-spread building corners against an
+      aerial basemap or the MS footprints, "Save GCP points as..." with the default name)
+  c) CSV  _work/pdf/<stem>/gcps.csv  with columns  px,py,x,y  (+ optional column crs; px/py in
+     PDF pixel space = render col, -row)
+Transform: similarity | affine | tps (config georef.transform). Optional ICP refinement matches
+PDF building centroids to MS footprint centroids (trimmed, robust) and refits.
+Writes layers buildings + labels (EPSG:8059) and a report json with RMSE per page.
+"""
+from __future__ import annotations
+
+import numpy as np
+import geopandas as gpd
+import pandas as pd
+import pyproj
+import shapely
+from scipy.spatial import cKDTree
+
+from fpcommon import (campus_pdfs, campuses, cli, frame_region, iou, log, pdf_settings, pdf_stem, find_pdf, run, wd,
+                      write_json)
+
+
+# --------------------------------------------------------------------------- transforms
+class Tf:
+    def __init__(self, kind, src, dst, smoothing=0.0, w=None):
+        self.kind = kind
+        src, dst = np.asarray(src, float), np.asarray(dst, float)
+        self.c_src, self.c_dst = src.mean(0), dst.mean(0)
+        s, d = src - self.c_src, dst - self.c_dst
+        W = np.ones(len(s)) if w is None else np.asarray(w, float)
+        sw = np.sqrt(W)[:, None]
+        if kind == "similarity":
+            A = np.zeros((2 * len(s), 4))
+            A[0::2] = np.c_[s[:, 0], -s[:, 1], np.ones(len(s)), np.zeros(len(s))]
+            A[1::2] = np.c_[s[:, 1], s[:, 0], np.zeros(len(s)), np.ones(len(s))]
+            ww = np.repeat(np.sqrt(W), 2)
+            p, *_ = np.linalg.lstsq(A * ww[:, None], d.reshape(-1) * ww, rcond=None)
+            a, b, tx, ty = p
+            self.M = np.array([[a, -b], [b, a]])
+            self.t = np.array([tx, ty])
+        else:
+            A = np.c_[s, np.ones(len(s))]
+            p, *_ = np.linalg.lstsq(A * sw, d * sw, rcond=None)
+            self.M, self.t = p[:2].T, p[2]
+        self.rbf = None
+        if kind == "tps":
+            from scipy.interpolate import RBFInterpolator
+            resid = d - self._lin(s)
+            self.rbf = RBFInterpolator(s, resid, kernel="thin_plate_spline", smoothing=smoothing)
+
+    def _lin(self, s):
+        return s @ self.M.T + self.t
+
+    def __call__(self, xy):
+        s = np.asarray(xy, float) - self.c_src
+        out = self._lin(s)
+        if self.rbf is not None:
+            out = out + self.rbf(s)
+        return out + self.c_dst
+
+    def scale(self):
+        return float(np.sqrt(abs(np.linalg.det(self.M))))
+
+
+def rmse(tf, src, dst):
+    r = np.linalg.norm(tf(src) - dst, axis=1)
+    return float(np.sqrt((r ** 2).mean())), r
+
+
+def loo_rmse(kind, src, dst, smoothing):
+    if len(src) < 5:
+        return None
+    errs = []
+    for i in range(len(src)):
+        m = np.ones(len(src), bool)
+        m[i] = False
+        try:
+            t = Tf(kind, src[m], dst[m], smoothing)
+            errs.append(np.linalg.norm(t(src[i:i + 1]) - dst[i]))
+        except Exception:
+            pass
+    return float(np.sqrt(np.mean(np.square(errs)))) if errs else None
+
+
+# --------------------------------------------------------------------------- GCP sources
+def read_points(path, crs_work):
+    lines = path.read_text(encoding="utf-8").splitlines()
+    crs = next((l.split(":", 1)[1].strip() for l in lines if l.startswith("#CRS")), None)
+    df = pd.read_csv(path, comment="#")
+    df.columns = [c.strip() for c in df.columns]
+    if "enable" in df.columns:
+        df = df[df["enable"].astype(int) == 1]
+    src = df[["sourceX", "sourceY"]].to_numpy(float)
+    dst = df[["mapX", "mapY"]].to_numpy(float)
+    if not crs:
+        raise ValueError(f"{path.name}: no #CRS line - set the project CRS when saving GCPs in QGIS")
+    tr = pyproj.Transformer.from_crs(pyproj.CRS.from_user_input(crs), crs_work, always_xy=True)
+    return src, np.c_[tr.transform(dst[:, 0], dst[:, 1])]
+
+
+def read_csv_gcps(path, crs_work):
+    df = pd.read_csv(path)
+    crs = df["crs"].iloc[0] if "crs" in df.columns else "EPSG:4326"
+    tr = pyproj.Transformer.from_crs(crs, crs_work, always_xy=True)
+    return df[["px", "py"]].to_numpy(float), np.c_[tr.transform(df["x"].to_numpy(), df["y"].to_numpy())]
+
+
+def geopdf_gcps(pdf_path, pno, dpi, crs_work):
+    try:
+        import rasterio
+        name = str(pdf_path) if pno == 0 else f"PDF:{pno + 1}:{pdf_path}"
+        with rasterio.Env(GDAL_PDF_DPI=str(dpi)):
+            with rasterio.open(name) as src:
+                if src.crs is None or src.transform.is_identity:
+                    return None
+                T, W, H = src.transform, src.width, src.height
+                cols = np.array([0, W, 0, W, W / 2])
+                rows = np.array([0, 0, H, H, H / 2])
+                mx, my = T * (cols, rows)
+                tr = pyproj.Transformer.from_crs(src.crs, crs_work, always_xy=True)
+                return np.c_[cols, -rows], np.c_[tr.transform(mx, my)]
+    except Exception as e:
+        log.debug("not a GeoPDF (%r)", e)
+    return None
+
+
+def get_gcps(cfg, pdf_path, pno, S, frame=None):
+    stem = pdf_stem(pdf_path.name, pno, frame)
+    d = wd(cfg, "pdf", stem, "x").parent
+    # GeoPDF georeferencing refers to the whole page; not usable for a clipped page / frame
+    g = geopdf_gcps(pdf_path, pno, S["dpi"], cfg["crs_work"]) if frame_region(S, frame)[0] is None else None
+    if g is not None:
+        return (*g, "geopdf")
+    if (d / "page.png.points").exists():
+        return (*read_points(d / "page.png.points", cfg["crs_work"]), "qgis_points")
+    if (d / "gcps.csv").exists():
+        return (*read_csv_gcps(d / "gcps.csv", cfg["crs_work"]), "csv")
+    return None
+
+
+# --------------------------------------------------------------------------- ICP refinement
+def icp(tf0, kind, gsrc, gdst, pdf_cent, pdf_area_px, ms, G):
+    """Refit with GCPs (weight 3) + matched PDF-centroid/MS-centroid pairs; trimmed 20 % worst."""
+    if ms is None or len(ms) < 6:
+        return tf0, {"icp": "skipped (no MS)"}
+    mc = np.c_[ms.geometry.centroid.x, ms.geometry.centroid.y]
+    marea = ms.area.to_numpy()
+    tree = cKDTree(mc)
+    tf, best = tf0, None
+    hist = []
+    for it in range(G["icp_iterations"]):
+        P = tf(pdf_cent)
+        pa = pdf_area_px * tf.scale() ** 2
+        dist, j = tree.query(P, distance_upper_bound=G["icp_max_dist_m"])
+        ok = np.isfinite(dist)
+        ok &= np.r_[[0.5 <= pa[i] / marea[j[i]] <= 2.0 if ok[i] else False for i in range(len(P))]]
+        if ok.sum() < 6:
+            break
+        dd = dist[ok]
+        keep = dd <= np.quantile(dd, 0.8)
+        src_m = pdf_cent[ok][keep]
+        dst_m = mc[j[ok]][keep]
+        med = float(np.median(dd))
+        hist.append({"iter": it, "pairs": int(ok.sum()), "median_dist_m": round(med, 2)})
+        if best is not None and med >= best[0] - 0.02:
+            break
+        best = (med, tf)
+        k = "affine" if kind == "tps" else kind
+        tf = Tf(k, np.r_[gsrc, src_m], np.r_[gdst, dst_m], w=np.r_[np.full(len(gsrc), 3.0), np.ones(len(src_m))])
+    if best is None:
+        return tf0, {"icp": "no pairs", "hist": hist}
+    return best[1], {"icp": "ok", "hist": hist}
+
+
+def main():
+    a, cfg = cli(__doc__)
+    G = cfg["georef"]
+    crs = cfg["crs_work"]
+    for c in campuses(cfg, a.campus):
+        msp = wd(cfg, "ms", f"{c['id']}_ms.gpkg")
+        ms = gpd.read_file(msp, layer="ms").to_crs(crs) if msp.exists() else None
+        outs_b, outs_l, report = [], [], {}
+        for name, pno, frame in campus_pdfs(cfg, c):
+            S = pdf_settings(cfg, name)
+            pdf_path = find_pdf(cfg, name)
+            stem = pdf_stem(name, pno, frame)
+            gp = wd(cfg, "pdf", stem, "pdfspace.gpkg")
+            if not gp.exists():
+                log.error("%s: run step 03 first", stem)
+                continue
+            gc = get_gcps(cfg, pdf_path, pno, S, frame)
+            if gc is None:
+                log.error("%s: NO GCPs - create %s (QGIS Georeferencer) or gcps.csv", stem,
+                          wd(cfg, "pdf", stem, "page.png.points"))
+                continue
+            gsrc, gdst, how = gc
+            kind = S.get("transform") or G["transform"]          # per-PDF override (pdf_overrides)
+            if kind == "tps" and len(gsrc) < 6:
+                kind = "affine"
+            if len(gsrc) < (2 if kind == "similarity" else 3):
+                log.error("%s: too few GCPs (%d)", stem, len(gsrc))
+                continue
+            tf = Tf(kind, gsrc, gdst, G.get("tps_smoothing", 0.0))
+            r0, res = rmse(tf, gsrc, gdst)
+            rep = {"gcp_source": how, "n_gcp": len(gsrc), "transform": kind, "rmse_gcp_m": round(r0, 2),
+                   "loo_rmse_m": (lambda v: None if v is None else round(v, 2))(loo_rmse(kind, gsrc, gdst, G.get("tps_smoothing", 0.0))),
+                   "gcp_residuals_m": [round(x, 2) for x in res], "m_per_px": round(tf.scale(), 4)}
+            bld = gpd.read_file(gp, layer="buildings")
+            bld = bld.set_crs(None, allow_override=True) if bld.crs else bld
+            if G.get("icp_refine") and how != "geopdf" and len(bld):
+                cent = np.c_[bld.geometry.centroid.x, bld.geometry.centroid.y]
+                tf, info = icp(tf, kind, gsrc, gdst, cent, bld.area.to_numpy(), ms, G)
+                rep.update(info)
+                rep["rmse_gcp_after_icp_m"] = round(rmse(tf, gsrc, gdst)[0], 2)
+            worst = rep.get("loo_rmse_m") or rep["rmse_gcp_m"]
+            if worst > G["max_rmse_m"]:
+                log.warning("%s: RMSE %.2f m > %.1f m - check GCPs or use transform: tps", stem, worst, G["max_rmse_m"])
+            f = lambda xy: tf(xy)
+            bg = gpd.GeoDataFrame(bld.drop(columns="geometry"),
+                                  geometry=[shapely.transform(g, f) for g in bld.geometry], crs=crs)
+            bg["georef_rmse_m"] = worst
+            outs_b.append(bg)
+            try:
+                lab = gpd.read_file(gp, layer="labels")
+                outs_l.append(gpd.GeoDataFrame(lab.drop(columns="geometry"),
+                                               geometry=[shapely.transform(g, f) for g in lab.geometry], crs=crs)
+                              .assign(pdf=name))
+            except Exception:
+                pass
+            report[stem] = rep
+            log.info("%s: %s, %d GCPs, RMSE %.2f m (LOO %s), %d buildings", stem, kind, len(gsrc), r0,
+                     rep["loo_rmse_m"], len(bg))
+        if not outs_b:
+            continue
+        B = pd.concat(outs_b, ignore_index=True)
+        B = dedupe(B)
+        out = wd(cfg, "georef", f"{c['id']}_pdf_georef.gpkg")
+        out.unlink(missing_ok=True)
+        B.to_file(out, layer="buildings", driver="GPKG")
+        if outs_l:
+            pd.concat(outs_l, ignore_index=True).to_file(out, layer="labels", driver="GPKG")
+        write_json(wd(cfg, "georef", f"{c['id']}_georef_report.json"), report)
+
+
+def dedupe(B):
+    """several PDFs (overview + detail map) may show the same building - keep the labelled / more detailed one."""
+    if B["pdf"].nunique() < 2:
+        return B
+    B = B.assign(_lab=(B["bldg_no"].fillna("") != "").astype(int), _a=B.area) \
+         .sort_values(["_lab", "georef_rmse_m"], ascending=[False, True]).reset_index(drop=True)
+    keep = np.ones(len(B), bool)
+    sidx = B.sindex
+    for i in range(len(B)):
+        if not keep[i]:
+            continue
+        for j in sidx.query(B.geometry[i], predicate="intersects"):
+            if j > i and keep[j] and B.pdf[j] != B.pdf[i] and iou(B.geometry[i], B.geometry[j]) > 0.5:
+                keep[j] = False
+    return B[keep].drop(columns=["_lab", "_a"]).reset_index(drop=True)
+
+
+if __name__ == "__main__":
+    run(main)

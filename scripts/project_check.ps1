@@ -23,15 +23,15 @@ else { Add-Result 'project files' 'PASS' "$($required.Count) present" }
 if (Test-Path (Join-Path $root 'config.yaml')) { Add-Result 'config.yaml' 'PASS' 'present' }
 else { Add-Result 'config.yaml' 'WARN' 'missing; copy config.example.yaml' }
 
-# Python env (geopandas, shapely 2, pyogrio, pyyaml)
-$pyCode = "import sys, geopandas, shapely, pyogrio, yaml; " +
+# Python env (geopandas, shapely 2, pyogrio, pyyaml; footprints: pymupdf, mercantile, scipy, matplotlib, requests)
+$pyCode = "import sys, geopandas, shapely, pyogrio, yaml, pymupdf, mercantile, scipy, matplotlib, requests; " +
           "assert int(shapely.__version__.split('.')[0]) >= 2, 'shapely < 2'; " +
           "print('python', sys.version.split()[0], 'geopandas', geopandas.__version__, " +
           "'shapely', shapely.__version__, 'pyogrio', pyogrio.__version__)"
 if (Get-Command $Python -ErrorAction SilentlyContinue) {
     $out = & $Python -I -c $pyCode 2>$null
     if ($LASTEXITCODE -eq 0) { Add-Result 'python env' 'PASS' "$out" }
-    else { Add-Result 'python env' 'FAIL' "$Python cannot import geopandas/shapely>=2/pyogrio/yaml" }
+    else { Add-Result 'python env' 'FAIL' "$Python cannot import geopandas/shapely>=2/pyogrio/yaml/pymupdf/mercantile/scipy/matplotlib/requests" }
 } else { Add-Result 'python env' 'FAIL' "$Python not found; set CAMPUSNAV_PYTHON or activate the env" }
 
 # Node >= 20
@@ -68,6 +68,14 @@ if (-not (Test-Path (Join-Path $root '.git'))) {
     $raw = @($files | Where-Object { $_ -match '^(P/|gis/P_Building_indoor\.gpkg$|config\.yaml$)|\.(zip|pdf)$' })
     if ($raw.Count) { Add-Result 'raw data excluded' 'FAIL' ($raw -join ', ') }
     else { Add-Result 'raw data excluded' 'PASS' 'no raw inputs or config.yaml committable' }
+
+    # Phase 2 footprints: inputs, work folder, PDF renders, footprint GeoPackages (except manual AOIs)
+    # and the web GeoJSON (blocked until the map owner OKs publication, PLAN.md Constraints)
+    $fp = @($files | Where-Object {
+        $_ -match '^data/(campusMap_PDF|3dCityModel|DEM)/|^gis/footprints/_work/|^gis/footprints/.*\.png$|^data/campus_buildings\.geojson$' -or
+        ($_ -match '^gis/footprints/.*\.gpkg$' -and $_ -notmatch '_AOI_boundary_manual\.gpkg$') })
+    if ($fp.Count) { Add-Result 'footprint data excluded' 'FAIL' ($fp -join ', ') }
+    else { Add-Result 'footprint data excluded' 'PASS' 'no map PDFs/renders, 3D model, work files, footprint gpkg or web GeoJSON committable' }
 
     $big = @($files | Where-Object { (Get-Item -LiteralPath (Join-Path $root $_)).Length -gt 5MB })
     if ($big.Count) { Add-Result 'files > 5 MB' 'FAIL' ($big -join ', ') }
