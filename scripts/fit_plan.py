@@ -8,6 +8,11 @@
       --ref REF.gpkg --ref-layer osm_buildings --ref-id way/123 --out gis/X_anchor.json
       Any plan / footprint pair (Phase 3 building plans).
 
+  python scripts/fit_plan.py --diagnose [--prescale 1.0266] [--compare GPKG LAYER FIELD ID]
+      Diagnostic only, writes nothing: rigid vs free-scale (similarity) fit against the
+      reference (and --compare footprints), also for the plan divided by --prescale.
+      Anchors are always rigid (scale 1).
+
 Method: start at the centroid offset with the rotation candidates from the principal axes
 (axis difference + k x 90 deg) and 0 deg; trimmed ICP (90 % of the points) on the plan outline
 densified every 0.5 m against the footprint boundary; the start with the best IoU wins.
@@ -43,9 +48,9 @@ def boundary_points(geom, step=STEP):
 
 
 def transform_xy(xy, a):
-    """Apply an anchor dict (rotation_deg, origin, dx, dy) to an (n, 2) array."""
+    """Apply an anchor dict (rotation_deg, origin, dx, dy, optional scale; default 1) to an (n, 2) array."""
     t = np.radians(a["rotation_deg"])
-    R = np.array([[np.cos(t), -np.sin(t)], [np.sin(t), np.cos(t)]])
+    R = a.get("scale", 1.0) * np.array([[np.cos(t), -np.sin(t)], [np.sin(t), np.cos(t)]])
     o = np.asarray(a["origin"], float)
     return (np.asarray(xy, float) - o) @ R.T + o + (a["dx"], a["dy"])
 
@@ -77,10 +82,11 @@ def principal_angle(geom):
     return np.degrees(np.arctan2(v[1, -1], v[0, -1]))
 
 
-def icp(src, ref_line, origin, rot0, t0):
-    """Trimmed point-to-boundary ICP; returns (rotation_deg, dx, dy) about origin."""
+def icp(src, ref_line, origin, rot0, t0, free_scale=False):
+    """Trimmed point-to-boundary ICP; returns (rotation_deg, dx, dy, scale) about origin.
+    free_scale: similarity (Umeyama) instead of rigid; diagnostic only."""
     th = np.radians(rot0)
-    R = np.array([[np.cos(th), -np.sin(th)], [np.sin(th), np.cos(th)]])
+    R = np.array([[np.cos(th), -np.sin(th)], [np.sin(th), np.cos(th)]])  # includes the scale
     t = np.asarray(t0, float)
     for _ in range(ITERS):
         cur = (src - origin) @ R.T + origin + t
@@ -90,14 +96,19 @@ def icp(src, ref_line, origin, rot0, t0):
         keep = r <= np.quantile(r, TRIM)
         A, B = cur[keep], tgt[keep]
         ma, mb = A.mean(0), B.mean(0)
-        U, _, Vt = np.linalg.svd((A - ma).T @ (B - mb))
-        dR = Vt.T @ np.diag([1, np.sign(np.linalg.det(Vt.T @ U.T))]) @ U.T
+        U, S, Vt = np.linalg.svd((A - ma).T @ (B - mb))
+        D = np.diag([1, np.sign(np.linalg.det(Vt.T @ U.T))])
+        dR = Vt.T @ D @ U.T
+        if free_scale:
+            dR = dR * (np.trace(np.diag(S) @ D) / ((A - ma) ** 2).sum())
         R, t = dR @ R, dR @ (origin + t - ma) + mb - origin
-    return float(np.degrees(np.arctan2(R[1, 0], R[0, 0]))), float(t[0]), float(t[1])
+    return (float(np.degrees(np.arctan2(R[1, 0], R[0, 0]))), float(t[0]), float(t[1]),
+            float(np.sqrt(abs(np.linalg.det(R)))))
 
 
-def fit(plan, ref):
-    """Best rigid anchor of `plan` onto `ref` (both shapely polygons in one metric CRS)."""
+def fit(plan, ref, free_scale=False):
+    """Best rigid anchor of `plan` onto `ref` (both shapely polygons in one metric CRS).
+    free_scale: similarity fit with a 'scale' key (diagnostic only; anchors stay rigid)."""
     origin = np.array(plan.centroid.coords[0])
     t0 = np.array(ref.centroid.coords[0]) - origin
     diff = principal_angle(ref) - principal_angle(plan)
@@ -106,13 +117,49 @@ def fit(plan, ref):
     line = line[0] if len(line) == 1 else shapely.line_merge(ref.boundary)
     best = None
     for rot0 in starts:
-        rot, dx, dy = icp(src, line, origin, rot0, t0)
+        rot, dx, dy, scale = icp(src, line, origin, rot0, t0, free_scale)
         a = {"rotation_deg": round(rot, 4), "origin": [round(float(v), 3) for v in origin],
              "dx": round(dx, 3), "dy": round(dy, 3)}
+        if free_scale:
+            a["scale"] = round(scale, 5)
         iou = residuals(apply_anchor(plan, a), ref)["iou"]
         if best is None or iou > best[0]:
             best = (iou, a)
     return best[1]
+
+
+def shape_stats(g):
+    """Area, perimeter and the sides of the minimum rotated rectangle (length >= width)."""
+    r = shapely.get_coordinates(shapely.minimum_rotated_rectangle(g))
+    sides = sorted(np.linalg.norm(np.diff(r[:3], axis=0), axis=1), reverse=True)
+    return {"area_m2": round(g.area, 1), "perimeter_m": round(g.exterior.length if g.geom_type == "Polygon"
+                                                              else g.boundary.length, 1),
+            "length_m": round(float(sides[0]), 2), "width_m": round(float(sides[1]), 2)}
+
+
+def diagnose(plan, refs, prescale):
+    """Print rigid vs free-scale fits of plan (as is and divided by prescale) against each reference."""
+    from shapely import affinity
+    plans = {"plan": plan}
+    if prescale and prescale != 1:
+        plans[f"plan / {prescale}"] = affinity.scale(plan, 1 / prescale, 1 / prescale, origin="centroid")
+    print("\nshape (minimum rotated rectangle):")
+    for k, g in {**plans, **refs}.items():
+        st = shape_stats(g)
+        print(f"  {k:22} " + ", ".join(f"{x} {v}" for x, v in st.items()))
+    for rk, ref in refs.items():
+        rs = shape_stats(ref)
+        for pk, g in plans.items():
+            ps = shape_stats(g)
+            print(f"\n{pk} vs {rk}: sqrt(area ratio) {np.sqrt(g.area / ref.area):.4f}, perimeter ratio "
+                  f"{ps['perimeter_m'] / rs['perimeter_m']:.4f}, length ratio {ps['length_m'] / rs['length_m']:.4f}, "
+                  f"width ratio {ps['width_m'] / rs['width_m']:.4f}")
+            for free in (False, True):
+                a = fit(g, ref, free_scale=free)
+                r = residuals(apply_anchor(g, a), ref)
+                print(f"  {'similarity' if free else 'rigid':10} scale {a.get('scale', 1.0):.5f} rotation "
+                      f"{a['rotation_deg']:+.3f} deg dx {a['dx']:+.3f} dy {a['dy']:+.3f} m | "
+                      + ", ".join(f"{x} {v}" for x, v in r.items() if not x.startswith("centroid")))
 
 
 def main():
@@ -128,6 +175,12 @@ def main():
     p.add_argument("--ref-attribution", default="(c) OpenStreetMap contributors, ODbL 1.0")
     p.add_argument("--out", default="gis/p_anchor.json")
     p.add_argument("--disabled", action="store_true", help="write enabled: false (build the raw position)")
+    p.add_argument("--diagnose", action="store_true",
+                   help="print rigid vs free-scale (similarity) fits; writes nothing (anchors stay rigid)")
+    p.add_argument("--prescale", type=float, default=1.0266,
+                   help="--diagnose: also test the plan divided by this factor (the P pilot's scale-up)")
+    p.add_argument("--compare", nargs=4, action="append", default=[], metavar=("GPKG", "LAYER", "FIELD", "ID"),
+                   help="--diagnose: extra reference footprint, e.g. an MS building")
     a = p.parse_args()
 
     plan_df = gpd.read_file(ROOT / a.plan, layer=a.plan_layer)
@@ -142,6 +195,16 @@ def main():
         sys.exit(f"{a.ref_id} not in {a.ref} / {a.ref_layer}")
     ref = ref_df.to_crs(crs).geometry.union_all()
 
+    if a.diagnose:
+        refs = {a.ref_id: ref}
+        for f, layer, field, rid in a.compare:
+            df = gpd.read_file(ROOT / f, layer=layer)
+            df = df[df[field].astype(str) == rid]
+            if df.empty:
+                sys.exit(f"{rid} not in {f} / {layer}")
+            refs[rid] = df.to_crs(crs).geometry.union_all()
+        diagnose(plan, refs, a.prescale)
+        return
     anchor = fit(plan, ref)
     before, after = residuals(plan, ref), residuals(apply_anchor(plan, anchor), ref)
     out = {
