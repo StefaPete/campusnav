@@ -540,7 +540,10 @@ code. No outdoor routing, no exploded floors, no 3D terrain at Mawson Lakes.
   committable; buildings.geojson and campus-map data still blocked.
 
 ## Phase 2d - All app campuses (campus selector, per-campus map limits)
-Status (2026-12-08): Stage A approved with decisions (below); slice 1 (data)
+Status (2026-12-08): COMPLETE - pushed (eb51d82..cc2bdbf) and checked live
+(tests/live_check.mjs, all six campuses, desktop + 390 px: 34/34 passed;
+pmtiles 206, only the six expected 404s, no external requests).
+Stage A approved with decisions (below); slice 1 (data)
 done: 16 overlapping pairs resolved (10 clipped, one of them a < 0.1 m2
 sliver below the threshold; 3 dropped), all six enabled,
 aoi_bbox in campuses.json, campus.pmtiles covers every z13-15 tile of the
