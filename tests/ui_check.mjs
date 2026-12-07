@@ -34,6 +34,8 @@ const errors = [];
 const external = new Set();   // any request not to the local origin (Network domain: page and workers)
 const missingBuildings = []; // 404 for campus buildings files: expected while they are unpublished
 const check = (name, ok, detail = '') => results.push({ name, ok: !!ok, detail });
+// test-only responses (CDP Fetch): URL suffix -> body; e.g. campuses.json with every campus enabled
+const overrides = new Map();
 let ws;
 
 try {
@@ -57,6 +59,12 @@ try {
     if (msg.method === 'Log.entryAdded' && p.entry.level === 'error') {
       if (/\/buildings\.geojson$/.test(p.entry.url ?? '') && /404/.test(p.entry.text)) missingBuildings.push(p.entry.url);
       else errors.push(`${p.entry.text} ${p.entry.url ?? ''}`);
+    }
+    if (msg.method === 'Fetch.requestPaused') {
+      const body = [...overrides].find(([suffix]) => p.request.url.split('?')[0].endsWith(suffix))?.[1];
+      if (body === undefined) send('Fetch.continueRequest', { requestId: p.requestId });
+      else send('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: 200,
+        responseHeaders: [{ name: 'Content-Type', value: 'application/json' }], body: Buffer.from(body).toString('base64') });
     }
     if (msg.method === 'Network.requestWillBeSent') {
       const u = p.request.url;
@@ -149,18 +157,59 @@ try {
   await sleep(900); await idle();
   check('tilt extrudes active-floor walls', await ev(`(() => { const f = campusnav.map.queryRenderedFeatures({layers:['walls-3d']});
     return campusnav.map.getPitch() > 50 && f.length > 0 && f.every((x) => x.properties.level === campusnav.state.level)
-      && campusnav.map.getTerrain()?.source === 'dem3d'; })()`));
+      && !campusnav.map.getTerrain(); })()`), 'Mawson Lakes: no 3D terrain (terrain_3d false)');
   await shot('desktop_tilt');
   await ev(`document.getElementById('tilt').click()`);
   await sleep(900); await idle();
   check('flat view restored', await ev(`campusnav.map.getPitch() < 1 && campusnav.map.getLayoutProperty('walls-flat', 'visibility') !== 'none'
     && !campusnav.map.getTerrain()`));
 
-  // ---------- campuses (Phase 2b): basemap, hillshade, contours, 3D terrain ----------
-  const campuses = await ev(`(async () => (await (await fetch('data/campuses.json')).json()).campuses.map((c) => c.id))()`);
+  // ---------- campus view (Phase 2c): buildings, labels, indoor marker, contours toggle, layer order ----------
   const tilesReady = () => waitFor(`campusnav.map.loaded() && campusnav.map.areTilesLoaded() && !campusnav.map.isMoving()`);
+  const campusJson = JSON.parse(readFileSync(new URL('../data/campuses.json', import.meta.url), 'utf8'));
+  const enabled = campusJson.campuses.filter((c) => c.enabled).map((c) => c.id);
+  check('only enabled campuses offered; switcher hidden with one', await ev(`(() => { const s = document.getElementById('campus');
+    return s.options.length === ${enabled.length} && s.hidden === ${enabled.length < 2}; })()`), enabled.join(', '));
+  await open('?campus=WAITE');
+  check('disabled campus in ?campus= is ignored', await ev(`campusnav.state.campus === '${campusJson.default}'`));
+  const hasBldg = await ev(`campusnav.state.campusData?.buildings === true`);
+  await ev(`(async () => { const r = (await (await fetch('data/search.json')).json()).find((x) => x.number === 'P1-10');
+    campusnav.map.jumpTo({ center: [r.lon, r.lat], zoom: 16 }); })()`);
+  await tilesReady();
+  check(`campus view z16: buildings extruded with code labels, P indoor marker (buildings ${hasBldg ? 'loaded' : 'missing, handled'})`,
+    !hasBldg || await ev(`(() => { const q = (l) => campusnav.map.queryRenderedFeatures({ layers: [l] });
+      return q('campus-bldg-3d').length > 5 && q('campus-bldg-label').length > 5 && q('campus-bldg-indoor').length > 0
+        && q('campus-bldg-indoor-label').length === 1; })()`));
+  check('layer order: buildings, indoor, route under basemap labels; building labels, ends, dot above', await ev(`(() => {
+    const ids = campusnav.map.getStyle().layers.map((l) => l.id), at = (i) => ids.indexOf(i), lab = at('road-labels-o');
+    return at('hillshade') < at('contours') && at('contours') < at('campus-bldg-3d') && at('campus-bldg-3d') < at('rooms-fill')
+      && at('rooms-fill') < at('route-active') && at('route-active') < lab && lab < at('campus-bldg-label')
+      && at('campus-bldg-label') < at('ends') && at('ends') < at('me'); })()`));
+  check('contours off by default', await ev(`campusnav.map.getLayoutProperty('contours', 'visibility') === 'none'`));
+  await ev(`document.getElementById('contours').click()`);
+  await tilesReady();
+  check('contours toggle shows 0.5 m contours', await ev(`campusnav.map.queryRenderedFeatures({ layers: ['contours'] }).length > 0
+    && document.getElementById('contours').getAttribute('aria-pressed') === 'true'`));
+  await shot('desktop_campus_view');
+  await ev(`document.getElementById('contours').click()`);
+  await ev(`void campusnav.map.jumpTo({ zoom: 19 })`);
+  await tilesReady();
+  check('building view z19: P footprint extrusion and marker hidden, indoor rooms shown', await ev(`(() => {
+    const q = (l) => campusnav.map.queryRenderedFeatures({ layers: [l] });
+    return q('campus-bldg-indoor').length === 0 && q('campus-bldg-indoor-label').length === 0 && q('rooms-fill').length > 20; })()`));
+  await ev(`void campusnav.map.jumpTo({ zoom: 16 })`);
+  await tilesReady();
+  check('campus view z16: indoor layers hidden', await ev(`campusnav.map.queryRenderedFeatures({ layers: ['rooms-fill', 'walls-flat'] }).length === 0`));
+  await ev(`void campusnav.map.jumpTo({ zoom: 19 })`);
+  await tilesReady();
+
+  // ---------- all campuses (Phase 2b), served test-only with every campus enabled ----------
+  overrides.set('/data/campuses.json', JSON.stringify({ ...campusJson, campuses: campusJson.campuses.map((c) => ({ ...c, enabled: true })) }));
+  await send('Fetch.enable', { patterns: [{ urlPattern: '*campuses.json*', requestStage: 'Request' }] });
+  const campuses = campusJson.campuses.map((c) => c.id);
   for (const id of campuses) {
     await open(`?campus=${id}`);
+    await ev(`document.getElementById('contours').click()`);
     await tilesReady();
     check(`campus ${id}: switcher, basemap, hillshade, contours`, await ev(`(() => { const m = campusnav.map;
       return campusnav.state.campus === '${id}' && document.getElementById('campus').value === '${id}'
@@ -182,6 +231,8 @@ try {
   check('3D toggle: terrain on (WAITE elevation from the DEM)', await ev(`campusnav.map.getTerrain()?.source === 'dem3d' && campusnav.map.getPitch() > 50`)
     && elev > 80 && elev < 300, `${elev?.toFixed?.(1)} m`);
   await shot('campus_WAITE_3d');
+  await send('Fetch.disable');
+  overrides.clear();
   check('no external requests (page and workers)', external.size === 0, [...external].slice(0, 3).join(', '));
 
   const ms = await ev(`(async () => { const { loadGraph, route } = await import('./js/router.js');
@@ -208,6 +259,16 @@ try {
     p = document.getElementById('panel').getBoundingClientRect();
     return !document.getElementById('route').hidden && document.querySelectorAll('#steps li').length >= 3 && r.bottom < p.top; })()`));
   await shot('mobile_route');
+  await ev(`(async () => { const r = (await (await fetch('data/search.json')).json()).find((x) => x.number === 'P1-10');
+    campusnav.map.jumpTo({ center: [r.lon, r.lat], zoom: 16 });
+    campusnav.map.panBy([0, document.getElementById('panel').offsetHeight / 2], { duration: 0 }); })()`);
+  await tilesReady();
+  check('mobile campus view z16: buildings and P marker rendered', !hasBldg || await ev(`(() => {
+    const q = (l) => campusnav.map.queryRenderedFeatures({ layers: [l] });
+    return q('campus-bldg-3d').length > 5 && q('campus-bldg-indoor-label').length === 1; })()`));
+  check('mobile: contours button visible above the sheet', await ev(`(() => { const r = document.getElementById('contours').getBoundingClientRect(),
+    p = document.getElementById('panel').getBoundingClientRect(); return r.width > 0 && r.bottom < p.top; })()`));
+  await shot('mobile_campus_view');
 
   const b = await ev(`(async () => (await (await fetch('data/levels.json')).json()).bounds)()`);
   const outside = { latitude: b[1] - 0.0003, longitude: (b[0] + b[2]) / 2 };

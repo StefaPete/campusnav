@@ -351,6 +351,147 @@ Building indoor pilot stays unchanged.
 - Building data derived from the campus maps (footprints, codes, names)
   stays local until the map owner agrees.
 
+## Phase 2c - Mawson Lakes context in the P Building app
+Status (2026-12-08): Stage A approved; slice 1 (base map and buildings) done;
+slices 2-4 open.
+
+Decisions (2026-12-08): P fit criterion median <= 0.5 m, RMS <= 1.0 m,
+IoU >= 0.95, max / Hausdorff reported; heights from MS also for OSM
+footprints (s06), default 2 floors only for the rest; s07 exports osm_name;
+gis\p_anchor.json is an allowed, committable output (AGENTS.md).
+
+### Objective
+The P Building app shows its campus: base map, hillshade, optional
+contours and the Mawson Lakes building footprints as extrusions, with P
+switching from footprint to indoor layers. Built on the Phase 2b
+multi-campus structure (campuses.json, data\campus\<ID>\) with only
+MAWSON_LAKES enabled; other campuses are switched on later by config, not
+code. No outdoor routing, no exploded floors, no 3D terrain at Mawson Lakes.
+
+### Findings (Stage A)
+- Indoor: rooms / walls / outline are flat fill layers per level (filter
+  `level == state.level`); walls-3d extrudes the visible floor 0-3 m on
+  tilt; room labels are DOM markers (zoom >= 18.6); floor rail is HTML.
+  MapLibre cannot raise fill or line layers, so floors and the route stay
+  drawn at ground; z only affects data and extrusions.
+- Campus buildings today: flat fill (au_building colour), extrusion only on
+  tilt with floors x 3.5 m; P filtered out by `bldg_no`; app layers are
+  added above the basemap labels. Only 4 of 46 campus-zone buildings at
+  Mawson Lakes had floors: with osm_then_ms the OSM footprints replaced the
+  MS ones and their MS heights were lost (OSM height tags only at City East
+  and City West). Fixed in s06 (attribute only, conflation rules unchanged):
+  an OSM footprint without a height tag gets the area-weighted mean of the
+  overlapping MS heights > 0 if they cover >= 30 % of it
+  (conflate.osm_ms_height_min_overlap); ref_height_src osm | ms_estimate,
+  floors_src est_osm_height for OSM height tags. Campus zone, height / floors
+  before -> after: CITY_EAST 0/57 -> 68/73 of 78, CITY_WEST 1/50 -> 51/55
+  of 57, MAWSON_LAKES 2/4 -> 31/32 of 46, MAGILL 15/17 -> 29/29 of 36,
+  WAITE 19/21 -> 55/55 of 77, ROSEWORTHY 14/4 -> 126/67 of 147; statuses
+  and geometry sources unchanged.
+- P footprint (OSM way/80334987, osm_then_ms) vs pilot L1 outline
+  (EPSG:7854): before IoU 0.885, centroid offset dx -1.18 / dy -1.52 m,
+  boundary RMS 1.45 m, max 2.62 m; trimmed rigid ICP (scale 1): rotation
+  +0.53 deg about the L1 centroid, translation dx -1.27 / dy -1.55 m
+  (2.00 m); after IoU 0.954, median 0.40 m, RMS 0.63 m, max 1.78 m.
+  The outlines differ in shape (pilot 2,485 m², OSM 2,398 m²), so the
+  max residual cannot reach 0.5 m.
+- A rigid transform keeps every length: graph edge costs, route seconds and
+  fixture results are unchanged; only coordinates move. Fixtures, deep
+  links and the location checks use room ids or levels.json bounds. No QR
+  codes or fixed start coordinates exist.
+
+### Design
+1. Views by zoom (no view state): campus view below 17.5, building view
+   from 17.5 (fade 17-18). Indoor layers (minzoom 17.5, done in slice 1)
+   and the floor rail are shown in building view; P's extrusion fades out and other buildings fade to
+   ~35 % opacity. Clicking P or "Enter building" flies to P at zoom 18.6.
+   The start view stays P at building zoom (deep links, tests unchanged).
+2. Layer order: basemap fills -> hillshade -> roads -> contours (toggle,
+   off by default) -> campus buildings (fill-extrusion, always on; flat
+   at pitch 0) -> P indoor -> route -> basemap labels -> building code
+   labels -> ends / blue dot; app layers inserted before the first basemap
+   symbol layer. Hillshade stays under the roads (as in Phase 2b).
+3. Heights: extrude_m (build_app_data.py) = height_m (MS / OSM tag),
+   else floors x 3.8 m, else 2 floors (7.6 m; extrude_src default,
+   "estimated" in the popup); P = indoor top (12 m, extrude_src indoor).
+   Default applies to the campus zone: CITY_EAST 5 of 78, CITY_WEST 2 of
+   57, MAWSON_LAKES 14 of 46, MAGILL 7 of 36, WAITE 22 of 77, ROSEWORTHY
+   22 of 147 (QA: app_data_report.md). Indoor z normalised: L1 floor = 0 at ground (z - 18), so
+   levels.json z_floor 0/4/8, with z_raw_offset 18; z_offset_m in
+   campuses.json is kept (AHD = ground_m + z) for hilly campuses later.
+   3D terrain per campus flag (campuses.json terrain_3d: false for
+   MAWSON_LAKES); the 3D toggle tilts and extrudes walls only.
+4. P re-anchoring: scripts\fit_plan.py (reusable rigid fit for Phase 3:
+   centroid + principal-axes start, trimmed ICP on densified outlines,
+   scale 1) fits the pilot L1 outline to P's OSM footprint and writes
+   gis\p_anchor.json (rotation_deg, origin, dx, dy, CRS 7854, reference
+   osm id, residuals before / after, enabled). build_data.py applies it to
+   every geometry read from the pilot GeoPackage and edits.gpkg (rooms,
+   walls, outlines, doors, connectors -> graph) at build time;
+   `--no-anchor` or enabled false builds the raw position. Raw inputs and
+   edits.gpkg are unchanged. levels.json records the applied transform.
+   build_app_data.py uses it for P ground_m. The fit uses OSM geometry
+   only, so p_anchor.json may be committed.
+5. Campus config: campuses.json gets enabled (scripts\app\config.yaml;
+   only MAWSON_LAKES true). Disabled campuses keep their files but are not
+   in the switcher or ?campus=; the switcher hides with one campus.
+6. Data variants per campus (build_app_data.py, step buildings):
+   - buildings.geojson (full, local, gitignored): as now plus has_indoor,
+     height_src, name_src.
+   - buildings_public.geojson (committable, ODbL): geometry from OSM / MS
+     only (no new_per_pdf; OSM_split pieces dissolved back to their OSM
+     way; shared geometry deduplicated), OSM name only (s07 exports the raw
+     best-overlap `osm_name`), floors only from osm_levels / est_ms_height,
+     height_m (MS), ground_m, osm / ms id, has_indoor; no bldg_no,
+     bldg_name, au_building, status or campus-map attributes.
+   - has_indoor = 'P' on the footprint overlapping the pilot outline most
+     (no campus-map code needed). The app loads full, else public, else
+     none (state.campusData.buildings = 'full' | 'public' | 'none') and
+     degrades: public shows OSM names or no label, none shows P indoor only.
+7. Interaction: click a campus building -> popup: code, name, floors
+   ("provisional"; "estimated" for defaults), name_src; P adds "Enter
+   building". Search: rooms as now plus building codes / names of the
+   enabled campus (exact code ranks first; "P" -> P Building, then rooms).
+   Routing unchanged (indoor, location -> nearest P entrance).
+8. No external requests; MapLibre 6.21.0 as pinned; rAF frame rate
+   measured with all layers on.
+
+### Slices (STOP after each, with verify.ps1 run)
+1. (done 2026-12-08) Base and buildings: layer order, contours toggle, campus buildings as
+   extrusions with code labels, campuses.json enabled / terrain_3d, P
+   "indoor available" marker; ui_check for enabled campuses only (disabled
+   ones tested by serving an all-enabled campuses.json via CDP Fetch).
+2. P re-anchor + height normalisation: fit_plan.py, gis\p_anchor.json,
+   build_data.py (--no-anchor), z normalisation, P ground_m; residual
+   report before / after. STOP for residual review.
+3. Views, interaction and search: zoom views, fades, rail visibility,
+   popups, Enter building, building search (search.js + tests).
+4. Public variant and checks: osm_name in s07, buildings_public.geojson,
+   load order full / public / none, data_check, project_check, README
+   (ODbL attribution, published vs local), frame-rate check.
+
+### Acceptance criteria
+- P routes unchanged: the router fixtures plus a snapshot of seconds /
+  levels / connectors of the fixtures taken before slice 2
+  (tests\route_snapshot.json) match within 0.01 s (node --test).
+- P fit (build_data QA, gis\qa_report.md): residual median <= 0.5 m,
+  RMS <= 1.0 m, IoU >= 0.95 against the P footprint in
+  buildings_public.geojson; max and Hausdorff reported; QA fails above the
+  limits; `--no-anchor` reproduces the raw positions.
+- data_check: levels z_floor 0/4/8 with z_raw_offset 18; anchor recorded;
+  buildings_public.geojson: allowed fields only, geom_src OSM / MS, exactly
+  one has_indoor P, in the campus bbox, < 5 MB.
+- ui_check, desktop and 390 px mobile: campus view at zoom 16 (buildings
+  extruded, labels, P marker, rail hidden) <-> building view at 18.6
+  (indoor rooms, rail, P extrusion hidden, others faded), by zoom and by
+  P click / Enter building; building popup; building search; contours
+  toggle; the three data modes full / public / none load without errors
+  (missing files simulated with CDP Fetch; full is "not run" where the
+  local file is absent); no request leaves the local origin; frame rate
+  reported (fails below 20 fps in headless software rendering).
+- project_check: buildings_public.geojson and gis\p_anchor.json
+  committable; buildings.geojson and campus-map data still blocked.
+
 ## Phase 3 - Detailed building plans (stub, not started; plans expected mid-December 2026)
 ### Objective
 Georeference the detailed building floor plans onto the campus footprints

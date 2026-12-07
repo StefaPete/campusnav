@@ -7,6 +7,9 @@ pmtiles_cli: ../../tools/bin/pmtiles.exe        # go-pmtiles (gitignored; README
 # campuses shown in the app (WHYALLA and MOUNT_GAMBIER excluded)
 app_campuses: [CITY_EAST, CITY_WEST, MAWSON_LAKES, MAGILL, WAITE, ROSEWORTHY]
 default_campus: MAWSON_LAKES                    # P Building pilot
+# Phase 2c: campuses switched on in the app (the others keep their files; enable later by config)
+enabled_campuses: [MAWSON_LAKES]
+terrain_3d: {MAWSON_LAKES: false}                # 3D terrain on tilt (default true); Mawson Lakes: ~4 m relief
 
 basemap:
   # Protomaps daily build (OSM, ODbL). Extracts read it by HTTP range requests (network only at build time).
@@ -33,6 +36,10 @@ terrain:
 
 buildings:
   ground_min_cover: 0.5        # ground_m only if the DEM covers >= this fraction of the footprint
+  # extrusion (Phase 2c): height_m (MS / OSM) > floors x storey_height_m > default_floors x storey_height_m;
+  # the building with indoor data (has_indoor) uses the indoor top (data/levels.json)
+  storey_height_m: 3.8
+  default_floors: 2
 
 contours:
   # interval per campus from the relief inside aoi_dem (Gate report 2026-12-07)

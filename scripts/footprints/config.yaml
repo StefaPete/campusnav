@@ -185,6 +185,7 @@ osm_levels:
 conflate:
   reference: osm_then_ms        # ms | citymodel_then_ms | osm_then_ms (OSM buildings where OSM has them, else MS)
   osm_cover_frac: 0.5           # osm_then_ms: an MS footprint is replaced where OSM covers >= this share of it
+  osm_ms_height_min_overlap: 0.3  # osm_then_ms: OSM footprint without a height tag gets the area-weighted MS height if MS (height > 0) covers >= this share
   # reference: overlapping PDF + MS (IoU >= ref_min_iou) -> MS geometry with the PDF code/name (maps are not to
   # scale; Phase 3 plans give the exact shapes). pdf: the Gate 3 rule set (PDF geometry where shapes differ).
   geometry_preference: reference

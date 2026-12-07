@@ -272,7 +272,35 @@ def contours(cfg, R):
 
 
 # --------------------------------------------------------------------------- buildings + ground_m
-BCOLS = ["bldg_uid", "campus", "bldg_no", "bldg_name", "au_building", "floors", "floors_src", "height_m", "status", "zone"]
+BCOLS = ["bldg_uid", "campus", "bldg_no", "bldg_name", "name_src", "au_building", "floors", "floors_src", "height_m",
+         "height_src", "status", "zone"]
+
+
+def indoor(cfg):
+    """(L1 outline in EPSG:7854, indoor top above L1 floor in m) of the P Building pilot from data/levels.json."""
+    lv = json.loads((cfg["data_dir"] / "levels.json").read_text(encoding="utf-8"))
+    g = next(l["outline"] for l in lv["levels"] if l["level"] == 1)
+    top = max(l["z_floor"] + l["storey_height"] for l in lv["levels"]) - min(l["z_floor"] for l in lv["levels"])
+    return gpd.GeoSeries([shapely.geometry.shape(g)], crs=4326).to_crs(7854).iloc[0], round(float(top), 2)
+
+
+def extrusion(cfg, B, pilot_cid):
+    """has_indoor (footprint overlapping the pilot L1 outline most, >= 50 % of it), extrude_m, extrude_src."""
+    E = cfg["buildings"]
+    B["has_indoor"] = None
+    if pilot_cid:
+        outline, top = indoor(cfg)
+        ov = B.geometry.intersection(outline).area
+        if len(B) and ov.max() >= 0.5 * outline.area:
+            B.loc[ov.idxmax(), "has_indoor"] = "P"
+    h, fl = B["height_m"].astype(float), B["floors"].astype(float)
+    B["extrude_src"] = np.where(h > 0, "height_m", np.where(fl > 0, "floors", "default"))
+    B["extrude_m"] = np.where(h > 0, h, np.where(fl > 0, fl * E["storey_height_m"],
+                                                  E["default_floors"] * E["storey_height_m"])).round(1)
+    if pilot_cid and B["has_indoor"].notna().any():
+        k = B.index[B["has_indoor"].notna()][0]
+        B.loc[k, ["extrude_m", "extrude_src"]] = [top, "indoor"]
+    return B
 
 
 def ground(ds, geom, min_cover):
@@ -303,11 +331,15 @@ def buildings(cfg, R):
             B = gpd.read_file(bp, layer="buildings").to_crs(7854)
             g = [ground(ds, geom, cfg["buildings"]["ground_min_cover"]) for geom in B.geometry]
             B["ground_m"], B["ground_src"], B["dem_cover"] = zip(*g) if g else ([], [], [])
-            cols = [c for c in BCOLS if c in B] + ["ground_m", "ground_src", "dem_cover"]
+            B = extrusion(cfg, B, cid == "MAWSON_LAKES")
+            cols = [c for c in BCOLS if c in B] + ["ground_m", "ground_src", "dem_cover", "has_indoor", "extrude_m",
+                                                  "extrude_src"]
             B[cols + ["geometry"]].to_crs(4326).to_file(out, driver="GeoJSON",
                                                          layer_options={"COORDINATE_PRECISION": 7, "RFC7946": "YES"})
             miss = B[B.ground_src == "none"]
             summ[cid] = {"n": len(B), "ground": int((B.ground_src == "dem").sum()),
+                         "extrude": {k: int(v) for k, v in B.extrude_src.value_counts().items()},
+                         "extrude_campus": {k: int(v) for k, v in B[B.zone == "campus"].extrude_src.value_counts().items()},
                          "partial": int(((B.dem_cover < 1) & (B.ground_src == "dem")).sum()),
                          "missing": [f"{u} ({z}, DEM cover {c:.0%})" for u, z, c in zip(miss.bldg_uid, miss.zone, miss.dem_cover)]}
             log.info("%s: %d buildings, ground_m %d, partly covered %d, without ground_m %d -> %s",
@@ -347,6 +379,8 @@ def campuses(cfg, R):
              "bbox": [round(v, 5) for v in ll.total_bounds],
              "dem_coverage": round(1 - gap.area / r.geometry.area, 3),
              "contour_interval_m": cfg["contours"]["interval_m"][r.campus_id],
+             "enabled": r.campus_id in cfg["enabled_campuses"],
+             "terrain_3d": cfg.get("terrain_3d", {}).get(r.campus_id, True),
              "buildings": f"campus/{r.campus_id}/buildings.geojson",
              "contours": f"campus/{r.campus_id}/contours.geojson"}
         if r.campus_id == "MAWSON_LAKES":
@@ -368,6 +402,14 @@ def campuses(cfg, R):
               "| campus | buildings | with ground_m | of them partly covered | without ground_m |", "|---|---|---|---|---|"]
         L += [f"| {k} | {v['n']} | {v['ground']} | {v['partial']} | {len(v['missing'])} |" for k, v in bs.items()]
         L += [f"- {k} without ground_m: {', '.join(v['missing'])}" for k, v in bs.items() if v["missing"]]
+        E = cfg["buildings"]
+        L += ["", "## Building extrusion heights (Phase 2c)", "",
+              f"extrude_m = height_m > floors x {E['storey_height_m']} m > default {E['default_floors']} floors"
+              f" ({E['default_floors'] * E['storey_height_m']:.1f} m); indoor = top of the indoor data (P).", "",
+              "| campus | campus zone: height_m | floors | default | indoor | all buildings: default |", "|---|---|---|---|---|---|"]
+        L += [f"| {k} | {v.get('extrude_campus', {}).get('height_m', 0)} | {v.get('extrude_campus', {}).get('floors', 0)} | "
+              f"{v.get('extrude_campus', {}).get('default', 0)} | {v.get('extrude_campus', {}).get('indoor', 0)} | "
+              f"{v.get('extrude', {}).get('default', 0)} of {v['n']} |" for k, v in bs.items()]
     doc = {"default": cfg["default_campus"], "campuses": out,
            "attribution": {"basemap": "© OpenStreetMap contributors, Protomaps",
                            "terrain": "Elevation: ELVIS / Geoscience Australia; © Government of South Australia (DEW / Location SA)"}}

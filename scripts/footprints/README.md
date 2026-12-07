@@ -223,9 +223,15 @@ the MS id; the s06 log gives the OSM / MS counts per campus. OSM is ODbL: attrib
   are skipped unless named with `--campus`; QA_report.md lists them as excluded, without open questions.
 - `floors`: lookup override, then OSM `building:levels` (step 05, best overlap), then 3D `storeys`,
   then round(3D height ÷ 3.8 m), then round(MS height ÷ 3.8 m). `floors_src` records which one was
-  used (`lookup_override`, `osm_levels`, `citymodel_storeys`, `est_citymodel_height`, `est_ms_height`).
+  used (`lookup_override`, `osm_levels`, `citymodel_storeys`, `est_citymodel_height`, `est_ms_height`,
+  `est_osm_height`).
 - `au_building`: true for navy (university) map buildings, false for grey ones, null if not on the map.
-- `height_m` and `height_src`.
+- `height_m` and `height_src`: 3D model, else the reference height from s06 — an OSM `height` tag (`osm`)
+  or an MS estimate (`ms_estimate`). With `osm_then_ms`, an OSM footprint without a height tag gets the
+  area-weighted mean of the overlapping MS heights > 0 if they cover ≥ `conflate.osm_ms_height_min_overlap`
+  (0.3) of it; before this, OSM footprints lost the MS height of the footprint they replaced.
+- `osm_name`: raw name of the best-overlapping named OSM building (kept also when the row's name
+  differs); the public app file uses only this name.
 
 Output: per campus `<ID>_buildings.gpkg` with layers `buildings`, `aoi_boundary`, `aoi_buffer`,
 `qa_removed` and `qa_pdf_georef`, plus `AU_campus_buildings.gpkg` and a WGS84 GeoJSON for

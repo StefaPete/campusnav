@@ -4,6 +4,8 @@ P/
 *.pdf
 *.docx
 gis/P_Building_indoor.gpkg
+# local notes (may hold local paths / personal info)
+gis/notes/
 
 # Phase 2 raw inputs (read-only, never published)
 data/campusMap_PDF/

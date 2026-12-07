@@ -1,5 +1,6 @@
 // P Building navigator: map, floors, search, room card, route panel, location; campus switcher,
-// basemap, hillshade, contours and 3D terrain (Phase 2b).
+// basemap, hillshade, contours and 3D terrain (Phase 2b); campus buildings as extrusions with code
+// labels and the indoor-available marker (Phase 2c).
 import * as maplibregl from '../vendor/maplibre-gl/maplibre-gl.mjs';
 import { basemapStyle, contourLayers } from './basemap.js';
 import { loadGraph, route } from './router.js';
@@ -20,6 +21,8 @@ const MAX_ACCURACY_M = 50;    // poorer GPS fixes are not used as a start
 const MAX_DISTANCE_M = 2000;  // further away than this: not "near P Building"
 const LABEL_MIN_ZOOM = 18.6;
 const WALL_HEIGHT_M = 3;
+const INDOOR_SWITCH_ZOOM = 17.5; // below: P as a footprint extrusion with its marker; from here: indoor layers
+const STOREY_M = 3.8, DEFAULT_FLOORS = 2; // extrusion fallback for files without extrude_m
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -30,7 +33,8 @@ const [graphJson, rooms, levelsJson] = await Promise.all(
 // optional files: null if missing (campus building files are not published yet)
 const optionalJson = (p) => fetch(dataUrl(p)).then((r) => (r.ok ? r.json() : null)).catch(() => null);
 const campusesJson = await optionalJson('campuses.json');
-const CAMPUSES = new Map((campusesJson?.campuses ?? []).map((c) => [c.id, c]));
+// only enabled campuses are offered (Phase 2c: MAWSON_LAKES); the others keep their files
+const CAMPUSES = new Map((campusesJson?.campuses ?? []).filter((c) => c.enabled !== false).map((c) => [c.id, c]));
 const graph = loadGraph(graphJson);
 const byId = new Map(rooms.map((r) => [r.id, r]));
 const duplicateNumbers = new Set(rooms.map((r) => r.number).filter((n, i, a) => a.indexOf(n) !== i));
@@ -38,7 +42,7 @@ const LEVELS = levelsJson.levels.map((l) => l.level).sort((a, b) => b - a); // t
 
 // from / to: {id, label} for a room or {node, label} for an entrance
 const state = { level: 1, from: null, to: null, selected: null, stepFree: false, result: null, tilt: false,
-  campus: campusesJson?.default ?? null };
+  contours: false, campus: CAMPUSES.has(campusesJson?.default) ? campusesJson.default : CAMPUSES.keys().next().value ?? null };
 
 const metres = ([x0, y0], [x1, y1]) => Math.hypot((x1 - x0) * graph.kx, (y1 - y0) * graph.ky);
 const isMobile = () => matchMedia('(max-width: 700px)').matches;
@@ -65,6 +69,9 @@ const empty = { type: 'FeatureCollection', features: [] };
 const onLevel = () => ['==', ['get', 'level'], state.level];
 
 map.on('load', () => {
+  // app layers go under the basemap labels; building labels, route ends and the blue dot above them
+  const under = map.getStyle().layers.find((l) => l.type === 'symbol')?.id;
+  const add = (layer, top = false) => map.addLayer(layer, top ? undefined : under);
   map.addSource('outline', { type: 'geojson', data: {
     type: 'FeatureCollection',
     features: levelsJson.levels.map((l) => ({ type: 'Feature', properties: { level: l.level }, geometry: l.outline })),
@@ -72,30 +79,41 @@ map.on('load', () => {
   map.addSource('rooms', { type: 'geojson', data: dataUrl('rooms.geojson') });
   map.addSource('walls', { type: 'geojson', data: dataUrl('walls.geojson') });
   for (const id of ['route', 'ends', 'me', 'contours', 'campus-bldg']) map.addSource(id, { type: 'geojson', data: empty });
-  for (const l of contourLayers()) map.addLayer(l);
-  // campus buildings (campus-map derived; file may be missing): P is drawn from the indoor data
-  const notP = ['!=', ['get', 'bldg_no'], 'P'];
-  map.addLayer({ id: 'campus-bldg-fill', type: 'fill', source: 'campus-bldg', filter: notP,
-    paint: { 'fill-color': ['case', ['to-boolean', ['get', 'au_building']], '#d9d3e6', '#e3e0da'], 'fill-outline-color': '#b8b2a7' } });
-  map.addLayer({ id: 'campus-bldg-3d', type: 'fill-extrusion', source: 'campus-bldg', filter: notP, layout: { visibility: 'none' },
-    paint: { 'fill-extrusion-color': ['case', ['to-boolean', ['get', 'au_building']], '#cfc8df', '#dcd8d1'],
-      'fill-extrusion-height': ['*', ['coalesce', ['get', 'floors'], 1], 3.5], 'fill-extrusion-opacity': 0.85 } });
+  for (const l of contourLayers()) add({ ...l, layout: { ...l.layout, visibility: 'none' } });
+  // campus buildings (file may be missing): light-grey extrusions (flat at pitch 0); the building with
+  // indoor data (has_indoor) is drawn as its footprint only below INDOOR_SWITCH_ZOOM
+  const indoor = ['to-boolean', ['get', 'has_indoor']];
+  const height = ['coalesce', ['get', 'extrude_m'], ['get', 'height_m'],
+    ['*', ['coalesce', ['get', 'floors'], DEFAULT_FLOORS], STOREY_M]];
+  add({ id: 'campus-bldg-3d', type: 'fill-extrusion', source: 'campus-bldg', filter: ['!', indoor],
+    paint: { 'fill-extrusion-color': ['case', ['to-boolean', ['get', 'au_building']], '#d6d3cc', '#e4e2dd'],
+      'fill-extrusion-height': height, 'fill-extrusion-opacity': 0.85 } });
+  add({ id: 'campus-bldg-indoor', type: 'fill-extrusion', source: 'campus-bldg', filter: indoor, maxzoom: INDOOR_SWITCH_ZOOM,
+    paint: { 'fill-extrusion-color': '#e7b3cf', 'fill-extrusion-height': height, 'fill-extrusion-opacity': 0.9 } });
 
   const colour = ['match', ['get', 'category'], ...Object.entries(CATEGORY_COLOURS).flat(), '#efece6'];
-  map.addLayer({ id: 'outline-fill', type: 'fill', source: 'outline', paint: { 'fill-color': '#ffffff' } });
-  map.addLayer({ id: 'outline-line', type: 'line', source: 'outline', paint: { 'line-color': '#9a968e', 'line-width': 1 } });
-  map.addLayer({ id: 'rooms-fill', type: 'fill', source: 'rooms', paint: { 'fill-color': colour } });
-  map.addLayer({ id: 'rooms-line', type: 'line', source: 'rooms', paint: { 'line-color': '#b9b4aa', 'line-width': 0.6 } });
-  map.addLayer({ id: 'walls-flat', type: 'fill', source: 'walls', paint: { 'fill-color': '#5b5f66' } });
-  map.addLayer({ id: 'walls-3d', type: 'fill-extrusion', source: 'walls', layout: { visibility: 'none' },
+  add({ id: 'outline-fill', minzoom: INDOOR_SWITCH_ZOOM, type: 'fill', source: 'outline', paint: { 'fill-color': '#ffffff' } });
+  add({ id: 'outline-line', minzoom: INDOOR_SWITCH_ZOOM, type: 'line', source: 'outline', paint: { 'line-color': '#9a968e', 'line-width': 1 } });
+  add({ id: 'rooms-fill', minzoom: INDOOR_SWITCH_ZOOM, type: 'fill', source: 'rooms', paint: { 'fill-color': colour } });
+  add({ id: 'rooms-line', minzoom: INDOOR_SWITCH_ZOOM, type: 'line', source: 'rooms', paint: { 'line-color': '#b9b4aa', 'line-width': 0.6 } });
+  add({ id: 'walls-flat', minzoom: INDOOR_SWITCH_ZOOM, type: 'fill', source: 'walls', paint: { 'fill-color': '#5b5f66' } });
+  add({ id: 'walls-3d', minzoom: INDOOR_SWITCH_ZOOM, type: 'fill-extrusion', source: 'walls', layout: { visibility: 'none' },
     paint: { 'fill-extrusion-color': '#8d929b', 'fill-extrusion-height': WALL_HEIGHT_M, 'fill-extrusion-opacity': 0.9 } });
-  map.addLayer({ id: 'room-hl', type: 'line', source: 'rooms', paint: { 'line-width': 3, 'line-color': '#222' } });
-  map.addLayer({ id: 'route-other', type: 'line', source: 'route', layout: { 'line-cap': 'round' },
+  add({ id: 'room-hl', minzoom: INDOOR_SWITCH_ZOOM, type: 'line', source: 'rooms', paint: { 'line-width': 3, 'line-color': '#222' } });
+  add({ id: 'route-other', type: 'line', source: 'route', layout: { 'line-cap': 'round' },
     paint: { 'line-color': ROUTE, 'line-width': 3, 'line-opacity': 0.35, 'line-dasharray': [1.5, 1.5] } });
-  map.addLayer({ id: 'route-casing', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' },
+  add({ id: 'route-casing', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: { 'line-color': '#ffffff', 'line-width': 9 } });
-  map.addLayer({ id: 'route-active', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' },
+  add({ id: 'route-active', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: { 'line-color': ROUTE, 'line-width': 5 } });
+  const labelPaint = { 'text-color': '#4a4740', 'text-halo-color': '#ffffff', 'text-halo-width': 1.5 };
+  add({ id: 'campus-bldg-label', type: 'symbol', source: 'campus-bldg', minzoom: 15, filter: ['all', ['!', indoor],
+    ['!=', ['coalesce', ['get', 'bldg_no'], ''], '']],
+  layout: { 'text-field': ['get', 'bldg_no'], 'text-font': ['Noto Sans Medium'], 'text-size': 12 }, paint: labelPaint }, true);
+  add({ id: 'campus-bldg-indoor-label', type: 'symbol', source: 'campus-bldg', filter: indoor, maxzoom: INDOOR_SWITCH_ZOOM,
+    layout: { 'text-field': ['format', ['coalesce', ['get', 'bldg_no'], ['get', 'has_indoor']], { 'font-scale': 1.2 },
+      '\nindoor map', { 'font-scale': 0.8 }], 'text-font': ['Noto Sans Medium'], 'text-size': 12, 'text-allow-overlap': true },
+    paint: { ...labelPaint, 'text-color': ROUTE } }, true);
   map.addLayer({ id: 'ends', type: 'circle', source: 'ends', paint: {
     'circle-radius': 7, 'circle-stroke-width': 3, 'circle-stroke-color': ROUTE,
     'circle-color': ['match', ['get', 'role'], 'to', ROUTE, '#ffffff'],
@@ -119,6 +137,7 @@ map.on('load', () => {
 // ---------- campus switcher (Phase 2b) ----------
 function initCampus() {
   if (!CAMPUSES.size) { $('campus').hidden = true; return; }
+  $('campus').hidden = CAMPUSES.size < 2; // one enabled campus: no switcher
   $('campus').innerHTML = [...CAMPUSES.values()].map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
   const asked = new URLSearchParams(location.search).get('campus')?.toUpperCase();
   setCampus(CAMPUSES.has(asked) ? asked : state.campus, { fit: CAMPUSES.has(asked) && asked !== campusesJson.default });
@@ -135,6 +154,7 @@ async function setCampus(id, { fit }) {
   map.getSource('contours').setData(contours ?? empty);
   map.getSource('campus-bldg').setData(buildings ?? empty);
   state.campusData = { contours: !!contours, buildings: !!buildings };
+  applyTerrain();
   const u = new URL(location.href);
   if (id === campusesJson.default) u.searchParams.delete('campus'); else u.searchParams.set('campus', id);
   history.replaceState(null, '', u);
@@ -448,9 +468,18 @@ $('tilt').onclick = () => {
   $('tilt').textContent = state.tilt ? '2D' : '3D';
   map.setLayoutProperty('walls-3d', 'visibility', state.tilt ? 'visible' : 'none');
   map.setLayoutProperty('walls-flat', 'visibility', state.tilt ? 'none' : 'visible');
-  map.setLayoutProperty('campus-bldg-3d', 'visibility', state.tilt ? 'visible' : 'none');
-  map.setTerrain(state.tilt ? { source: 'dem3d', exaggeration: 1 } : null);
+  applyTerrain();
   map.easeTo({ pitch: state.tilt ? 55 : 0, bearing: state.tilt ? -20 : 0, duration: 600 });
+};
+// 3D terrain only when tilted and the campus has relief worth it (campuses.json terrain_3d)
+function applyTerrain() {
+  const on = state.tilt && CAMPUSES.get(state.campus)?.terrain_3d !== false;
+  if (on !== !!map.getTerrain()) map.setTerrain(on ? { source: 'dem3d', exaggeration: 1 } : null);
+}
+$('contours').onclick = () => {
+  state.contours = !state.contours;
+  $('contours').setAttribute('aria-pressed', state.contours);
+  for (const id of ['contours', 'contour-labels']) map.setLayoutProperty(id, 'visibility', state.contours ? 'visible' : 'none');
 };
 const toggleSheet = () => $('panel').classList.toggle('open');
 $('handle').onclick = toggleSheet;

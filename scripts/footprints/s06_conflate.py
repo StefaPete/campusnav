@@ -98,12 +98,31 @@ def osm_then_ms(cfg, cid, ms, work_area):
     osm = osm[osm.intersects(work_area)].copy()
     osm["ref_id"], osm["ref_src"] = "OSM:" + osm["osm_id"].astype(str), "OSM"
     osm["height"], osm["confidence"] = osm["height_m"], -1.0
+    osm["height_src"] = np.where(osm["height"].fillna(0) > 0, "osm", "")
+    # OSM footprints without a height tag: area-weighted mean of the overlapping MS heights > 0
+    # if those MS footprints cover >= conflate.osm_ms_height_min_overlap of the OSM footprint
+    msh = ms[ms["height"] > 0]
+    min_ov, n_ms = cfg["conflate"].get("osm_ms_height_min_overlap", 0.3), 0
+    sidx = msh.sindex
+    for k in osm.index[osm["height_src"] == ""]:
+        g = osm.geometry[k]
+        idx = sidx.query(g, predicate="intersects")
+        if not len(idx):
+            continue
+        inter = msh.geometry.iloc[idx].intersection(g).area.to_numpy()
+        if inter.sum() >= min_ov * g.area and inter.sum() > 0:
+            osm.at[k, "height"] = float((msh["height"].iloc[idx].to_numpy() * inter).sum() / inter.sum())
+            osm.at[k, "height_src"] = "ms_estimate"
+            n_ms += 1
+    log.info("%s: OSM heights: %d tagged, %d from MS (overlap >= %.0f %%), %d none", cid,
+             (osm["height_src"] == "osm").sum(), n_ms, 100 * min_ov, (osm["height_src"] == "").sum())
+    ms["height_src"] = "ms_estimate"
     cov = shapely.union_all(osm.geometry.values) if len(osm) else shapely.Polygon()
     frac = ms.geometry.intersection(cov).area / ms.area
     ms_out = ms[frac < cfg["conflate"].get("osm_cover_frac", 0.5)]
     log.info("%s: reference = %d OSM + %d MS (not covered by OSM; %d MS replaced)", cid, len(osm), len(ms_out),
              len(ms) - len(ms_out))
-    cols = ["ref_id", "ref_src", "height", "confidence", "geometry"]
+    cols = ["ref_id", "ref_src", "height", "height_src", "confidence", "geometry"]
     return gpd.GeoDataFrame(pd.concat([osm[cols], ms_out[cols]], ignore_index=True), geometry="geometry", crs=ms.crs)
 
 
@@ -170,6 +189,9 @@ def conflate(cfg, c):
             "au_building": bool(pr["au_building"].fillna(False).astype(bool).any()) if pr is not None and "au_building" in pr else None,
             "ref_ids": ";".join(rr["ref_id"].astype(str)) if rr is not None else "",
             "ref_height_m": float(np.average(h["height"], weights=h.area)) if h is not None and len(h) else None,
+            # osm (height tag) only if every height used is an OSM tag, else ms_estimate
+            "ref_height_src": ("" if h is None or not len(h) else
+                               "osm" if "height_src" in h and (h["height_src"] == "osm").all() else "ms_estimate"),
             "ms_conf": float(rr["confidence"].max()) if rr is not None and len(rr) else None,
             "match_iou": None if m_iou is None else round(m_iou, 3),
             "hausdorff_m": None if hd is None else round(hd, 2),

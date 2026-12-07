@@ -10,9 +10,14 @@ Sources, in priority order
               status osm_per_lookup, anchor_ok false
   floors      lookup floors_override > OSM building:levels (step 05, best overlap) > 3D model storeys
               > round(3D model height / storey_height_m) > round(MS height / storey_height_m)
+              > round(OSM height tag / storey_height_m)
               floors_src: lookup_override | osm_levels | citymodel_storeys | est_citymodel_height | est_ms_height
+              | est_osm_height
               (the 3D model step s05_citymodel is set aside in Phase 2, so its sources stay empty)
-  height_m    3D model (measuredHeight or zmax-zmin) > MS estimated height
+  height_m    3D model (measuredHeight or zmax-zmin) > reference height from s06 (ref_height_src):
+              OSM height tag (osm) or MS estimate (ms_estimate; for OSM footprints without a height tag
+              the area-weighted mean of the overlapping MS heights > 0, if they cover >= 30 % of it)
+  osm_name    raw name of the best-overlapping named OSM building (also when the row's name differs)
   au_building university building per the campus map fill colour (null = not on the map)
   Floors from this phase are provisional: the detailed floor plans (Phase 3) override them
   (floors_src = plans).
@@ -50,11 +55,11 @@ import pandas as pd
 
 from fpcommon import aoi_path, bldg_key, campuses, cli, log, wd, run
 
-COLS = ["bldg_uid", "campus_id", "campus", "bldg_no", "bldg_name", "name_src", "name_alt", "confidence", "au_building", "shared_geom", "floors",
+COLS = ["bldg_uid", "campus_id", "campus", "bldg_no", "bldg_name", "name_src", "name_alt", "osm_name", "confidence", "au_building", "shared_geom", "floors",
         "floors_src", "height_m", "height_src", "zone", "status", "geom_src", "pos_acc_m", "anchor_ok", "ms_multi_code", "match_iou", "hausdorff_m",
         "ms_conf", "georef_rmse_m", "area_m2", "pdf_poly_id", "ref_ids", "cm_obj_id", "osm_id", "geometry"]
-WEB_COLS = ["bldg_uid", "campus_id", "campus", "bldg_no", "bldg_name", "name_src", "name_alt", "confidence", "au_building", "shared_geom", "floors",
-            "floors_src", "height_m", "zone", "status", "geom_src", "geometry"]
+WEB_COLS = ["bldg_uid", "campus_id", "campus", "bldg_no", "bldg_name", "name_src", "name_alt", "osm_name", "confidence", "au_building", "shared_geom", "floors",
+            "floors_src", "height_m", "height_src", "zone", "status", "geom_src", "geometry"]
 ANCHOR_STATUS = ("confirmed", "confirmed_merged", "confirmed_split")
 
 
@@ -221,7 +226,7 @@ def lookup_osm_rows(cfg, cid, B, lk):
                      "zone": "inset", "status": "osm_per_lookup", "geom_src": "OSM", "ref_ids": f"OSM:{oid}",
                      "shared_geom": False, "ms_multi_code": False, "pdf_poly_id": "", "area_m2": round(g.area, 1),
                      "osm_id": oid, "osm_levels": o["levels"][oid] if "levels" in o else np.nan, "osm_name": "",
-                     "cm_height": np.nan, "cm_storeys": np.nan, "ref_height_m": np.nan, "geometry": g})
+                     "cm_height": np.nan, "cm_storeys": np.nan, "ref_height_m": np.nan, "ref_height_src": "", "geometry": g})
     log.info("%s: %d lookup buildings from OSM ids (zone inset): %s", cid, len(rows), [r["lk_key"] for r in rows])
     return pd.concat([B, gpd.GeoDataFrame(rows, geometry="geometry", crs=B.crs)], ignore_index=True) if rows else B
 
@@ -278,7 +283,8 @@ def main():
             nalt.append(alt or (osm_nm if osm_nm and osm_nm.casefold() != name.casefold() else ""))
             ov = next((lk[x]["floors_override"] for x in codes if x in lk and lk[x].get("floors_override")), "")
             h, hsrc_ = (r["cm_height"], "citymodel") if pd.notna(r["cm_height"]) else \
-                       ((r["ref_height_m"], "ms_estimate") if pd.notna(r["ref_height_m"]) and r["ref_height_m"] > 0 else (None, ""))
+                       ((r["ref_height_m"], r.get("ref_height_src") or "ms_estimate")
+                        if pd.notna(r["ref_height_m"]) and r["ref_height_m"] > 0 else (None, ""))
             if ov:
                 f, s = int(float(ov)), "lookup_override"
             elif pd.notna(r["osm_levels"]):
@@ -289,6 +295,8 @@ def main():
                 f, s = floors_from_h(h, A), "est_citymodel_height"
             elif hsrc_ == "ms_estimate" and A["use_ms_height_fallback"]:
                 f, s = floors_from_h(h, A), "est_ms_height"
+            elif hsrc_ == "osm":
+                f, s = floors_from_h(h, A), "est_osm_height"
             else:
                 f, s = None, ""
             if f is None:
