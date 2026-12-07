@@ -5,8 +5,11 @@ Control points per PDF page (first found wins):
   b) QGIS Georeferencer file  _work/pdf/<stem>/page.png.points
      (open page.png in Raster > Georeferencer, pick >= 6 well-spread building corners against an
       aerial basemap or the MS footprints, "Save GCP points as..." with the default name)
-  c) CSV  _work/pdf/<stem>/gcps.csv  with columns  px,py,x,y  (+ optional column crs; px/py in
+  c) ArcGIS Pro Georeference  _work/pdf/<stem>/page.png.aux.xml  (GeodataXform SourceGCPs/TargetGCPs,
+     target CRS from WKID/WKT; pixel convention col, -row as in QGIS)
+  d) CSV  _work/pdf/<stem>/gcps.csv  with columns  px,py,x,y  (+ optional column crs; px/py in
      PDF pixel space = render col, -row)
+georef.gcp_crs_override {<stem>: CRS} reinterprets the target CRS of b)-d) (e.g. a mislabelled datum).
 Transform: similarity | affine | tps (config georef.transform). Optional ICP refinement matches
 PDF building centroids to MS footprint centroids (trimmed, robust) and refits.
 Writes layers buildings + labels (EPSG:8059) and a report json with RMSE per page.
@@ -87,9 +90,9 @@ def loo_rmse(kind, src, dst, smoothing):
 
 
 # --------------------------------------------------------------------------- GCP sources
-def read_points(path, crs_work):
+def read_points(path, crs_work, crs_override=None):
     lines = path.read_text(encoding="utf-8").splitlines()
-    crs = next((l.split(":", 1)[1].strip() for l in lines if l.startswith("#CRS")), None)
+    crs = crs_override or next((l.split(":", 1)[1].strip() for l in lines if l.startswith("#CRS")), None)
     df = pd.read_csv(path, comment="#")
     df.columns = [c.strip() for c in df.columns]
     if "enable" in df.columns:
@@ -102,11 +105,43 @@ def read_points(path, crs_work):
     return src, np.c_[tr.transform(dst[:, 0], dst[:, 1])]
 
 
-def read_csv_gcps(path, crs_work):
+def read_csv_gcps(path, crs_work, crs_override=None):
     df = pd.read_csv(path)
-    crs = df["crs"].iloc[0] if "crs" in df.columns else "EPSG:4326"
+    crs = crs_override or (df["crs"].iloc[0] if "crs" in df.columns else "EPSG:4326")
     tr = pyproj.Transformer.from_crs(crs, crs_work, always_xy=True)
     return df[["px", "py"]].to_numpy(float), np.c_[tr.transform(df["x"].to_numpy(), df["y"].to_numpy())]
+
+
+def read_aux_xml(path, crs_work, crs_override=None):
+    """ArcGIS Pro georeferencing saved as <raster>.aux.xml (GeodataXform: SourceGCPs / TargetGCPs as flat
+    x,y lists; source in pixel space col, -row - same convention as QGIS; target CRS from WKID or WKT)."""
+    import xml.etree.ElementTree as ET
+    root = ET.parse(path).getroot()
+    xf = next((e for e in root.iter() if e.tag.endswith("GeodataXform")), None)
+    if xf is None:
+        raise ValueError(f"{path.name}: no GeodataXform (not an ArcGIS georeferencing file)")
+
+    def child(e, name):
+        return next((c for c in e if c.tag.split("}")[-1] == name), None)
+
+    def pairs(name):
+        e = child(xf, name)
+        v = np.array([float(d.text) for d in e], float) if e is not None else np.empty(0)
+        return v.reshape(-1, 2)
+    src, dst = pairs("SourceGCPs"), pairs("TargetGCPs")
+    if not len(src) or len(src) != len(dst):
+        raise ValueError(f"{path.name}: {len(src)} source vs {len(dst)} target GCPs")
+    crs = crs_override
+    sr = child(xf, "SpatialReference")
+    if not crs and sr is not None:
+        wkid = child(sr, "LatestWKID")
+        wkid = wkid if wkid is not None else child(sr, "WKID")
+        wkt = child(sr, "WKT")
+        crs = f"EPSG:{int(wkid.text)}" if wkid is not None else (wkt.text if wkt is not None else None)
+    if not crs:
+        raise ValueError(f"{path.name}: no target CRS (WKID/WKT) - set georef.gcp_crs_override")
+    tr = pyproj.Transformer.from_crs(pyproj.CRS.from_user_input(crs), crs_work, always_xy=True)
+    return src, np.c_[tr.transform(dst[:, 0], dst[:, 1])]
 
 
 def geopdf_gcps(pdf_path, pno, dpi, crs_work):
@@ -135,10 +170,15 @@ def get_gcps(cfg, pdf_path, pno, S, frame=None):
     g = geopdf_gcps(pdf_path, pno, S["dpi"], cfg["crs_work"]) if frame_region(S, frame)[0] is None else None
     if g is not None:
         return (*g, "geopdf")
-    if (d / "page.png.points").exists():
-        return (*read_points(d / "page.png.points", cfg["crs_work"]), "qgis_points")
-    if (d / "gcps.csv").exists():
-        return (*read_csv_gcps(d / "gcps.csv", cfg["crs_work"]), "csv")
+    # georef.gcp_crs_override: {<stem>: CRS} reinterprets the GCP target CRS (e.g. a mislabelled datum)
+    ov = ((cfg.get("georef") or {}).get("gcp_crs_override") or {}).get(stem)
+    if ov:
+        log.info("%s: GCP target CRS overridden -> %s", stem, ov)
+    for fn, reader, how in (("page.png.points", read_points, "qgis_points"),
+                            ("page.png.aux.xml", read_aux_xml, "arcgis_aux_xml"),
+                            ("gcps.csv", read_csv_gcps, "csv")):
+        if (d / fn).exists():
+            return (*reader(d / fn, cfg["crs_work"], ov), how)
     return None
 
 

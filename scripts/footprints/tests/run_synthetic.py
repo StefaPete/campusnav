@@ -63,6 +63,18 @@ if out.exists():
     if set(aw["kind"]) != {"aoi_boundary", "aoi_dem"} or aw.crs.to_epsg() != 4326 or aw[["minx", "miny", "maxx", "maxy"]].isna().any().any():
         fails.append("AU_campuses_AOI_wgs84.geojson: kinds / CRS / bbox fields")
     print(f"synthetic: {len(B)} buildings {got}, removed {removed}, floors {fl}, anchors {int(B['anchor_ok'].sum())}")
+    # reviewed lookup with keep = no: s07 drops the row, s08 lists it (then the lookup is removed again)
+    lkp = root / "data/footprints/lookup/TEST_building_lookup.csv"
+    lkp.parent.mkdir(parents=True, exist_ok=True)
+    lkp.write_text("campus_id,bldg_no,bldg_name,grid,floors_override,keep,notes\n"
+                   "TEST,A,Alpha,,,yes,\nTEST,B,,,,no,NOT_A_BUILDING\n", encoding="utf-8")
+    subprocess.run([sys.executable, str(HERE.parent / "run_pipeline.py"), "--config", str(cfg), "--steps", "07", "08"])
+    B2 = gpd.read_file(out, layer="buildings")
+    qa = (root / "data/footprints/qa/QA_report.md").read_text(encoding="utf-8")
+    if "TEST_B" in set(B2["bldg_uid"]) or len(B2) != len(B) - 1 or "`B`" not in qa.split("Dropped by lookup")[-1] \
+            or B2.loc[B2["bldg_no"] == "A", "bldg_name"].tolist() != ["Alpha"]:
+        fails.append(f"lookup keep=no: {len(B2)} rows (want {len(B) - 1}), names {B2.loc[B2['bldg_no'] == 'A', 'bldg_name'].tolist()}")
+    lkp.unlink()
 else:
     fails.append(f"{out} not written")
 
@@ -83,6 +95,20 @@ P = apply_split(two, S, "T")
 pc = {r.bldg_no: round(r.geometry.area) for r in P.itertuples()}
 if pc != {"H": 120, "J": 80, "K": 100, "": 25}:
     fails.append(f"apply_split: {pc}")
+
+# ---- unit check: ArcGIS Pro GCPs (page.png.aux.xml), CRS from WKID, and gcp_crs_override
+from s04_pdf_georef import read_aux_xml  # noqa: E402
+ax = root / "aux_test.png.aux.xml"
+ax.write_text('<PAMDataset><Metadata domain="xml:ESRI" format="xml"><GeodataXform xmlns:typens="x">'
+              '<SpatialReference><WKID>7854</WKID></SpatialReference>'
+              '<SourceGCPs><Double>10</Double><Double>-20</Double><Double>30</Double><Double>-40</Double></SourceGCPs>'
+              '<TargetGCPs><Double>282000</Double><Double>6146000</Double><Double>282100</Double><Double>6146100</Double>'
+              '</TargetGCPs></GeodataXform></Metadata></PAMDataset>', encoding="utf-8")
+s_, d_ = read_aux_xml(ax, "EPSG:7854")
+s2_, d2_ = read_aux_xml(ax, "EPSG:7854", "EPSG:7853")
+if s_.tolist() != [[10, -20], [30, -40]] or d_.round(3).tolist() != [[282000, 6146000], [282100, 6146100]] \
+        or abs(d2_[0, 0] - 282000) < 1e5:
+    fails.append(f"read_aux_xml: {s_.tolist()} {d_.round(1).tolist()} override {d2_.round(0).tolist()}")
 for f in fails:
     print("FAIL", f)
 print("synthetic:", "passed" if not fails else f"{len(fails)} failed")

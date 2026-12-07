@@ -191,7 +191,15 @@ These floors are provisional (Phase 3: floors_src = plans).
 - [ ] pos_acc_m and anchor_ok set for every building; anchor_ok count of
       campus-zone buildings reported per campus.
 - [ ] Mawson Lakes P benchmark reported (offset, rotation, IoU, Hausdorff).
-- [ ] Every map frame georeferenced with LOO RMSE <= 4 m (or justified).
+- [ ] Every map frame georeferenced with LOO RMSE <= 4 m OR independent
+      median (confirmed / confirmed_merged footprints vs their georeferenced
+      PDF polygons, centroid distance after ICP; split pieces excluded)
+      <= 1.5 m.
+      Reference run (Gate 3, 2026-12-07): Mawson Lakes, ArcGIS GCPs (8,
+      targets EPSG:3577 reinterpreted as EPSG:9473), affine + ICP: RMSE
+      2.85 m, LOO 4.44 m, independent median 1.11 m (22 buildings;
+      the Gate 3 report gave 1.14 m with the L/N split pieces and without
+      G), systematic offset 0.23 m -> accepted.
 - [ ] Every campus-zone building has campus and floors; every building on the
       map legend has bldg_no and bldg_name; buffer buildings may lack codes.
 - [ ] au_building is true for navy (#121f47) map buildings, false for grey
@@ -227,7 +235,19 @@ Approach (to be confirmed when the plans arrive):
   translation (m), outline IoU; flag fits worse than ~2 x pos_acc_m.
 - Fallback where anchor_ok is false (PDF-derived, shared_geom, poor IoU):
   manual GCPs between plan and imagery / footprints.
-- Shared map shapes are split at Gate 3 when plans exist per code.
+- Shared map shapes (Mawson Lakes H;J, D;E: one geometry, one row per code,
+  shared_geom = true since Gate 3) are split in Phase 3 along the detailed
+  plans' walls (manual\<ID>_split_manual.gpkg), then s04, s06, s07, s08.
+- Reference frame (decided at Gate 3): the campus footprints (imagery / MS
+  frame) are the reference. The P pilot data (gis\P_Building_indoor.gpkg,
+  ~1.9 m NE of the MS footprint, P benchmark) is re-anchored to them, not
+  the other way round.
+- Prerequisite, before the first plan fit: roof-lean check
+  (scripts\footprints\lean_check.py, prepared, not run). MS footprint vs a
+  ground-level reference (wall bases digitised on Nearmap or Location SA
+  imagery, provided by you) for P and one tall City East building. Lean shows
+  as an offset that grows with height in one common direction
+  (offset/height ~ constant); a frame offset is the same for both buildings.
 - Stop points: after the plan inventory (formats, CRS, naming vs bldg_no);
   after the fits (residual review).
 

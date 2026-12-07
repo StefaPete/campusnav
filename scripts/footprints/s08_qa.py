@@ -20,21 +20,26 @@ STATUS_COL = {"confirmed": "#4c9a2a", "confirmed_merged": "#76b041", "confirmed_
 
 
 def open_questions(od, cid):
-    """label-check findings (s03) + lookup rows with notes or without a name -> decided at Gate 3."""
+    """Before Gate 3 (draft lookup): label-check findings (s03) + lookup rows with notes or without a name.
+    After Gate 3 (reviewed lookup): only rows still open - no name (and keep != no) or notes starting PENDING."""
     import pandas as pd
     L = ["\n### Open lookup questions"]
-    lc = od / "qa" / f"{cid}_label_check.csv"
-    if lc.exists():
-        for _, r in pd.read_csv(lc, dtype=str).fillna("").iterrows():
-            L.append(f"- {r['section']}: {r['item']}")
     lkd = od / "lookup"
     p = next((lkd / n for n in (f"{cid}_building_lookup.csv", f"{cid}_building_lookup_draft.csv") if (lkd / n).exists()), None)
+    draft = p is None or p.name.endswith("_draft.csv")
+    lc = od / "qa" / f"{cid}_label_check.csv"
+    if draft and lc.exists():
+        for _, r in pd.read_csv(lc, dtype=str).fillna("").iterrows():
+            L.append(f"- {r['section']}: {r['item']}")
     if p is not None:
         for _, r in pd.read_csv(p, dtype=str).fillna("").iterrows():
-            if not r["bldg_name"].strip():
+            notes, dropped = r.get("notes", "").strip(), r.get("keep", "").strip().lower() == "no"
+            if notes.upper().startswith("PENDING"):
+                L.append(f"- lookup `{r['bldg_no']}`: {notes}")
+            elif not r["bldg_name"].strip() and not dropped:
                 L.append(f"- lookup `{r['bldg_no']}`: no name ({p.name})")
-            elif r.get("notes", "").strip():
-                L.append(f"- lookup `{r['bldg_no']}`: {r['notes']}")
+            elif draft and notes:
+                L.append(f"- lookup `{r['bldg_no']}`: {notes}")
     return L + ([] if len(L) > 1 else ["- none"]) + [""]
 
 
@@ -92,6 +97,13 @@ def main():
         unl = B[(B.zone == "campus") & (B.bldg_no.fillna("") == "")]
         if len(unl):
             L.append(f"- ⚠ {len(unl)} campus buildings without building number (check lookup / labels)\n")
+        try:
+            dr = gpd.read_file(bp, layer="qa_dropped")
+            L.append("\n### Dropped by lookup (keep = no)")
+            L += [f"- `{r.bldg_no}` {r.lookup_name or ''} ({r.status}, {r.area_m2:.0f} m²): {r.lookup_notes or ''}"
+                  for r in dr.itertuples()]
+        except Exception:
+            pass
         L += open_questions(od, c["id"])
         log.info("%s: QA map written", c["id"])
     (qd / "QA_report.md").write_text("\n".join(L), encoding="utf-8")

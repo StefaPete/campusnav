@@ -23,6 +23,13 @@ georeferenced). For georeferencing the detailed floor plans s07 adds `bldg_uid`,
 per code of a multi-code map shape; split with `manual/<ID>_split_manual.gpkg`, applied in s04),
 `pos_acc_m`, `anchor_ok`, and `<ID>_buildings_mga.gpkg` in the campus MGA zone (`crs_out`).
 **Floors from this pipeline are provisional**: the detailed plans override them (`floors_src = plans`).
+**`pos_acc_m` is relative to the imagery / MS frame.** The P benchmark (Mawson Lakes, Gate 3) found
+the frame about 2 m from the P pilot data: the MS P footprint lies 1.9 m SW of the pilot outline.
+Roof lean in the imagery can also shift tall buildings further than low ones, so the value may
+understate the error for tall buildings. The footprints are the reference for Phase 3, and the
+pilot is re-anchored to them; `lean_check.py` tests for lean before the plans are fitted.
+Lookup column `keep`: empty or `yes` keeps the row, `no` drops it in s07 (e.g. NOT_A_BUILDING). Dropped
+rows go to layer `qa_dropped` and are listed in `QA_report.md`.
 
 ---------------------------------------------------------------------------------------------------
 ## 1. Task and data
@@ -96,6 +103,17 @@ Otherwise:
 1. Open `_work/pdf/<stem>/page.png` in QGIS Georeferencer.
 2. Pick at least 6 well-spread building corners against an aerial basemap or the MS layer.
 3. Save the `.points` file with its default name.
+
+ArcGIS Pro works too. Use Georeference on `page.png`, a 1st-order polynomial and the same kind of
+GCPs, then Save. ArcGIS writes `page.png.aux.xml` next to the image. Step 04 reads its
+SourceGCPs/TargetGCPs (pixel convention col, −row, as in QGIS) and takes the target CRS from WKID/WKT.
+Source order: GeoPDF > `.points` > `.aux.xml` > `gcps.csv`.
+- Target CRS for new maps: the map's MGA zone, **EPSG:7854** (Whyalla **EPSG:7853**).
+- Check that the map has no datum transformation hidden between the basemap and the map CRS. If the
+  targets were picked on imagery in a GDA94 map with a null transformation, the coordinates are
+  GDA2020-like but labelled GDA94.
+- Fix such a mislabel in config with `georef.gcp_crs_override: {<stem>: EPSG:...}`. Mawson Lakes uses
+  EPSG:9473 (GDA2020 Albers) for its GDA94 Albers targets.
 
 The script fits a similarity, affine or **TPS** transform (TPS is for schematic maps). It then
 refines the fit by matching PDF centroids to MS centroids (ICP, worst 20 % trimmed), and reports

@@ -513,7 +513,8 @@ def main():
         label_check(cfg, c, pd.concat(blds, ignore_index=True), lk)
 
 
-LOOKUP_COLS = ["campus_id", "bldg_no", "bldg_name", "grid", "floors_override", "notes"]
+# keep: yes (default when empty) | no = drop in s07 (e.g. NOT_A_BUILDING), listed in QA_report.md
+LOOKUP_COLS = ["campus_id", "bldg_no", "bldg_name", "grid", "floors_override", "keep", "notes"]
 
 
 def write_lookup_draft(p, cid, rows):

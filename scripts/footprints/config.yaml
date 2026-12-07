@@ -111,23 +111,25 @@ pdf_defaults:
   grid_pt: {box: [399.9, 51.3, 1139.3, 790.6], cols: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
             rows: [A, B, C, D, E, F, G, H, J, K]}
   crop_dpi: 300           # crops/ for reading code glyphs
-# Per-PDF overrides. Boxes in PDF points. "est." = estimated from the 72-dpi previews, measured when
-# that campus is processed. frames = sub-maps with their own stem, page.png and GCPs.
+# Per-PDF overrides. Boxes in PDF points, measured 2026-12-07 from the panel / inset rectangles in the
+# PDF drawings (white panel fill = box; grey #57585a border = excluded from the neighbouring frame).
+# frames = sub-maps with their own stem, page.png and GCPs. Never change dpi or boxes of a frame
+# that already has GCPs (they refer to its page.png pixels).
 pdf_overrides:
-  adelaide-city-campus-east-map.pdf:        # est.: National Wine Centre inset at another scale
+  adelaide-city-campus-east-map.pdf:        # National Wine Centre inset at another scale (bottom right)
     frames:
-      main: {box: [399.9, 51.3, 1139.3, 790.6], exclude: [[990, 640, 1139.3, 790.6]]}
-      nwc: [990, 640, 1139.3, 790.6]
-  adelaide-city-campus-west-map.pdf:        # est.: two panels, break at Currie St
+      main: {box: [399.9, 51.3, 1139.3, 790.6], exclude: [[984.0, 635.3, 1139.3, 790.6]]}
+      nwc: [991.8, 643.1, 1139.3, 790.6]
+  adelaide-city-campus-west-map.pdf:        # two panels, border 572.5-580.3
     frames:
-      north: [399.9, 51.3, 1139.3, 568]
-      south: [399.9, 580, 1139.3, 790.6]
-  whyalla-campus-map.pdf:                   # campus panel measured; village panel est.
+      north: [399.9, 51.3, 1139.3, 572.5]
+      south: [399.9, 580.3, 1139.3, 790.6]
+  whyalla-campus-map.pdf:                   # campus panel (top), student village panel (bottom)
     frames:
       campus: [399.9, 51.3, 1139.3, 494.9]
-      village: [399.9, 500, 1139.3, 790.6]
-  waite-campus-map.pdf:                     # est.: overview inset top right
-    exclude_pt: [[843, 51.3, 1139.3, 272]]
+      village: [400.0, 495.4, 1139.3, 790.6]
+  waite-campus-map.pdf:                     # overview inset top right incl. its border
+    exclude_pt: [[836.0, 51.3, 1139.3, 284.3]]
   mt-gambier-campus-map.pdf:                # schematic map
     transform: tps
 
@@ -139,6 +141,11 @@ georef:
   icp_max_dist_m: 12
   icp_iterations: 6
   max_rmse_m: 4.0         # warn above this
+  # Reinterpret the GCP target CRS per PDF stem / frame. Mawson: ArcGIS Pro targets picked on imagery,
+  # labelled GDA94 Albers (EPSG:3577) with a null transformation, are GDA2020-like. Datum test (2026-12-07,
+  # affine, before ICP; median MS - PDF navy centroid offset, 29 pairs): as labelled 1.39 m, as EPSG:9473 0.39 m.
+  gcp_crs_override:
+    mawson-lakes-campus-map_p1: EPSG:9473
 
 # --------------------------------------------------------------------------- 3D city model (step 05)
 # Set aside in Phase 2 (PLAN.md): the ACC model is mesh-only (.blend/.fbx/.3ds/.x; KMZ with one merged

@@ -22,7 +22,8 @@ App / Phase 3 keys
   anchor_ok   true only for confirmed / confirmed_merged / confirmed_split with match_iou >=
               anchor_min_iou and not shared_geom: footprints a floor plan's outline can be fitted to.
 Deliverables (out_dir):
-  <ID>_buildings.gpkg       layers buildings, aoi_boundary, aoi_buffer, aoi_dem, qa_removed, qa_pdf_georef
+  <ID>_buildings.gpkg       layers buildings, aoi_boundary, aoi_buffer, aoi_dem, qa_removed, qa_pdf_georef,
+                            qa_dropped (lookup keep = no, e.g. NOT_A_BUILDING; listed in QA_report.md)
   <ID>_buildings_mga.gpkg   buildings + AOI layers in the campus MGA zone (campus crs_out)
   AU_campus_buildings.gpkg  all campuses (layer buildings)
   paths.web_geojson         WGS84 GeoJSON of all campuses for the MapLibre app (WEB_COLS only)
@@ -165,6 +166,13 @@ def main():
         B["campus_id"], B["campus"] = c["id"], c["name"]
         B["bldg_no"] = B["bldg_no_pdf"].fillna("")
         B = explode_codes(B)
+        # lookup keep = no (e.g. NOT_A_BUILDING): drop the row, keep it in layer qa_dropped for QA_report.md
+        drop = B["bldg_no"].map(lambda x: x in lk and str(lk[x].get("keep", "")).strip().lower() == "no")
+        dropped = B[drop].assign(lookup_name=lambda d: d["bldg_no"].map(lambda x: lk[x]["bldg_name"]),
+                                 lookup_notes=lambda d: d["bldg_no"].map(lambda x: lk[x].get("notes", "")))
+        B = B[~drop].copy()
+        if len(dropped):
+            log.info("%s: lookup keep=no -> dropped %s", c["id"], sorted(dropped["bldg_no"]))
         names, fl, fls, hs, hsrc = [], [], [], [], []
         for _, r in B.iterrows():
             codes = [x for x in str(r["bldg_no"]).split(";") if x]
@@ -215,6 +223,9 @@ def main():
         n_c = (B.zone == "campus").sum()
         log.info("%s: anchor_ok %d of %d campus-zone buildings; MGA copy %s (%s)", c["id"],
                  int((B.anchor_ok & (B.zone == "campus")).sum()), n_c, mga.name, crs_out)
+        if len(dropped):
+            dropped[["bldg_no", "lookup_name", "lookup_notes", "status", "zone", "area_m2", "pdf_poly_id", "ref_ids",
+                     "geometry"]].to_file(out, layer="qa_dropped", driver="GPKG")
         try:
             gpd.read_file(cp, layer="qa_removed").to_file(out, layer="qa_removed", driver="GPKG")
         except Exception:
