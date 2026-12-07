@@ -393,6 +393,9 @@ def write_crops(page, bld, s, ox, oy, d, S):
     dpi = S.get("crop_dpi", 300)
     k = dpi / 72.0
     tiles = []
+    rp = bld.geometry.representative_point()      # anchors codes_visual.csv rows if ids shift between runs
+    pd.DataFrame({"pdf_poly_id": bld["pdf_poly_id"], "px": rp.x.round(1), "py": rp.y.round(1),
+                  "au_building": bld["au_building"], "grid_cells": bld.get("grid_cells", "")}).to_csv(d / "index.csv", index=False)
     for _, b in bld.iterrows():
         gp = shapely.transform(b.geometry, lambda xy: np.c_[xy[:, 0] / s + ox, -xy[:, 1] / s + oy])
         X0, Y0, X1, Y1 = gp.bounds
@@ -419,24 +422,42 @@ def write_crops(page, bld, s, ox, oy, d, S):
 
 
 def apply_visual_codes(bld, vc, stem):
-    """codes read from the crops (codes_visual.csv) -> bldg_no; pieces with the same single code dissolve."""
-    known = set(bld["pdf_poly_id"])
-    miss = sorted(set(vc["pdf_poly_id"]) - known)
+    """codes read from the crops (codes_visual.csv) -> bldg_no; pieces with the same single code dissolve.
+    Rows are matched by their px/py point (from crops/index.csv) inside the polygon, else by pdf_poly_id
+    (ids follow the merge order and can shift when the extraction settings change)."""
+    m, miss = {}, []
+    sidx = bld.sindex
+    for _, r in vc.iterrows():
+        k = None
+        if str(r.get("px", "")).strip() and str(r.get("py", "")).strip():
+            hit = sidx.query(Point(float(r["px"]), float(r["py"])).buffer(1.0), predicate="intersects")
+            k = bld.index[hit[0]] if len(hit) == 1 else None
+        if k is None:
+            ids = bld.index[bld["pdf_poly_id"] == r["pdf_poly_id"]]
+            k = ids[0] if len(ids) and not str(r.get("px", "")).strip() else None
+        if k is None:
+            miss.append(r["pdf_poly_id"])
+        else:
+            m[k] = r
     if miss:
-        log.warning("  %s: codes_visual.csv ids not in this extraction (re-read crops?): %s", stem, miss)
-    m = {r["pdf_poly_id"]: r for _, r in vc.iterrows()}
+        log.warning("  %s: codes_visual.csv rows matching no polygon (re-read crops?): %s", stem, miss)
     for k, b in bld.iterrows():
-        r = m.get(b["pdf_poly_id"])
+        r = m.get(k)
         if r is not None and r["code"].strip():
             bld.at[k, "bldg_no"] = ";".join(c.strip() for c in r["code"].split(";") if c.strip())
             bld.at[k, "code_src"], bld.at[k, "code_conf"] = "visual", r.get("confidence", "")
     bld["n_codes"] = [len([c for c in x.split(";") if c]) for x in bld["bldg_no"]]
     single = bld["bldg_no"].where((bld["bldg_no"] != "") & (bld["n_codes"] == 1))
-    bld["grp"] = single.fillna(pd.Series([f"_{i}" for i in range(len(bld))], index=bld.index))
-    agg = {"pdf": "first", "page": "first", "pdf_poly_id": ";".join, "bldg_no": "first",
-           "bldg_name_pdf": "first", "n_codes": "max", "au_building": "max", "code_src": "first",
-           "code_conf": lambda x: "low" if "low" in set(x) else next(iter(x), "")}
-    out = bld.dissolve(by="grp", aggfunc=agg, sort=False).reset_index(drop=True)
+    grp = single.fillna(pd.Series([f"_{i}" for i in range(len(bld))], index=bld.index))
+    rows = []   # explicit group + union (GeoDataFrame.dissolve(sort=False) misaligned geometry and attributes)
+    for _, g in bld.groupby(grp, sort=False):
+        r = g.iloc[0].to_dict()
+        r.update(pdf_poly_id=";".join(g["pdf_poly_id"]), n_codes=int(g["n_codes"].max()),
+                 au_building=bool(g["au_building"].any()),
+                 code_conf="low" if "low" in set(g["code_conf"]) else r["code_conf"],
+                 geometry=shapely.union_all(g.geometry.values))
+        rows.append(r)
+    out = gpd.GeoDataFrame(rows, geometry="geometry", crs=bld.crs)
     log.info("  %s: visual codes for %d of %d polygons", stem, (out["bldg_no"] != "").sum(), len(out))
     return out
 
@@ -515,7 +536,8 @@ def label_check(cfg, c, bld, lk):
     if not len(bld):
         return
     has = bld[bld["bldg_no"] != ""]
-    leg = {r["bldg_no"]: r for _, r in lk.iterrows() if r["bldg_no"]}
+    # legend = named rows (transcribed / parsed); codes s03 only added from the map have no name yet
+    leg = {r["bldg_no"]: r for _, r in lk.iterrows() if r["bldg_no"] and str(r["bldg_name"]).strip()}
     by_code = {}
     for _, b in has.iterrows():
         for code in b["bldg_no"].split(";"):
