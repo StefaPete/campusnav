@@ -63,7 +63,7 @@ campuses:
     pdfs: [mt-gambier-campus-map.pdf]
   - id: WHYALLA
     name: Whyalla Campus
-    center: [137.5640, -33.0260]
+    center: [137.5460, -33.0290]   # corrected 2026-12-07 (OSM way/625480717)
     search_radius_m: 800
     crs_out: EPSG:7853           # MGA zone 53 (GDA2020) for <ID>_buildings_mga.gpkg
     pdfs: [whyalla-campus-map.pdf]
@@ -73,7 +73,7 @@ aoi:
   overpass_url: https://overpass-api.de/api/interpreter
   osm_tags: 'amenity~"university|college"'
   # keep OSM polygons whose name matches (old + new names coexist in OSM)
-  osm_name_regex: 'Adelaide University|University of Adelaide|University of South Australia|UniSA|Waite|Roseworthy'
+  osm_name_regex: 'Adelaide University|University of Adelaide|University of South Australia|University of SA[ (]|UniSA|Waite|Roseworthy'
   fallback_pdf_hull_buffer_m: 15     # if no OSM/manual AOI: concave hull of georef PDF buildings + this
   dem_margin_m: 200                  # aoi_dem = AOI buffer (buffer_m) + this, simplified, no holes (DEM download extent)
   dem_simplify_m: 5

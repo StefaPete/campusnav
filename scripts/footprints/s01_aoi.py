@@ -41,12 +41,28 @@ def overpass(cfg, c) -> gpd.GeoDataFrame:
 (way(around:{r},{lat},{lon})[{tags}];
  relation(around:{r},{lat},{lon})[{tags}];);
 out geom;"""
-    js = requests.post(cfg["aoi"]["overpass_url"], data={"data": q}, timeout=120,
-                       headers={"User-Agent": "campusnav-footprints"}).json()
+    js = overpass_post(cfg["aoi"]["overpass_url"], q)
     rows = [{"osm_id": oid, "name": tags_.get("name", ""), "amenity": tags_.get("amenity", ""), "geometry": geom}
             for oid, tags_, geom in osm_polygons(js)]
     return gpd.GeoDataFrame(rows, geometry="geometry", crs="EPSG:4326") if rows else \
         gpd.GeoDataFrame(columns=["osm_id", "name", "amenity", "geometry"], geometry="geometry", crs="EPSG:4326")
+
+
+def overpass_post(url, q, waits=(10, 30, 60)):
+    """POST an Overpass query; retry on rate limiting / busy server (non-200 or non-JSON reply)."""
+    import time
+    for i in range(len(waits) + 1):
+        try:
+            r = requests.post(url, data={"data": q}, timeout=180, headers={"User-Agent": "campusnav-footprints"})
+            if r.status_code == 200:
+                return r.json()
+            err = f"HTTP {r.status_code}"
+        except (requests.RequestException, ValueError) as e:
+            err = repr(e)
+        if i < len(waits):
+            log.info("  overpass: %s - retry in %d s", err, waits[i])
+            time.sleep(waits[i])
+    raise RuntimeError(f"overpass failed after {len(waits) + 1} tries: {err}")
 
 
 def osm_polygons(js):

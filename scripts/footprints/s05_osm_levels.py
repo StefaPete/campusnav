@@ -12,10 +12,9 @@ from __future__ import annotations
 import re
 
 import geopandas as gpd
-import requests
 
 from fpcommon import aoi_path, campuses, cli, log, run, wd
-from s01_aoi import osm_polygons
+from s01_aoi import osm_polygons, overpass_post
 
 
 def parse_levels(v) -> float | None:
@@ -37,11 +36,10 @@ def main():
         bb = f"{s:.6f},{w:.6f},{n:.6f},{e:.6f}"
         q = (f'[out:json][timeout:120];(way["building"]["building:levels"]({bb});'
              f'relation["building"]["building:levels"]({bb}););out geom;')
-        js = requests.post(url, data={"data": q}, timeout=180, headers={"User-Agent": "campusnav-footprints"})
-        js.raise_for_status()
+        js = overpass_post(url, q)
         rows = [{"osm_id": oid, "name": t.get("name", ""), "building": t.get("building", ""),
                  "building_levels": t.get("building:levels", ""), "levels": parse_levels(t.get("building:levels")),
-                 "geometry": g} for oid, t, g in osm_polygons(js.json())]
+                 "geometry": g} for oid, t, g in osm_polygons(js)]
         out = wd(cfg, "osm", f"{c['id']}_osm_levels.gpkg")
         out.unlink(missing_ok=True)
         rows = [r for r in rows if r["levels"] is not None and r["levels"] >= 1]
