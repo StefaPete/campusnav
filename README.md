@@ -130,6 +130,13 @@ QA, data validity (`tests\data_check.mjs`), `node --test`, and a
 headless-browser check of the app (`tests\ui_check.mjs`, desktop and 390 px
 mobile, simulated GPS). It prints one passed / failed / not run summary.
 
+After a push, `node tests\live_check.mjs` checks the published site (on
+demand only, not in `verify.ps1`): base map, hillshade, contours and public
+buildings load, PMTiles answer with HTTP 206, no requests leave the site
+except the expected 404 for the local-only `buildings.geojson`, the P indoor
+map and routing fixtures work, and the Data & attribution note opens
+(desktop and 390 px screenshots in a temporary folder).
+
 ## Serve locally
 ```
 python scripts\serve.py 8000
