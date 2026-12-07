@@ -355,8 +355,8 @@ Building indoor pilot stays unchanged.
 Status (2026-12-08): Stage A approved; slice 1 (base map and buildings) done;
 slice 2 (P re-anchor + L1 = 0 heights) done and accepted (residual review
 2026-12-08); slice 3 (views, interaction, search) done and accepted;
-slice 4 (public variant and checks) done, push awaiting approval (push
-checklist).
+slice 4 (public variant and checks) done; pushed 2026-12-08 (eb51d82) and
+checked live (tests/live_check.mjs, on demand, 21/21).
 Added to slice 3 (2026-12-08): compact MapLibre attribution, collapsed on
 load (mobile); minimum display extrusion 3 m (rendering only, data
 unchanged).
@@ -538,6 +538,155 @@ code. No outdoor routing, no exploded floors, no 3D terrain at Mawson Lakes.
   fails).
 - project_check: buildings_public.geojson and gis\p_anchor.json
   committable; buildings.geojson and campus-map data still blocked.
+
+## Phase 2d - All app campuses (campus selector, per-campus map limits)
+Status (2026-12-08): Stage A approved with decisions (below); slice 1 next.
+
+Decisions (2026-12-08): min zoom per campus and per viewport (whole campus
+visible on phones), not one global value; campus switch flies with relaxed
+limits (min zoom 10, clamp off), restored on arrival; max pitch 50 deg,
+coarse-tile check at pitch 0 and 50 (no 3x basemap; coarse fills at 50
+reported); overlap rule for the public files approved (design 7; full files
+and s06 unchanged); room links open MAWSON_LAKES, a switch clears From / To;
+Use my location via dem_coverage.geojson; terrain_3d WAITE only (smaller
+terrain_3d.pmtiles).
+
+### Objective
+Enable CITY_EAST, CITY_WEST, MAGILL, WAITE and ROSEWORTHY next to
+MAWSON_LAKES: campus selector, deep link, per-campus pan limit, per-campus
+and per-viewport minimum zoom, basemap coverage of the reachable view,
+overlap-free public building files. Same data modes as Mawson (full locally, public on Pages).
+
+### Permanent design rule (also in AGENTS.md)
+No navigation between campuses, now or later. Routing works only within one
+campus (today only inside P at MAWSON_LAKES); search covers the selected
+campus only. Switching campus is a view change; it clears From / To.
+
+### Findings (Stage A)
+- campuses.json bbox = bbox of aoi_dem (AOI + 100 m buffer + 200 m margin),
+  EPSG:4326: the centre-limit box. The AOI outline (aoi_boundary) sets the
+  min zoom.
+- AOI outline bbox: CITY_EAST 652 x 644 m, CITY_WEST 637 x 557 m,
+  MAWSON_LAKES 527 x 792 m, MAGILL 390 x 535 m, WAITE 780 x 725 m,
+  ROSEWORTHY 1675 x 1135 m (largest).
+- Min zoom rule (512 px tiles, Web Mercator): zoom out until the AOI bbox
+  (campuses.json aoi_bbox) fills half the width and half the height of the
+  current map viewport, never further; capped where the whole bbox still
+  fits (whole campus visible). Without the cap, both-axes-half makes tall
+  campuses (MAWSON_LAKES, MAGILL) taller than a desktop screen and wide ones
+  wider than a phone. min_zoom = min(max(log2(W/2 / w0), log2(H/2 / h0)),
+  min(log2(W / w0), log2(H / h0))), w0 / h0 = bbox size in px at zoom 0.
+  Recomputed on resize / orientation change.
+
+  | campus | 2560 x 1440 | 1920 x 1080 | 390 x 844 |
+  |---|---|---|---|
+  | CITY_EAST | 16.94 (50 % x 87 %) | 16.53 | 15.23 (100 % x 45 %, fit) |
+  | CITY_WEST | 17.00 (50 % x 78 %) | 16.58 | 15.28 (100 % x 41 %, fit) |
+  | MAWSON_LAKES | 16.82 (37 % x 100 %, fit) | 16.40 | 15.05 (71 % x 50 %) |
+  | MAGILL | 17.39 (40 % x 100 %, fit) | 16.97 | 15.62 (77 % x 50 %) |
+  | WAITE | 16.69 (50 % x 84 %) | 16.28 | 14.98 (100 % x 44 %, fit) |
+  | ROSEWORTHY | 15.61 (50 % x 62 %) | 15.20 | 13.90 (100 % x 32 %, fit) |
+
+  Shares are bbox / viewport (width x height); 1920 x 1080 has the same
+  shares as 2560 x 1440. The panel / bottom sheet covers part of the map.
+- Reachable view = centre box + half the viewport at min zoom on each side;
+  largest over the three viewports: 1.9-2.9 x 2.2-3.0 km, ROSEWORTHY 5.5 x
+  5.3 km (phone). Today's campus extract (aoi_dem + 1500 m) misses some
+  corners; union area x 1.12 (z15 tiles 132 -> 145).
+- Basemap estimate: campus.pmtiles 4.4 MB -> about 5.0 MB. overview.pmtiles unchanged (0.7 MB). Same
+  Protomaps build date (20261207) if still downloadable; otherwise the newest
+  date for both extracts (network at build time, Phase 2 approved).
+- MapLibre 6.21 (vendored) has the transformConstrain(lngLat, zoom) map option
+  and setTransformConstrain: the clamp runs inside the camera for every
+  gesture, ease and fly, so no snap-back after a move event.
+- maxBounds keeps the whole viewport inside the bounds. A small campus at min
+  zoom would then hit the bounds at once (or be forced to zoom in); with the
+  bounds = centre box + half viewport it depends on zoom and screen size.
+  Not the same behaviour, so not used.
+- Overlapping pairs in the public files (intersection > 0.5 m2), 16 in total:
+  - OSM vs MS (8): WAITE_MS00202 (6502 m2) covers 4 OSM buildings (30-94 % of
+    each); MAGILL_MS00136 vs an OSM way (55 % of the smaller); CITY_EAST_MS00023
+    (9 %); ROSEWORTHY MS00113 (50 %), MS00140 (38 %), MS00100 vs two OSM ways
+    (32 %, 10 %).
+  - OSM vs OSM (8, all CITY_EAST): two duplicates (100 % of the smaller: way
+    1292752686 = 678979212; 1006497242 inside 250742045), one 88 % nested
+    pair (967875323 / 967875324), four slivers 1.7-22.6 m2 (<= 1 %).
+- Location test needs a campus outline in the web data: campus_boundaries
+  is blocked (campus-map derived). dem_coverage.geojson (published) holds
+  aoi_dem ∩ DEM per campus; WAITE 98.7 % / MAGILL 99.9 % covered.
+- terrain_3d is true for all but MAWSON_LAKES today; terrain_3d.pmtiles
+  (15.3 MB) carries a skirt for all six. WAITE only: about 3-5 MB (rough).
+
+### Design
+1. Selector: the existing select#campus (hidden while one campus is
+   enabled) shows all six, in the panel on desktop and in the bottom sheet at
+   390 px. Start campus: ?campus=<ID> > room deep link (?from / ?to, P rooms
+   = MAWSON_LAKES) > localStorage campusnav.campus (try/catch, ignored if
+   unknown or disabled) > default MAWSON_LAKES. Every switch stores the ID
+   and updates ?campus (removed for the default).
+2. Switch: flyTo the new campus's AOI centre at its min zoom
+   (prefers-reduced-motion: jumpTo). For the flight minZoom is 10 and the
+   clamp is off; on arrival (moveend) the new campus's box and min zoom
+   apply (the coarse overview shows only while flying). Max pitch 50 deg
+   (tilt button 50). Contours,
+   buildings, search index and terrain_3d swap as today; From / To and the
+   route are cleared outside MAWSON_LAKES.
+3. Centre clamp: transformConstrain = (lngLat, zoom) -> centre clamped to the
+   active aoi_dem bbox, zoom clamped to [campus min zoom, max zoom]. A pure helper
+   clampView(box, lngLat, zoom, minZoom, maxZoom) in js/limits.js (node test).
+   It replaces MapLibre's default constrain, so the helper also clamps zoom
+   and latitude.
+4. Min zoom: campuses.json gains "aoi_bbox" per campus; js/limits.js
+   minZoomFor(aoi_bbox, width, height) (rule above) sets map.setMinZoom for
+   the selected campus, again on resize. Max zoom unchanged. The P start
+   view (Enter building, deep links) is above it.
+5. Basemap: build_app_data.py basemap region = union(aoi_dem + 1500 m,
+   reachable-view box per campus, largest over the viewports in config
+   basemap.view_px: 2560 x 1440, 1920 x 1080, 390 x 844), z11-15 (z10 is in
+   overview.pmtiles).
+6. Terrain: hillshade stays at region ∩ DEM. If its edge is harsh at min
+   zoom, fade hillshade-exaggeration by zoom or draw a feathered mask ring
+   (decided on screenshots, rendering only). config terrain_3d: WAITE true,
+   others false; terrain_3d.pmtiles rebuilt for WAITE only (smaller).
+7. Overlaps (public_buildings in build_app_data.py, not s06): priority OSM
+   before MS, larger before smaller; each next footprint minus the union of
+   the ones kept, dropped if less than 50 % (or < 10 m2) remains. Result:
+   WAITE_MS00202 dropped (the OSM buildings stay), duplicates and the 88 %
+   nested OSM way dropped, slivers and partial MS overlaps clipped. Each
+   change is listed in the QA report. Full (local) files unchanged.
+8. Use my location: fix outside the selected campus's aoi_dem outline
+   (dem_coverage.geojson) -> message; inside another enabled campus -> message
+   with a "Switch to <campus>" button (view only, no route). At MAWSON_LAKES
+   the P entrance logic stays.
+9. Popups, codes and labels as at Mawson: full mode locally, public mode on
+   Pages; has_indoor only P, so Enter building only there.
+
+### Slices (STOP after each, with verify.ps1 run)
+1. Data: overlap fix in public_buildings + data_check (no pair > 0.5 m2);
+   campuses.json min_zoom / aoi_bbox, all six enabled; basemap region
+   rebuild (sizes reported); terrain_3d WAITE only (terrain step rebuild);
+   AGENTS.md / PLAN.md design rule.
+2. App: js/limits.js (clamp + min-zoom maths) with node tests; selector,
+   start-campus precedence, localStorage, fly with relaxed limits; scoped
+   search; route cleared on switch; Use my location messages; hillshade edge.
+3. Checks: ui_check per campus (selector, deep link, clamp at N / S / E / W,
+   min zoom enforced, no coarse tiles in view at min zoom (pitch 0 and 50),
+   full / public / none modes, no external requests); screenshots per campus
+   at 1920 x 1080 and 390 px.
+
+### Acceptance criteria
+- Six campuses selectable on desktop and 390 px; ?campus=<ID> opens each;
+  the last campus is remembered; default MAWSON_LAKES.
+- The map centre cannot leave the selected campus's aoi_dem bbox (all four
+  edges, gestures); zoom cannot go below the campus / viewport min zoom.
+- At min zoom (2560 x 1440, 1920 x 1080, 390 x 844; pitch 0), anywhere in
+  the reachable view, every basemap tile in view comes from campus.pmtiles
+  (checked by reading the archive in the page); at pitch 50 reported.
+- Public files: no pair of footprints overlapping > 0.5 m2.
+- Search and routing never cross campuses; rooms only at MAWSON_LAKES.
+- 3D terrain only at WAITE; has_indoor only P.
+- Use my location: messages outside the campus / in another enabled campus.
+- verify.ps1 passes; project_check passes; no requests outside the origin.
 
 ## Phase 3 - Detailed building plans (stub, not started; plans expected mid-December 2026)
 ### Objective
