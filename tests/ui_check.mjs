@@ -96,7 +96,10 @@ try {
     const { data } = await send('Page.captureScreenshot', { format: 'png' });
     writeFileSync(join(work, `${name}.png`), Buffer.from(data, 'base64'));
   };
-  const open = async (path) => { await send('Page.navigate', { url: BASE + path }); await sleep(300); await idle(); await sleep(300); };
+  // the remembered campus (localStorage) is cleared before each page load unless keep (Phase 2d)
+  const open = async (path, { keep = false } = {}) => {
+    if (!keep) await ev(`(() => { try { localStorage.clear(); } catch { /* about:blank */ } })()`);
+    await send('Page.navigate', { url: BASE + path }); await sleep(300); await idle(); await sleep(300); };
   const text = (id) => ev(`document.getElementById('${id}').textContent.trim()`);
   const click = async ([x, y]) => {
     for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
@@ -167,7 +170,7 @@ try {
   await ev(`document.getElementById('tilt').click()`);
   await sleep(900); await idle();
   check('tilt extrudes active-floor walls', await ev(`(() => { const f = campusnav.map.queryRenderedFeatures({layers:['walls-3d']});
-    return campusnav.map.getPitch() > 50 && f.length > 0 && f.every((x) => x.properties.level === campusnav.state.level)
+    return campusnav.map.getPitch() > 49.9 && f.length > 0 && f.every((x) => x.properties.level === campusnav.state.level)
       && !campusnav.map.getTerrain(); })()`), 'Mawson Lakes: no 3D terrain (terrain_3d false)');
   await shot('desktop_tilt');
   await ev(`document.getElementById('tilt').click()`);
@@ -351,9 +354,7 @@ try {
   await send('Fetch.disable');
   overrides.clear();
 
-  // ---------- all campuses (Phase 2b), served test-only with every campus enabled ----------
-  overrides.set('/data/campuses.json', JSON.stringify({ ...campusJson, campuses: campusJson.campuses.map((c) => ({ ...c, enabled: true })) }));
-  await send('Fetch.enable', { patterns: [{ urlPattern: '*campuses.json*', requestStage: 'Request' }] });
+  // ---------- all campuses (Phase 2b; all enabled since Phase 2d) ----------
   const campuses = campusJson.campuses.map((c) => c.id);
   for (const id of campuses) {
     await open(`?campus=${id}`);
@@ -376,11 +377,9 @@ try {
   await ev(`document.getElementById('tilt').click()`);
   await sleep(900); await tilesReady();
   const elev = await ev(`campusnav.map.queryTerrainElevation(campusnav.map.getCenter())`);
-  check('3D toggle: terrain on (WAITE elevation from the DEM)', await ev(`campusnav.map.getTerrain()?.source === 'dem3d' && campusnav.map.getPitch() > 50`)
+  check('3D toggle: terrain on (WAITE elevation from the DEM)', await ev(`campusnav.map.getTerrain()?.source === 'dem3d' && campusnav.map.getPitch() > 49.9`)
     && elev > 80 && elev < 300, `${elev?.toFixed?.(1)} m`);
   await shot('campus_WAITE_3d');
-  await send('Fetch.disable');
-  overrides.clear();
   check('no external requests (page and workers)', external.size === 0, [...external].slice(0, 3).join(', '));
 
   const ms = await ev(`(async () => { const { loadGraph, route } = await import('./js/router.js');

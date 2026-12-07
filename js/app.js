@@ -2,9 +2,11 @@
 // basemap, hillshade, contours and 3D terrain (Phase 2b); campus buildings as extrusions with code
 // labels and the indoor-available marker; campus view (zoom < 17.5) and building view (>= 17.5: indoor
 // layers and floor rail, other buildings faded), building popups, Enter building, building search; building data
-// full (local) -> public (OSM / MS, published) -> none (Phase 2c).
+// full (local) -> public (OSM / MS, published) -> none (Phase 2c). All app campuses with a selector, per-campus
+// map limits (js/limits.js), search and routing within the selected campus only (Phase 2d).
 import * as maplibregl from '../vendor/maplibre-gl/maplibre-gl.mjs';
 import { basemapStyle, contourLayers } from './basemap.js';
+import { bboxCentre, createLimits, startCampus } from './limits.js';
 import { loadGraph, route } from './router.js';
 import { search, findRoom } from './search.js';
 
@@ -38,8 +40,10 @@ const [graphJson, rooms, levelsJson] = await Promise.all(
 // optional files: null if missing (campus building files are not published yet)
 const optionalJson = (p) => fetch(dataUrl(p)).then((r) => (r.ok ? r.json() : null)).catch(() => null);
 const campusesJson = await optionalJson('campuses.json');
-// only enabled campuses are offered (Phase 2c: MAWSON_LAKES); the others keep their files
+// only enabled campuses are offered (Phase 2d: all six app campuses); the pilot campus has the indoor data (P)
 const CAMPUSES = new Map((campusesJson?.campuses ?? []).filter((c) => c.enabled !== false).map((c) => [c.id, c]));
+const PILOT = [...CAMPUSES.values()].find((c) => c.pilot)?.id ?? null;
+const TILT_PITCH = 50; // also the max pitch (Phase 2d)
 const graph = loadGraph(graphJson);
 const byId = new Map(rooms.map((r) => [r.id, r]));
 const duplicateNumbers = new Set(rooms.map((r) => r.number).filter((n, i, a) => a.indexOf(n) !== i));
@@ -64,7 +68,7 @@ const map = new maplibregl.Map({
   style: basemapStyle(dataUrl),
   bounds: levelsJson.bounds,
   fitBoundsOptions: { padding: padding() },
-  maxPitch: 60,
+  maxPitch: TILT_PITCH,
   attributionControl: { compact: true, customAttribution: '<a href="#about" class="about-link">Data &amp; attribution</a>' },
 });
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
@@ -160,21 +164,48 @@ map.on('load', () => {
   initCampus();
 });
 
-// ---------- campus switcher (Phase 2b) ----------
+// ---------- campus selector and limits (Phase 2b, 2d) ----------
+// No navigation between campuses (AGENTS.md): a switch is a view change and clears From / To.
+let limits = null;
+const STORE_KEY = 'campusnav.campus';
+const remembered = () => { try { return localStorage.getItem(STORE_KEY); } catch { return null; } };
+const remember = (id) => { try { localStorage.setItem(STORE_KEY, id); } catch { /* storage blocked: not remembered */ } };
+
 function initCampus() {
   if (!CAMPUSES.size) { $('campus').hidden = true; return; }
-  $('campus').hidden = CAMPUSES.size < 2; // one enabled campus: no switcher
+  $('campus').hidden = CAMPUSES.size < 2; // one enabled campus: no selector
   $('campus').innerHTML = [...CAMPUSES.values()].map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
-  const asked = new URLSearchParams(location.search).get('campus')?.toUpperCase();
-  setCampus(CAMPUSES.has(asked) ? asked : state.campus, { fit: CAMPUSES.has(asked) && asked !== campusesJson.default });
-  $('campus').onchange = (e) => setCampus(e.target.value, { fit: true });
+  limits = createLimits(map, { LngLat: maplibregl.LngLat });
+  // room link -> pilot campus; ?campus= -> remembered -> default
+  const id = startCampus({ params: new URLSearchParams(location.search), stored: remembered(), ids: [...CAMPUSES.keys()],
+    pilot: PILOT, fallback: campusesJson.default });
+  // the pilot campus opens on P (the start view, room links); another campus whole, at its min zoom
+  setCampus(id, { move: id === PILOT ? 'none' : 'jump' });
+  $('campus').onchange = (e) => setCampus(e.target.value, { move: 'fly' });
 }
 
-async function setCampus(id, { fit }) {
+function clearTrip() {
+  state.from = null;
+  state.to = null;
+  state.selected = null;
+  popup.remove();
+  bpopup?.remove();
+  showMessage('');
+  update();
+}
+
+// move: 'fly' (user switch: relaxed limits while flying), 'jump' (start), 'none' (start on P)
+async function setCampus(id, { move }) {
   const c = CAMPUSES.get(id);
+  if (move === 'fly' && id !== state.campus) clearTrip();
   state.campus = id;
   $('campus').value = id;
-  if (fit) map.fitBounds(c.bbox, { padding: padding(), duration: 0 });
+  remember(id);
+  if (move === 'fly') limits.flyTo(c, { offset: visibleOffset() });
+  else {
+    limits.set(c);
+    if (move === 'jump') map.easeTo({ center: bboxCentre(c.aoi_bbox), zoom: limits.minZoom(), offset: visibleOffset(), duration: 0 });
+  }
   // building data: full (local, campus codes and names) -> public (OSM / MS footprints, OSM names) -> none
   const [contours, full] = await Promise.all([optionalJson(c.contours), optionalJson(c.buildings)]);
   const buildings = full ?? (c.buildings_public ? await optionalJson(c.buildings_public) : null);
@@ -326,7 +357,7 @@ function selectRoom(room) {
 let hits = [];
 function renderResults() {
   const q = $('q').value;
-  hits = search(rooms, state.buildings, q);
+  hits = search(!CAMPUSES.size || state.campus === PILOT ? rooms : [], state.buildings, q); // selected campus only
   const list = $('results');
   list.hidden = !q.trim();
   list.innerHTML = hits.length
@@ -335,7 +366,7 @@ function renderResults() {
         <span>${esc(r.name)}</span><span class="lvl">Building</span></li>`
       : `<li role="option" data-i="${i}" aria-selected="${i === 0}"><b>${esc(r.number)}</b>
         <span>${esc(r.name)}</span><span class="lvl">L${r.level}</span></li>`)).join('')
-    : '<li class="empty">No rooms or buildings match</li>';
+    : `<li class="empty">No ${state.campus === PILOT || !CAMPUSES.size ? 'rooms or buildings' : 'buildings'} match</li>`;
 }
 function pick(i) {
   const room = hits[i];
@@ -466,11 +497,19 @@ $('swap').onclick = () => {
 };
 $('stepfree').onchange = (e) => { state.stepFree = e.target.checked; showMessage(''); update(); };
 
-function showMessage(text, kind = 'info') {
+function showMessage(text, kind = 'info', action = null) {
   const m = $('message');
   m.hidden = !text;
   m.textContent = text;
   m.className = `message ${kind}`;
+  if (action) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'action';
+    b.textContent = action.label;
+    b.onclick = action.run;
+    m.append(' ', b);
+  }
 }
 
 // ---------- URL deep links: ?from=P1-70&to=P2-28&stepfree=1 ----------
@@ -515,12 +554,28 @@ $('locate').onclick = () => {
   { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
 };
 
-function onPosition(pos) {
+async function onPosition(pos) {
   const { longitude: lon, latitude: lat, accuracy } = pos.coords;
   map.getSource('me').setData({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [lon, lat] } });
   if (accuracy > MAX_ACCURACY_M) {
     showMessage(`Location accuracy is poor (±${Math.round(accuracy)} m). Choose a start point by search or by tapping a room.`, 'warn');
     return;
+  }
+  const here = CAMPUSES.get(state.campus);
+  if (here) {
+    const at = await campusAt(lon, lat);
+    if (at !== state.campus) {
+      const other = CAMPUSES.get(at);
+      if (other) {
+        showMessage(`You are at ${other.name}, not ${here.name}.`, 'warn',
+          { label: `Switch to ${other.name}`, run: () => setCampus(at, { move: 'fly' }) }); // view only, no route
+      } else showMessage(`You are outside ${here.name}. Use my location works on campus.`, 'warn');
+      return;
+    }
+    if (state.campus !== PILOT) {
+      showMessage(`You are at ${here.name}. Routes are only available inside P Building (Mawson Lakes).`);
+      return;
+    }
   }
   if (insideOutline(lon, lat)) {
     showMessage('You seem to be inside the building, where GPS is unreliable. Choose a start point by search or by tapping a room.', 'warn');
@@ -539,9 +594,17 @@ function onPosition(pos) {
 }
 
 function insideOutline(lon, lat) {
-  const g = levelsJson.levels.find((l) => l.level === 1).outline;
+  return insidePolygon(levelsJson.levels.find((l) => l.level === 1).outline, lon, lat);
+}
+// campus whose outer boundary (dem_coverage.geojson: aoi_dem ∩ DEM, published) contains the point, else null
+let coverage = null;
+async function campusAt(lon, lat) {
+  coverage ??= await optionalJson('dem_coverage.geojson');
+  return coverage?.features.find((f) => insidePolygon(f.geometry, lon, lat))?.properties.campus_id ?? null;
+}
+function insidePolygon(g, lon, lat) {
   const polys = g.type === 'Polygon' ? [g.coordinates] : g.coordinates;
-  return polys.some((rings) => rings.reduce((inside, ring, k) => (pointInRing(lon, lat, ring) ? !inside : inside), false));
+  return polys.some((rings) => rings.reduce((inside, ring) => (pointInRing(lon, lat, ring) ? !inside : inside), false));
 }
 function pointInRing(x, y, ring) {
   let inside = false;
@@ -560,11 +623,11 @@ $('tilt').onclick = () => {
   map.setLayoutProperty('walls-3d', 'visibility', state.tilt ? 'visible' : 'none');
   map.setLayoutProperty('walls-flat', 'visibility', state.tilt ? 'none' : 'visible');
   applyTerrain();
-  map.easeTo({ pitch: state.tilt ? 55 : 0, bearing: state.tilt ? -20 : 0, duration: 600 });
+  map.easeTo({ pitch: state.tilt ? TILT_PITCH : 0, bearing: state.tilt ? -20 : 0, duration: 600 });
 };
 // 3D terrain only when tilted and the campus has relief worth it (campuses.json terrain_3d)
 function applyTerrain() {
-  const on = state.tilt && CAMPUSES.get(state.campus)?.terrain_3d !== false;
+  const on = state.tilt && CAMPUSES.get(state.campus)?.terrain_3d === true;
   if (on !== !!map.getTerrain()) map.setTerrain(on ? { source: 'dem3d', exaggeration: 1 } : null);
 }
 $('contours').onclick = () => {

@@ -173,10 +173,20 @@ pmtiles 4.5.0 (BSD-3-Clause), `dist/pmtiles.js` (IIFE build) vendored
 unmodified in `vendor\pmtiles\` (see `VERSION.txt`).
 
 ## Base map, terrain and contours (Phase 2b)
-A campus switcher (top left; `?campus=<ID>`) moves between the enabled
-campuses of CITY_EAST, CITY_WEST, MAWSON_LAKES, MAGILL, WAITE and ROSEWORTHY
-(`enabled` in `data\campuses.json`; Phase 2c: Mawson Lakes only, so the
-switcher is hidden). The map has
+A campus selector in the panel (`?campus=<ID>`) moves between CITY_EAST,
+CITY_WEST, MAWSON_LAKES, MAGILL, WAITE and ROSEWORTHY (`enabled` in
+`data\campuses.json`; all six since Phase 2d). The start campus is: a room
+link (`?from` / `?to`) opens Mawson Lakes, else `?campus=`, else the last
+campus (browser storage), else Mawson Lakes. Switching flies to the campus
+and clears From / To: there is no navigation between campuses, and search
+covers the selected campus only (rooms only at Mawson Lakes). Per campus
+the map centre stays inside the campus outer boundary (`bbox`) and you can
+zoom out only until the campus outline (`aoi_bbox`) fills half the width and
+height of the window, or until it just fits (whole campus visible); this is
+recomputed when the window or phone orientation changes (`js\limits.js`).
+Max tilt 50 deg; 3D terrain only at Waite. Use my location tells you when
+you are outside the selected campus and offers a switch when you are on
+another one. The map has
 a light-grey vector base map, hillshade and contours; **3D** also turns on
 the terrain. All files are local (`data\`), read by HTTP range requests.
 Built by `scripts\app\build_app_data.py` (settings in

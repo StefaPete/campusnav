@@ -66,6 +66,8 @@
 - Smallest maintainable solution; no speculative abstraction or refactoring.
 
 ## Data and filesystem safety
+- No git stash/pop or other operations that swap working files while a
+  build or tile job is running.
 - Build outputs go to data\ (web files), gis\qa_report.md,
   gis\p_anchor.json (P re-anchor parameters, committable),
   gis\qa\p_anchor_review.gpkg (anchor review layers, gitignored) and

@@ -1,0 +1,165 @@
+// Phase 2d map limits (js/limits.js): clamp, min zoom per campus / viewport, relaxed fly, start campus.
+// node --test tests/limits.test.mjs
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { bboxCentre, clampView, createLimits, minZoomFor, RELAXED_MIN_ZOOM, startCampus } from '../js/limits.js';
+
+const campuses = JSON.parse(readFileSync(new URL('../data/campuses.json', import.meta.url), 'utf8')).campuses;
+const C = Object.fromEntries(campuses.map((c) => [c.id, c]));
+const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps, `${a} != ${b}`);
+
+// ---------- clamp ----------
+test('clamp: inside unchanged; each edge and each corner clamped onto the box', () => {
+  const b = C.WAITE.bbox, [w, s, e, n] = b, [cx, cy] = bboxCentre(b), d = 0.05;
+  assert.deepEqual(clampView(b, [cx, cy], 16, 15).center, [cx, cy]);
+  const cases = {
+    west: [[w - d, cy], [w, cy]], east: [[e + d, cy], [e, cy]], south: [[cx, s - d], [cx, s]], north: [[cx, n + d], [cx, n]],
+    'south-west': [[w - d, s - d], [w, s]], 'south-east': [[e + d, s - d], [e, s]],
+    'north-west': [[w - d, n + d], [w, n]], 'north-east': [[e + d, n + d], [e, n]],
+  };
+  for (const [name, [from, to]] of Object.entries(cases)) assert.deepEqual(clampView(b, from, 16, 15).center, to, name);
+  assert.equal(clampView(b, [cx, cy], 12, 15).zoom, 15, 'below min zoom');
+  assert.equal(clampView(b, [cx, cy], 25, 15, 22).zoom, 22, 'above max zoom');
+});
+
+// ---------- min zoom ----------
+test('min zoom: Roseworthy on 2560 x 1440 ~ 15.61 (fills half the width), PLAN table values', () => {
+  const z = (id, w, h) => minZoomFor(C[id].aoi_bbox, w, h);
+  near(z('ROSEWORTHY', 2560, 1440), 15.61, 0.01);
+  const table = { CITY_EAST: [16.94, 16.53, 15.23], CITY_WEST: [17.00, 16.58, 15.28], MAWSON_LAKES: [16.82, 16.40, 15.05],
+    MAGILL: [17.39, 16.97, 15.62], WAITE: [16.69, 16.28, 14.98], ROSEWORTHY: [15.61, 15.20, 13.90] };
+  for (const [id, zs] of Object.entries(table)) {
+    [[2560, 1440], [1920, 1080], [390, 844]].forEach(([w, h], i) => near(z(id, w, h), zs[i], 0.01));
+  }
+});
+
+test('min zoom: at it the whole outline fits and at least one axis is >= half (both unless capped)', () => {
+  for (const c of campuses) {
+    for (const [w, h] of [[2560, 1440], [1920, 1080], [390, 844], [844, 390], [1280, 800]]) {
+      const z = minZoomFor(c.aoi_bbox, w, h);
+      const sc = 512 * 2 ** z;
+      const [x0, y0] = [(c.aoi_bbox[0] + 180) / 360, 0], bw = ((c.aoi_bbox[2] + 180) / 360 - x0) * sc;
+      const m = (lat) => 0.5 - Math.log((1 + Math.sin(lat * Math.PI / 180)) / (1 - Math.sin(lat * Math.PI / 180))) / (4 * Math.PI);
+      const bh = (m(c.aoi_bbox[1]) - m(c.aoi_bbox[3])) * sc;
+      assert.ok(bw <= w + 1e-6 && bh <= h + 1e-6, `${c.id} ${w}x${h} fits`);
+      assert.ok(bw >= w / 2 - 1e-6 || bh >= h / 2 - 1e-6, `${c.id} ${w}x${h} half`);
+      void y0;
+    }
+  }
+  assert.equal(minZoomFor(C.WAITE.aoi_bbox, 0, 0), 0, 'no viewport');
+});
+
+// ---------- controller with a fake map ----------
+class LngLat { constructor(lng, lat) { this.lng = lng; this.lat = lat; } }
+function fakeMap(w, h) {
+  const handlers = { resize: [], moveend: [] };
+  const m = {
+    w, h, minZoom: 0, constrainFn: null, moving: false, flights: [], jumps: [],
+    getContainer: () => ({ clientWidth: m.w, clientHeight: m.h }),
+    setMinZoom(z) { m.minZoom = z; },
+    setTransformConstrain(f) { m.constrainFn = f; },
+    on(ev, f) { handlers[ev].push(f); },
+    once(ev, f) { const g = (...a) => { handlers[ev] = handlers[ev].filter((x) => x !== g); f(...a); }; handlers[ev].push(g); },
+    fire(ev) { for (const f of [...handlers[ev]]) f(); },
+    isMoving: () => m.moving,
+    // MapLibre: a new flight stops the running one first (moveend), then starts; reduced motion jumps instead
+    flyTo(o) { if (m.moving) m.stop(); m.flights.push(o); m.moving = !m.reducedMotion; if (m.reducedMotion) m.fire('moveend'); },
+    stop() { if (m.moving) { m.moving = false; m.fire('moveend'); } },
+    arrive() { m.moving = false; m.fire('moveend'); },
+    resize(w2, h2) { m.w = w2; m.h = h2; m.fire('resize'); },
+    view(lng, lat, zoom) { const r = m.constrainFn(new LngLat(lng, lat), zoom); return [r.center.lng, r.center.lat, r.zoom]; },
+  };
+  return m;
+}
+
+test('min zoom recomputed on resize and orientation change (390 x 844 <-> 844 x 390)', () => {
+  const map = fakeMap(390, 844);
+  const L = createLimits(map, { LngLat });
+  L.set(C.ROSEWORTHY);
+  const portrait = minZoomFor(C.ROSEWORTHY.aoi_bbox, 390, 844), landscape = minZoomFor(C.ROSEWORTHY.aoi_bbox, 844, 390);
+  near(map.minZoom, portrait);
+  map.resize(844, 390);
+  near(map.minZoom, landscape);
+  assert.notEqual(portrait.toFixed(3), landscape.toFixed(3));
+  const [, , z] = map.view(...bboxCentre(C.ROSEWORTHY.bbox), 5);
+  near(z, landscape, 1e-9);
+  map.resize(390, 844);
+  near(map.minZoom, portrait);
+});
+
+function flyAway(map, L) {
+  L.set(C.ROSEWORTHY);
+  L.flyTo(C.WAITE);
+  assert.equal(L.relaxed, true);
+  assert.equal(map.minZoom, RELAXED_MIN_ZOOM, 'relaxed min zoom while flying');
+  const [lng, lat, z] = map.view(138.66, -34.75, 10.5); // mid-way between the two campuses, zoomed out
+  assert.deepEqual([lng, lat, z], [138.66, -34.75, 10.5], 'no clamp while flying');
+  const f = map.flights.at(-1);
+  assert.deepEqual(f.center, bboxCentre(C.WAITE.aoi_bbox));
+  near(f.zoom, minZoomFor(C.WAITE.aoi_bbox, map.w, map.h));
+}
+function assertWaiteLimits(map, L) {
+  assert.equal(L.relaxed, false);
+  near(map.minZoom, minZoomFor(C.WAITE.aoi_bbox, map.w, map.h));
+  const [w, s, e, n] = C.WAITE.bbox;
+  const [lng, lat, z] = map.view(138.66, -34.75, 10.5); // north-east of Waite: clamped onto its box corner
+  assert.deepEqual([lng, lat], [e, n]);
+  near(z, map.minZoom);
+  void w; void s;
+}
+
+test('fly Roseworthy -> Waite (farthest pair): relaxed during the flight, Waite limits on arrival', () => {
+  const map = fakeMap(1920, 1080);
+  const L = createLimits(map, { LngLat });
+  flyAway(map, L);
+  map.resize(390, 844); // resize mid-flight: stays relaxed
+  assert.equal(map.minZoom, RELAXED_MIN_ZOOM);
+  map.arrive();
+  assertWaiteLimits(map, L);
+});
+
+test('fly interrupted by a drag (map.stop -> moveend): Waite limits restored at once', () => {
+  const map = fakeMap(1920, 1080);
+  const L = createLimits(map, { LngLat });
+  flyAway(map, L);
+  map.stop(); // user drags: MapLibre stops the flight and fires moveend
+  assertWaiteLimits(map, L);
+});
+
+test('fly Waite -> Roseworthy, then a second switch mid-flight: the first flight moveend is stale', () => {
+  const map = fakeMap(1920, 1080);
+  const L = createLimits(map, { LngLat });
+  L.set(C.WAITE);
+  L.flyTo(C.ROSEWORTHY);
+  L.flyTo(C.MAGILL); // stops the first flight (its moveend) and starts the second: must stay relaxed
+  assert.equal(L.relaxed, true);
+  assert.equal(map.minZoom, RELAXED_MIN_ZOOM);
+  map.arrive();
+  assert.equal(L.relaxed, false);
+  assert.equal(L.campus.id, 'MAGILL');
+  near(map.minZoom, minZoomFor(C.MAGILL.aoi_bbox, 1920, 1080));
+});
+
+test('reduced motion: flyTo jumps (moveend at once) and the limits apply immediately', () => {
+  const map = fakeMap(390, 844);
+  map.reducedMotion = true;
+  const L = createLimits(map, { LngLat });
+  L.set(C.WAITE);
+  L.flyTo(C.ROSEWORTHY);
+  assert.equal(L.relaxed, false);
+  near(map.minZoom, minZoomFor(C.ROSEWORTHY.aoi_bbox, 390, 844));
+});
+
+// ---------- start campus ----------
+test('start campus: room link > ?campus= > remembered > default; unknown IDs skipped', () => {
+  const ids = campuses.map((c) => c.id);
+  const s = (q, stored) => startCampus({ params: new URLSearchParams(q), stored, ids, pilot: 'MAWSON_LAKES', fallback: 'MAWSON_LAKES' });
+  assert.equal(s('', null), 'MAWSON_LAKES');
+  assert.equal(s('', 'WAITE'), 'WAITE', 'remembered');
+  assert.equal(s('?campus=roseworthy', 'WAITE'), 'ROSEWORTHY', 'deep link overrides remembered');
+  assert.equal(s('?campus=NOWHERE', 'WAITE'), 'WAITE', 'unknown deep link skipped');
+  assert.equal(s('', 'GONE'), 'MAWSON_LAKES', 'unknown remembered skipped');
+  assert.equal(s('?from=P1-10&to=P2-28', 'WAITE'), 'MAWSON_LAKES', 'room link forces Mawson Lakes');
+  assert.equal(s('?campus=WAITE&to=P2-28', 'MAGILL'), 'MAWSON_LAKES', 'room link beats ?campus=');
+});

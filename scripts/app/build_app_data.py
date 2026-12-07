@@ -252,7 +252,10 @@ def terrain(cfg, R):
              for z in range(t["minzoom"], t["maxzoom"] + 1)}
     log.info("terrain_3d: %s", ", ".join(r3d.campus_id) or "none")
     vrt = gdal.Open(dem_vrt(cfg))
-    fill = fill_surface(vrt, area, shapely.union_all([area, skirt[t["minzoom"]]]).bounds, t)
+    # gap-fill surface over every tile written (all zooms nest in the minzoom tiles) plus the tile margin
+    z0, m0 = t["minzoom"], t["fill_margin_px"] * (2 * WM / 2 ** t["minzoom"]) / t["tile_size"]
+    tb = np.array([tile_bounds(z0, x, y) for x, y in set(tiles_for(area, z0)) | set(tiles_for(skirt[z0], z0))])
+    fill = fill_surface(vrt, area, (tb[:, 0].min() - m0, tb[:, 1].min() - m0, tb[:, 2].max() + m0, tb[:, 3].max() + m0), t)
     ll = gpd.GeoSeries([area], crs=3857).to_crs(4326).total_bounds
     meta = {"name": "campusnav terrain", "format": "png", "type": "baselayer", "minzoom": t["minzoom"],
             "maxzoom": t["maxzoom"], "bounds": ",".join(f"{v:.6f}" for v in ll),
