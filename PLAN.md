@@ -102,10 +102,12 @@ independent median, at least 3 m). geometry_preference: pdf keeps the Gate 3
 rule set. anchor_ok = MS geometry with a PDF code/name that does not span
 several map buildings (ms_multi_code false) and is not shared_geom.
 
-### Status (2026-12-07)
-**Done for the 6 app campuses** (CITY_EAST, CITY_WEST, MAWSON_LAKES, MAGILL,
-WAITE, ROSEWORTHY); accepted by the user. WHYALLA and MOUNT_GAMBIER are
-deferred (not in the app; lookups still PENDING).
+### Status (2026-12-08): COMPLETE
+**Phase 2 is complete for the 6 app campuses** (CITY_EAST, CITY_WEST,
+MAWSON_LAKES, MAGILL, WAITE, ROSEWORTHY); accepted by the user.
+**WHYALLA and MOUNT_GAMBIER are excluded** (out of scope for this app;
+config `excluded:`): not run by default, and their open (PENDING) lookup
+rows are not part of any check or report status.
 - Reference: conflate.reference osm_then_ms (OSM buildings where OSM maps
   them, else MS); reference-only buildings inside the campus are kept
   (ms_only_not_on_map). Final AOIs: manual (City East, City West, Magill,
@@ -116,11 +118,18 @@ deferred (not in the app; lookups still PENDING).
   (26); total **182/273**. The 91 others are listed per reason in
   QA_report.md ("Anchor gaps"): multi-building shape 52, PDF-only 23, low
   IoU 11, no code 5.
-- Decisions: City East TPS accepted; GCP CRS labels (3577) kept; NWC =
-  OSM way/158877954; Industry House / Yarrabee House unassigned until the
-  floor plans; Roseworthy 171 / 172 names from OSM (name_src = osm); unknown
-  names stay blank. Magill (RMSE 5.1 m, LOO 15.9 m): accepted if the user's
-  QA map check finds the codes on the right buildings, else more GCPs.
+- Georeferencing accepted: City East TPS; Magill as is (QA map checked);
+  GCP CRS labels (3577) kept.
+- Names (s07): lookup (checked legend names) > PDF map text > OSM name of the
+  best-overlapping building, which only fills blanks; a differing OSM name
+  goes to name_alt; name_src records the source (lookup, pdf, osm, inferred).
+  Roseworthy 171 keeps its legend name (OSM name in name_alt); 172 from OSM.
+  Unknown names stay blank.
+- NWC inset (legend rows without a map polygon, lookup column osm_id, zone
+  inset, status osm_per_lookup, anchor_ok false): NWC = OSM way/158877954
+  (confirmed); Industry House = way/914354078 and Yarrabee House =
+  way/915668036 inferred (name_src inferred, confidence low; verify with
+  the floor plans).
 - Not in git (campus-map content, backed up in Box): lookup CSVs, manual
   AOIs, footprint outputs, data\campus_buildings.geojson,
   data\campus\<ID>\buildings.geojson, data\campus_boundaries.geojson.
@@ -266,6 +275,9 @@ project_check.ps1 adds: pymupdf/mercantile imports; campusMap_PDF,
 map-owner OK) data\campus_buildings.geojson not committable.
 
 ## Phase 2b - App data (multi-campus base map)
+Status (2026-12-08): **complete**. Base map, terrain, contours and campuses.json
+published in the repo; campus building files (ground_m) built locally only.
+
 ### Objective
 The app at the repo root (no docs\ move) gets a campus switcher for the six
 metropolitan / Roseworthy campuses (CITY_EAST, CITY_WEST, MAWSON_LAKES,
@@ -334,7 +346,7 @@ Building indoor pilot stays unchanged.
 
 ### Publication
 - Base map (© OpenStreetMap contributors, ODbL; Protomaps), terrain and
-  contours (Elevation © Government of South Australia (DEW / Location SA))
+  contours (Elevation: ELVIS / Geoscience Australia; © Government of South Australia (DEW / Location SA))
   may be published.
 - Building data derived from the campus maps (footprints, codes, names)
   stays local until the map owner agrees.

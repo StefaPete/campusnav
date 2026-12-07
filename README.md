@@ -38,6 +38,19 @@ acceptance criteria.
   accessibility decisions.
 - Web outputs in `data\` are EPSG:4326 and published with the site.
 
+**Published vs local only (Phase 2 / 2b, complete):**
+
+| Published in the repo | Local only (gitignored, backed up in Box) |
+|---|---|
+| Base map `data\basemap\` (© OpenStreetMap contributors, ODbL; Protomaps) | Campus building data derived from the campus maps: `data\campus\<ID>\buildings.geojson` (incl. `ground_m`), `data\campus_buildings.geojson`, `gis\footprints\*_buildings*.gpkg` |
+| Terrain `data\terrain*.pmtiles`, contours `data\campus\<ID>\contours.geojson`, `data\dem_coverage.geojson` (ELVIS / Geoscience Australia; © Government of South Australia (DEW / Location SA)) | Building codes and names: `gis\footprints\lookup\*.csv` |
+| `data\campuses.json` (campus list, bbox, centre) and the P Building pilot data | Campus boundaries: `gis\footprints\AOI\*_AOI_boundary_manual.gpkg`, `data\campus_boundaries.geojson` |
+
+Why: building footprints, codes, names and the manual AOIs are derived from
+the campus map PDFs, whose owner has not yet agreed to publication. The app
+works without the local-only files (base map, terrain and contours still
+load). Whyalla and Mount Gambier are out of scope for this app.
+
 ## Setup
 Create a conda env from `environment.yml` (or reuse any env with geopandas,
 shapely 2, pyogrio and pyyaml), point `CAMPUSNAV_PYTHON` at its python.exe
@@ -129,13 +142,15 @@ QA: `gis\footprints\qa\app_data_report.md` (DEM gaps per campus, sizes).
 | Sprites (`data\basemap\sprites\grayscale*`) | same commit | MIT (derived from tangrams/icons) | same |
 | go-pmtiles CLI (`tools\bin\`, build only, gitignored) | v1.31.2 | BSD-3-Clause | https://github.com/protomaps/go-pmtiles |
 | pmtiles.js (`vendor\pmtiles\`) | 4.5.0 | BSD-3-Clause | npm `pmtiles` |
-| Elevation (`data\terrain*.pmtiles`, `data\campus\<ID>\contours.geojson`) | DEMs in `data\DEM\` (0.5 m, AHD) | TODO: exact licence name (custodian metadata: AusGOAL, "not yet determined"); publication confirmed | Government of South Australia, DEW / Location SA |
+| Elevation (`data\terrain*.pmtiles`, `data\campus\<ID>\contours.geojson`) | DEMs in `data\DEM\` (0.5 m, AHD), obtained via ELVIS | ELVIS terms of use; no licence restriction for this use | ELVIS (Elevation Information System, Geoscience Australia / Digital Earth Australia); custodian DEW / Location SA |
 
-Elevation sources: LiDAR surveys AdelaideMetro2026 and MiddleBeach2021
-(Roseworthy); custodian Department for Environment and Water (DEW) /
-Location SA. Required attribution (also shown in the app's attribution
-control):
-> Elevation © Government of South Australia (DEW / Location SA)
+Elevation sources: LiDAR DEMs obtained via ELVIS (Elevation Information
+System, Geoscience Australia / Digital Earth Australia), surveys
+AdelaideMetro2026 and MiddleBeach2021 (Roseworthy); custodian Department for
+Environment and Water (DEW) / Location SA. Used under the ELVIS terms; no
+licence restriction for this use. Attribution (also shown in the app's
+attribution control):
+> Elevation: ELVIS / Geoscience Australia; © Government of South Australia (DEW / Location SA)
 
 Base map attribution: © OpenStreetMap contributors (ODbL), Protomaps.
 

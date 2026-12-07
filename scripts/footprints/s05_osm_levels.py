@@ -2,6 +2,8 @@
   layer osm_levels     buildings with a building:levels tag that intersect the AOI buffer (as before)
   layer osm_buildings  all buildings (building=*, not 'no') that intersect aoi_dem: osm_id, name, building,
                        building_levels, levels, height_m - the OSM reference of conflate.reference osm_then_ms (s06)
+  layer osm_lookup     buildings named by id in the lookup column osm_id (legend rows without a map polygon,
+                       e.g. the NWC inset) - step 07 adds them as zone 'inset'
 
 One Overpass query per campus (ways + multipolygon relations, bbox of aoi_dem).
 Step 07 joins them to the final footprints by best overlap; floors priority there is
@@ -22,6 +24,28 @@ from s01_aoi import osm_polygons, overpass_post
 def parse_levels(v) -> float | None:
     m = re.match(r"\s*(\d+(?:\.\d+)?)", str(v or ""))
     return float(m.group(1)) if m else None
+
+
+def fetch_lookup_ids(cfg, cid, url, out, crs):
+    """lookup column osm_id (legend rows without a map polygon, e.g. insets): fetch those OSM buildings by id
+    -> layer osm_lookup (used by step 07)."""
+    import pandas as pd
+    lkd = cfg["_paths"]["out_dir"] / "lookup"
+    p = next((lkd / n for n in (f"{cid}_building_lookup.csv", f"{cid}_building_lookup_draft.csv") if (lkd / n).exists()), None)
+    if p is None:
+        return
+    lk = pd.read_csv(p, dtype=str).fillna("")
+    ids = sorted({x.strip() for x in lk.get("osm_id", pd.Series(dtype=str)) if re.fullmatch(r"(way|relation)/\d+", x.strip())})
+    if not ids:
+        return
+    sel = "".join(f"{t}(id:{','.join(i.split('/')[1] for i in ids if i.startswith(t))});" for t in ("way", "relation")
+                  if any(i.startswith(t) for i in ids))
+    js = overpass_post(url, f"[out:json][timeout:60];({sel});out geom;")
+    rows = [{"osm_id": oid, "name": t.get("name", ""), "building": t.get("building", ""),
+             "levels": parse_levels(t.get("building:levels")), "geometry": g} for oid, t, g in osm_polygons(js)]
+    if rows:
+        gpd.GeoDataFrame(rows, geometry="geometry", crs=4326).to_crs(crs).to_file(out, layer="osm_lookup", driver="GPKG")
+    log.info("%s: %d of %d lookup osm_id buildings fetched (layer osm_lookup)", cid, len(rows), len(ids))
 
 
 def main():
@@ -51,6 +75,7 @@ def main():
             if len(ob):
                 ob.to_file(out, layer="osm_buildings", driver="GPKG")
             log.info("%s: %d OSM buildings within aoi_dem (layer osm_buildings)", c["id"], len(ob))
+        fetch_lookup_ids(cfg, c["id"], url, out, crs)
         rows = [r for r in rows if r["levels"] is not None and r["levels"] >= 1]
         if not rows:
             log.warning("%s: no OSM buildings with building:levels", c["id"])

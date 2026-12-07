@@ -3,7 +3,11 @@
 Sources, in priority order
   bldg_no     PDF code label(s) inside the footprint
   bldg_name   lookup/<ID>_building_lookup.csv (hand-checked)  > PDF legend  > PDF text inside footprint
-  name_src    lookup column name_src (e.g. osm) or lookup | pdf | "" (no name)
+  name_src    lookup column name_src (e.g. pdf, osm, inferred) or lookup | pdf (map text) | osm (OSM name
+              fills a blank) | "" (no name); name_alt: the lookup name_alt or a differing OSM name
+  confidence  lookup column confidence (e.g. low for inferred assignments)
+  lookup osm_id: legend rows without a map polygon (insets) get that OSM footprint, zone inset,
+              status osm_per_lookup, anchor_ok false
   floors      lookup floors_override > OSM building:levels (step 05, best overlap) > 3D model storeys
               > round(3D model height / storey_height_m) > round(MS height / storey_height_m)
               floors_src: lookup_override | osm_levels | citymodel_storeys | est_citymodel_height | est_ms_height
@@ -46,10 +50,10 @@ import pandas as pd
 
 from fpcommon import aoi_path, bldg_key, campuses, cli, log, wd, run
 
-COLS = ["bldg_uid", "campus_id", "campus", "bldg_no", "bldg_name", "name_src", "au_building", "shared_geom", "floors", "floors_src",
-        "height_m", "height_src", "zone", "status", "geom_src", "pos_acc_m", "anchor_ok", "ms_multi_code", "match_iou", "hausdorff_m",
+COLS = ["bldg_uid", "campus_id", "campus", "bldg_no", "bldg_name", "name_src", "name_alt", "confidence", "au_building", "shared_geom", "floors",
+        "floors_src", "height_m", "height_src", "zone", "status", "geom_src", "pos_acc_m", "anchor_ok", "ms_multi_code", "match_iou", "hausdorff_m",
         "ms_conf", "georef_rmse_m", "area_m2", "pdf_poly_id", "ref_ids", "cm_obj_id", "osm_id", "geometry"]
-WEB_COLS = ["bldg_uid", "campus_id", "campus", "bldg_no", "bldg_name", "name_src", "au_building", "shared_geom", "floors",
+WEB_COLS = ["bldg_uid", "campus_id", "campus", "bldg_no", "bldg_name", "name_src", "name_alt", "confidence", "au_building", "shared_geom", "floors",
             "floors_src", "height_m", "zone", "status", "geom_src", "geometry"]
 ANCHOR_STATUS = ("confirmed", "confirmed_merged", "confirmed_split")
 
@@ -174,6 +178,54 @@ def attach_osm(cfg, cid, B):
     return B
 
 
+def attach_osm_names(cfg, cid, B):
+    """name of the best-overlapping named OSM building (step 05 layer osm_buildings, >= 30 % of either)."""
+    p = wd(cfg, "osm", f"{cid}_osm_levels.gpkg")
+    B["osm_name"] = ""
+    if not p.exists() or "osm_buildings" not in gpd.list_layers(p)["name"].values:
+        return B
+    o = gpd.read_file(p, layer="osm_buildings").to_crs(B.crs)
+    o = o[o["name"].fillna("") != ""]
+    sidx = o.sindex
+    for k, g in B.geometry.items():
+        best, bo = None, 0.0
+        for j in sidx.query(g, predicate="intersects"):
+            og = o.geometry.iloc[j]
+            ov = g.intersection(og).area
+            if max(ov / g.area, ov / og.area if og.area else 0) >= 0.3 and ov > bo:
+                best, bo = j, ov
+        if best is not None:
+            B.at[k, "osm_name"] = str(o["name"].iloc[best])
+    return B
+
+
+def lookup_osm_rows(cfg, cid, B, lk):
+    """lookup rows with an osm_id whose building is not in B (e.g. map insets such as the NWC precinct):
+    footprint = that OSM building (step 05 layer osm_lookup), zone 'inset', status osm_per_lookup."""
+    p = wd(cfg, "osm", f"{cid}_osm_levels.gpkg")
+    want = {k: r for k, r in lk.items() if str(r.get("osm_id", "")).strip() and k not in set(B["lk_key"])}
+    if not want:
+        return B
+    if not p.exists() or "osm_lookup" not in gpd.list_layers(p)["name"].values:
+        log.warning("%s: lookup osm_id rows %s but no layer osm_lookup - run step 05", cid, sorted(want))
+        return B
+    o = gpd.read_file(p, layer="osm_lookup").to_crs(B.crs).set_index("osm_id")
+    rows = []
+    for k, r in want.items():
+        oid = str(r["osm_id"]).strip()
+        if oid not in o.index:
+            log.warning("%s: lookup %s osm_id %s not fetched", cid, k, oid)
+            continue
+        g = o.geometry[oid]
+        rows.append({"bldg_no": r["bldg_no"], "bldg_name_pdf": r["bldg_name"], "lk_key": k, "au_building": True,
+                     "zone": "inset", "status": "osm_per_lookup", "geom_src": "OSM", "ref_ids": f"OSM:{oid}",
+                     "shared_geom": False, "ms_multi_code": False, "pdf_poly_id": "", "area_m2": round(g.area, 1),
+                     "osm_id": oid, "osm_levels": o["levels"][oid] if "levels" in o else np.nan, "osm_name": "",
+                     "cm_height": np.nan, "cm_storeys": np.nan, "ref_height_m": np.nan, "geometry": g})
+    log.info("%s: %d lookup buildings from OSM ids (zone inset): %s", cid, len(rows), [r["lk_key"] for r in rows])
+    return pd.concat([B, gpd.GeoDataFrame(rows, geometry="geometry", crs=B.crs)], ignore_index=True) if rows else B
+
+
 def main():
     a, cfg = cli(__doc__)
     A = cfg["attributes"]
@@ -188,6 +240,7 @@ def main():
         lk, lk_name = read_lookup(cfg, c["id"])
         B = attach_citymodel(cfg, B)
         B = attach_osm(cfg, c["id"], B)
+        B = attach_osm_names(cfg, c["id"], B)
         if "au_building" not in B:
             B["au_building"] = pd.NA
         B["campus_id"], B["campus"] = c["id"], c["name"]
@@ -202,15 +255,27 @@ def main():
         B = B[~drop].copy()
         if len(dropped):
             log.info("%s: lookup keep=no -> dropped %s", c["id"], sorted(dropped["lk_key"]))
-        names, nsrc, fl, fls, hs, hsrc = [], [], [], [], [], []
+        B = lookup_osm_rows(cfg, c["id"], B, lk)
+        names, nsrc, nalt, conf, fl, fls, hs, hsrc = [], [], [], [], [], [], [], []
         for _, r in B.iterrows():
             codes = [x for x in str(r["bldg_no"]).split(";") if x] or ([r["lk_key"]] if r["lk_key"] else [])
-            nm = " / ".join(lk[x]["bldg_name"] for x in codes if x in lk and lk[x]["bldg_name"])
-            names.append(nm or (r["bldg_name_pdf"] or ""))
-            # name_src: lookup column name_src (e.g. osm) or "lookup"; "pdf" for map text; "" no name
-            src = next((lk[x].get("name_src", "") or "lookup" for x in codes if x in lk and lk[x]["bldg_name"]), "")
+            inlk = [x for x in codes if x in lk]
+            # name rule: lookup (checked legend names; name_src column if set, else "lookup") > PDF map text
+            # ("pdf") > OSM name of the best-overlapping building ("osm", fills blanks only); a differing OSM
+            # name (or the lookup's name_alt) goes to name_alt
+            nm = " / ".join(lk[x]["bldg_name"] for x in inlk if lk[x]["bldg_name"])
             pdf_nm = r["bldg_name_pdf"] if isinstance(r["bldg_name_pdf"], str) else ""
-            nsrc.append(src if nm else ("pdf" if pdf_nm else ""))
+            osm_nm = r["osm_name"] if isinstance(r["osm_name"], str) else ""
+            if nm:
+                name, src = nm, next(lk[x].get("name_src", "") or "lookup" for x in inlk if lk[x]["bldg_name"])
+            elif pdf_nm:
+                name, src = pdf_nm, "pdf"
+            else:
+                name, src = osm_nm, ("osm" if osm_nm else "")
+            alt = next((lk[x].get("name_alt", "") for x in inlk if lk[x].get("name_alt", "")), "")
+            names.append(name), nsrc.append(src), conf.append(next((lk[x].get("confidence", "") for x in inlk
+                                                                       if lk[x].get("confidence", "")), ""))
+            nalt.append(alt or (osm_nm if osm_nm and osm_nm.casefold() != name.casefold() else ""))
             ov = next((lk[x]["floors_override"] for x in codes if x in lk and lk[x].get("floors_override")), "")
             h, hsrc_ = (r["cm_height"], "citymodel") if pd.notna(r["cm_height"]) else \
                        ((r["ref_height_m"], "ms_estimate") if pd.notna(r["ref_height_m"]) and r["ref_height_m"] > 0 else (None, ""))
@@ -229,7 +294,8 @@ def main():
             if f is None:
                 s = ""
             fl.append(f), fls.append(s), hs.append(None if h is None else round(float(h), 1)), hsrc.append(hsrc_)
-        B["bldg_name"], B["name_src"], B["floors"], B["floors_src"], B["height_m"], B["height_src"] = names, nsrc, fl, fls, hs, hsrc
+        B["bldg_name"], B["name_src"], B["name_alt"], B["confidence"] = names, nsrc, nalt, conf
+        B["floors"], B["floors_src"], B["height_m"], B["height_src"] = fl, fls, hs, hsrc
         B["floors"] = B["floors"].astype("Int64")
         if "ms_multi_code" not in B:
             B["ms_multi_code"] = False
@@ -274,7 +340,7 @@ def main():
         allB.append(B)
     # combined file always from every campus file present (also when --campus processed a subset)
     parts = [gpd.read_file(od / f"{c['id']}_buildings.gpkg", layer="buildings")
-             for c in cfg["campuses"] if (od / f"{c['id']}_buildings.gpkg").exists()]
+             for c in cfg["campuses"] if not c.get("excluded") and (od / f"{c['id']}_buildings.gpkg").exists()]
     if not parts:
         return
     ALL = pd.concat(parts, ignore_index=True)

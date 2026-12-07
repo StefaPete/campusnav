@@ -6,7 +6,7 @@ const FONT = ['Noto Sans Regular'];
 const FONT_MEDIUM = ['Noto Sans Medium'];
 export const ATTRIBUTION = {
   basemap: '<a href="https://protomaps.com">Protomaps</a> © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
-  terrain: 'Elevation © Government of South Australia (DEW / Location SA)',
+  terrain: 'Elevation: ELVIS / Geoscience Australia; © Government of South Australia (DEW / Location SA)',
 };
 
 // one entry per basemap layer; source-layer from the Protomaps schema

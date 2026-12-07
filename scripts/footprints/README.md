@@ -211,9 +211,16 @@ the MS id; the s06 log gives the OSM / MS counts per campus. OSM is ODbL: attrib
 
 **Step 07, attributes and export.**
 - `bldg_no`: PDF code(s).
-- `bldg_name`: the checked lookup CSV, then the legend, then text inside the footprint. `name_src`
-  says which: the lookup's own `name_src` column if set (e.g. `osm` for names taken from OSM), else
-  `lookup`; `pdf` for map text; empty if there is no name.
+- `bldg_name`: the checked lookup CSV (legend names), then the PDF map text, then the name of the
+  best-overlapping named OSM building (OSM only fills blanks; the campus map wins). A differing OSM
+  name (or the lookup's `name_alt`) goes to `name_alt`. `name_src` says which: the lookup's own
+  `name_src` column if set (`pdf`, `osm`, `inferred`), else `lookup`; `pdf`; `osm`; empty if no name.
+  `confidence` comes from the lookup (e.g. `low` for inferred assignments).
+- Legend rows without a map polygon (e.g. the City East NWC inset) can name an OSM building in the
+  lookup column `osm_id`: step 05 fetches it (layer `osm_lookup`) and step 07 adds it with zone
+  `inset`, status `osm_per_lookup` and `anchor_ok` false.
+- Campuses with `excluded: <reason>` in config.yaml (Whyalla, Mount Gambier: out of scope for the app)
+  are skipped unless named with `--campus`; QA_report.md lists them as excluded, without open questions.
 - `floors`: lookup override, then OSM `building:levels` (step 05, best overlap), then 3D `storeys`,
   then round(3D height ÷ 3.8 m), then round(MS height ÷ 3.8 m). `floors_src` records which one was
   used (`lookup_override`, `osm_levels`, `citymodel_storeys`, `est_citymodel_height`, `est_ms_height`).

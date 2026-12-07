@@ -219,8 +219,12 @@ try {
   await send('Browser.grantPermissions', { origin: ORIGIN, permissions: ['geolocation'] });
   await send('Emulation.setGeolocationOverride', { ...outside, accuracy: 8 });
   let m = await locate('/Starting from/');
-  check('Use my location outdoors: blue dot, start at nearest L1 entrance', await ev(`campusnav.map.querySourceFeatures('me').length > 0
-    && campusnav.state.from?.node !== undefined && campusnav.state.result?.found`), m);
+  // wait for the success state (blue dot rendered from its source, start set, route found) instead of
+  // checking once: the 'me' source is filled asynchronously by the GeoJSON worker
+  const located = `campusnav.map.querySourceFeatures('me').length > 0
+    && campusnav.state.from?.node !== undefined && campusnav.state.result?.found === true`;
+  check('Use my location outdoors: blue dot, start at nearest L1 entrance',
+    await waitFor(located, 10000).then(() => true, () => false), m);
   await shot('mobile_location');
   await send('Emulation.setGeolocationOverride', { ...outside, accuracy: 250 });
   m = await locate('/accuracy is poor/i');

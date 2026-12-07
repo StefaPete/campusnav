@@ -202,7 +202,7 @@ def terrain(cfg, R):
     meta = {"name": "campusnav terrain", "format": "png", "type": "baselayer", "minzoom": t["minzoom"],
             "maxzoom": t["maxzoom"], "bounds": ",".join(f"{v:.6f}" for v in ll),
             "description": "Terrarium DEM (AHD m), SA Government LiDAR DEM; outside the DEM / campus regions gap-filled",
-            "attribution": "Elevation © Government of South Australia (DEW / Location SA)"}
+            "attribution": "Elevation: ELVIS / Geoscience Australia; © Government of South Australia (DEW / Location SA)"}
     dbs = {"terrain": new_mbtiles(scratch(cfg) / "terrain.mbtiles", meta),
            "terrain_3d": new_mbtiles(scratch(cfg) / "terrain_3d.mbtiles", meta)}
     cnt = {k: 0 for k in dbs}
@@ -370,7 +370,7 @@ def campuses(cfg, R):
         L += [f"- {k} without ground_m: {', '.join(v['missing'])}" for k, v in bs.items() if v["missing"]]
     doc = {"default": cfg["default_campus"], "campuses": out,
            "attribution": {"basemap": "© OpenStreetMap contributors, Protomaps",
-                           "terrain": "Elevation © Government of South Australia (DEW / Location SA)"}}
+                           "terrain": "Elevation: ELVIS / Geoscience Australia; © Government of South Australia (DEW / Location SA)"}}
     (cfg["data_dir"] / "campuses.json").write_text(json.dumps(doc, indent=1, ensure_ascii=False), encoding="utf-8")
     L += ["", f"- P Building ground (median DEM inside the L1 outline): {pg} m AHD; z_offset_m = {pg} - 18",
           "- No data cannot be transparent in raster-dem (MapLibre decodes premultiplied pixels: alpha 0"

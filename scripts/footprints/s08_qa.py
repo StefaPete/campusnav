@@ -79,6 +79,9 @@ def main():
     L = ["# Campus building footprints - QA report\n"]
     sel = {c["id"] for c in campuses(cfg, a.campus)}      # maps redrawn for these; the report covers ALL campuses
     for c in cfg["campuses"]:
+        if c.get("excluded"):         # out of scope: listed, but no open questions / status from it
+            L += [f"## {c['name']} ({c['id']})", f"- excluded: {c['excluded']}", ""]
+            continue
         bp = od / f"{c['id']}_buildings.gpkg"
         if not bp.exists():
             L += [f"## {c['name']} ({c['id']})", "- no output yet (steps 04-07 not run: no GCPs / AOI)", ""]

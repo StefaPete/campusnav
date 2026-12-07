@@ -62,12 +62,14 @@ campuses:
     search_radius_m: 600
     crs_out: EPSG:7854           # MGA zone 54 (GDA2020) for <ID>_buildings_mga.gpkg
     pdfs: [mt-gambier-campus-map.pdf]
+    excluded: out of scope for the app (2026-12-08); not run by default, not in checks or report status
   - id: WHYALLA
     name: Whyalla Campus
     center: [137.5460, -33.0290]   # corrected 2026-12-07 (OSM way/625480717)
     search_radius_m: 800
     crs_out: EPSG:7853           # MGA zone 53 (GDA2020) for <ID>_buildings_mga.gpkg
     pdfs: [whyalla-campus-map.pdf]
+    excluded: out of scope for the app (2026-12-08); not run by default, not in checks or report status
 
 # --------------------------------------------------------------------------- AOI (step 01)
 aoi:

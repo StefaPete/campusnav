@@ -75,6 +75,8 @@ def cli(description: str, extra=None):
 
 def campuses(cfg: dict, only: list[str] | None = None) -> list[dict]:
     cs = cfg["campuses"]
+    if not only:                      # default: all campuses except those marked excluded (config: excluded: <reason>)
+        return [c for c in cs if not c.get("excluded")]
     if only:
         only_u = {o.upper() for o in only}
         cs = [c for c in cs if c["id"].upper() in only_u]
