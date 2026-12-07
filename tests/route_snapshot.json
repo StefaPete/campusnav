@@ -1,0 +1,53 @@
+[
+ {
+  "from": "L1-P1-10",
+  "to": "L2-P2-28",
+  "stepFree": false,
+  "found": true,
+  "seconds": 61.75,
+  "levels": [
+   1,
+   2
+  ],
+  "connectors": [
+   "stair_east"
+  ]
+ },
+ {
+  "from": "L1-P1-52",
+  "to": "L3-P3-03",
+  "stepFree": false,
+  "found": true,
+  "seconds": 83.25,
+  "levels": [
+   1,
+   2,
+   3
+  ],
+  "connectors": [
+   "stair_west",
+   "stair_central"
+  ]
+ },
+ {
+  "from": "L1-P1-14",
+  "to": "L2-P2-41",
+  "stepFree": true,
+  "found": true,
+  "seconds": 115.83,
+  "levels": [
+   1,
+   2
+  ],
+  "connectors": [
+   "lift"
+  ]
+ },
+ {
+  "from": "L1-P1-10",
+  "to": "L3-P3-03",
+  "stepFree": true,
+  "found": false,
+  "message": "No step-free route: the lift serves L1 and L2 only, so L3 can only be reached by stairs."
+ }
+]

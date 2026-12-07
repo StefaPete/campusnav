@@ -47,3 +47,17 @@ test('unknown room id is reported, not thrown', () => {
   assert.equal(r.found, false);
   assert.match(r.message, /Unknown room: L9-NOPE/);
 });
+
+// Phase 2c: fixture routes must match the snapshot taken before the P re-anchor
+// (tests/route_snapshot.json, written by tests/route_snapshot.mjs) within 0.01 s.
+test('fixture routes match tests/route_snapshot.json (seconds within 0.01 s)', async () => {
+  const { snapshot } = await import('./route_snapshot.mjs');
+  const want = JSON.parse(readFileSync(new URL('./route_snapshot.json', import.meta.url), 'utf8'));
+  const got = snapshot(graph);
+  assert.equal(got.length, want.length);
+  got.forEach((g, i) => {
+    const w = want[i];
+    if (w.found) assert.ok(Math.abs(g.seconds - w.seconds) <= 0.01, `${w.from} -> ${w.to}: ${g.seconds} vs ${w.seconds} s`);
+    assert.deepEqual({ ...g, seconds: undefined }, { ...w, seconds: undefined });
+  });
+});
