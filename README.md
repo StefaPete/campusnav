@@ -114,22 +114,22 @@ A campus switcher (top left; `?campus=<ID>`) moves between the six campuses
 CITY_EAST, CITY_WEST, MAWSON_LAKES, MAGILL, WAITE and ROSEWORTHY. The map has
 a light-grey vector base map, hillshade and contours; **3D** also turns on
 the terrain. All files are local (`data\`), read by HTTP range requests.
-Built by `scriptsppuild_app_data.py` (settings in
-`scriptspp\config.yaml`; see PLAN.md Phase 2b):
+Built by `scripts\app\build_app_data.py` (settings in
+`scripts\app\config.yaml`; see PLAN.md Phase 2b):
 ```
-python scriptsppuild_app_data.py                   # all steps
-python scriptsppuild_app_data.py --steps terrain contours campuses
+python scripts\app\build_app_data.py                   # all steps
+python scripts\app\build_app_data.py --steps terrain contours campuses
 ```
-QA: `gisootprints\qapp_data_report.md` (DEM gaps per campus, sizes).
+QA: `gis\footprints\qa\app_data_report.md` (DEM gaps per campus, sizes).
 
 | Component | Version / date | Licence | Source |
 |---|---|---|---|
-| Base map tiles (`dataasemap\*.pmtiles`) | Protomaps daily build 2026-12-07 (`20261207.pmtiles`), extracted 2026-12-07 | ODbL 1.0 (OpenStreetMap data) | https://build.protomaps.com/ |
-| Glyphs (`dataasemap\glyphs\`, Noto Sans Regular / Medium / Italic, ranges 0-255, 256-511, 8192-8447) | protomaps/basemaps-assets commit 028c18f (2025-10-31), downloaded 2026-12-07 | SIL OFL 1.1 (`glyphs\OFL.txt`) | https://github.com/protomaps/basemaps-assets |
-| Sprites (`dataasemap\sprites\grayscale*`) | same commit | MIT (derived from tangrams/icons) | same |
-| go-pmtiles CLI (`toolsin\`, build only, gitignored) | v1.31.2 | BSD-3-Clause | https://github.com/protomaps/go-pmtiles |
+| Base map tiles (`data\basemap\*.pmtiles`) | Protomaps daily build 2026-12-07 (`20261207.pmtiles`), extracted 2026-12-07 | ODbL 1.0 (OpenStreetMap data) | https://build.protomaps.com/ |
+| Glyphs (`data\basemap\glyphs\`, Noto Sans Regular / Medium / Italic, ranges 0-255, 256-511, 8192-8447) | protomaps/basemaps-assets commit 028c18f (2025-10-31), downloaded 2026-12-07 | SIL OFL 1.1 (`glyphs\OFL.txt`) | https://github.com/protomaps/basemaps-assets |
+| Sprites (`data\basemap\sprites\grayscale*`) | same commit | MIT (derived from tangrams/icons) | same |
+| go-pmtiles CLI (`tools\bin\`, build only, gitignored) | v1.31.2 | BSD-3-Clause | https://github.com/protomaps/go-pmtiles |
 | pmtiles.js (`vendor\pmtiles\`) | 4.5.0 | BSD-3-Clause | npm `pmtiles` |
-| Elevation (`data	errain*.pmtiles`, `data\campus\<ID>\contours.geojson`) | DEMs in `data\DEM\` (0.5 m, AHD) | TODO: exact licence name (custodian metadata: AusGOAL, "not yet determined"); publication confirmed | Government of South Australia, DEW / Location SA |
+| Elevation (`data\terrain*.pmtiles`, `data\campus\<ID>\contours.geojson`) | DEMs in `data\DEM\` (0.5 m, AHD) | TODO: exact licence name (custodian metadata: AusGOAL, "not yet determined"); publication confirmed | Government of South Australia, DEW / Location SA |
 
 Elevation sources: LiDAR surveys AdelaideMetro2026 and MiddleBeach2021
 (Roseworthy); custodian Department for Environment and Water (DEW) /
@@ -143,9 +143,13 @@ Terrain notes: terrain covers each campus region (aoi_dem) ∩ DEM. Raster-dem
 tiles cannot be transparent in MapLibre, so pixels outside the DEM are
 gap-filled (smooth surface, not elevation data); `terrain.pmtiles` (hillshade)
 holds only tiles that touch the DEM, `terrain_3d.pmtiles` adds a gap-filled
-skirt so the 3D view has no cliffs at the data edge. Campus building files
-(`data\campus\<ID>uildings.geojson`) are derived from the campus maps and
-are not published until the map owner agrees; the app works without them.
+skirt so the 3D view has no cliffs at the data edge. `data\dem_coverage.geojson`
+shows, per campus, where terrain and contours are elevation data. Campus building
+files (`data\campus\<ID>\buildings.geojson`, step `buildings`: `ground_m` = median
+DEM inside the footprint, null if the DEM covers < 50 % of it) are derived from the
+campus maps: built locally, not published until the map owner agrees; the app works
+without them. The lookup CSVs (`gis\footprints\lookup\`) are not in git either; they
+are backed up outside git (Box).
 
 ## Known issues
 - A dark wedge near P1-11 on L1: dense CAD wall linework renders as solid fill.

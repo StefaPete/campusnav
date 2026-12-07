@@ -10,11 +10,12 @@ Steps (--steps, default all):
             transparent: MapLibre decodes premultiplied pixels) -> MBTiles -> `pmtiles convert` -> data/terrain.pmtiles (tiles
             touching region ∩ DEM: hillshade) + data/terrain_3d.pmtiles (plus a gap-filled skirt: 3D)
   contours  per campus within region and DEM -> data/campus/<ID>/contours.geojson
+  buildings per campus footprints (gis/footprints/<ID>_buildings.gpkg, step 07) + ground_m = median DEM
+            inside the footprint if the DEM covers >= ground_min_cover of it, else null (ground_src none)
+            -> data/campus/<ID>/buildings.geojson (LOCAL ONLY, gitignored: campus-map derived)
   campuses  data/campuses.json (switcher: name, centre, bbox, contour interval, DEM coverage, P
-            z_offset_m = ground_m(P) - 18) + QA report gis/footprints/qa/app_data_report.md
-
-Building files (data/campus/<ID>/buildings.geojson, ground_m) are a later step: campus-map derived,
-gitignored until the map owner agrees.
+            z_offset_m = ground_m(P) - 18), data/dem_coverage.geojson (region ∩ DEM per campus: where
+            terrain and contours are elevation data) + QA report gis/footprints/qa/app_data_report.md
 usage: python build_app_data.py [--steps regions basemap terrain contours campuses]
 """
 from __future__ import annotations
@@ -41,7 +42,7 @@ from fpcommon import aoi_path, dem_coverage, dem_tiles, load_cfg  # noqa: E402
 from s01_aoi import dem_extent  # noqa: E402
 
 log = logging.getLogger("app")
-STEPS = ["regions", "basemap", "terrain", "contours", "campuses"]
+STEPS = ["regions", "basemap", "terrain", "contours", "buildings", "campuses"]
 WM = 20037508.342789244
 
 
@@ -270,6 +271,50 @@ def contours(cfg, R):
                  g.ele.min(), g.ele.max(), out.stat().st_size / 1e3)
 
 
+# --------------------------------------------------------------------------- buildings + ground_m
+BCOLS = ["bldg_uid", "campus", "bldg_no", "bldg_name", "au_building", "floors", "floors_src", "height_m", "status", "zone"]
+
+
+def ground(ds, geom, min_cover):
+    """(ground_m, ground_src, DEM cover fraction): median of the DEM pixels inside geom."""
+    from rasterio import features
+    from rasterio.mask import mask
+    a, tr = mask(ds, [geom], crop=True, filled=False)
+    inside = features.geometry_mask([geom], a.shape[1:], tr, invert=True)
+    if not inside.any():
+        inside = features.geometry_mask([geom], a.shape[1:], tr, invert=True, all_touched=True)
+    v = a[0].data[inside & ~np.ma.getmaskarray(a[0]) & (a[0].data > -1000)]
+    cover = len(v) / inside.sum() if inside.any() else 0.0
+    if cover >= min_cover and len(v):
+        return round(float(np.median(v)), 2), "dem", round(cover, 3)
+    return None, "none", round(cover, 3)
+
+
+def buildings(cfg, R):
+    import rasterio
+    out_dir, summ = cfg["fp"]["_paths"]["out_dir"], {}
+    with rasterio.open(dem_vrt(cfg)) as ds:
+        for cid in R.campus_id:
+            bp = out_dir / f"{cid}_buildings.gpkg"
+            out = cfg["data_dir"] / "campus" / cid / "buildings.geojson"
+            if not bp.exists():
+                log.warning("%s: no footprints (step 07) - no buildings.geojson", cid)
+                continue
+            B = gpd.read_file(bp, layer="buildings").to_crs(7854)
+            g = [ground(ds, geom, cfg["buildings"]["ground_min_cover"]) for geom in B.geometry]
+            B["ground_m"], B["ground_src"], B["dem_cover"] = zip(*g) if g else ([], [], [])
+            cols = [c for c in BCOLS if c in B] + ["ground_m", "ground_src", "dem_cover"]
+            B[cols + ["geometry"]].to_crs(4326).to_file(out, driver="GeoJSON",
+                                                         layer_options={"COORDINATE_PRECISION": 7, "RFC7946": "YES"})
+            miss = B[B.ground_src == "none"]
+            summ[cid] = {"n": len(B), "ground": int((B.ground_src == "dem").sum()),
+                         "partial": int(((B.dem_cover < 1) & (B.ground_src == "dem")).sum()),
+                         "missing": [f"{u} ({z}, DEM cover {c:.0%})" for u, z, c in zip(miss.bldg_uid, miss.zone, miss.dem_cover)]}
+            log.info("%s: %d buildings, ground_m %d, partly covered %d, without ground_m %d -> %s",
+                     cid, len(B), summ[cid]["ground"], summ[cid]["partial"], len(miss), out.name)
+    (scratch(cfg) / "buildings_ground.json").write_text(json.dumps(summ, indent=1), encoding="utf-8")
+
+
 # --------------------------------------------------------------------------- campuses + QA
 def p_ground(cfg):
     """median DEM (AHD) inside the P Building L1 outline (data/levels.json)."""
@@ -311,6 +356,18 @@ def campuses(cfg, R):
         cp = cfg["data_dir"] / e["contours"]
         L.append(f"| {r.campus_id} | {r.src} | {r.geometry.area / 1e4:.1f} | {gap.area / 1e4:.2f} | "
                  f"{bgap.area / 1e4:.2f} | {len(json.loads(cp.read_text(encoding='utf-8'))['features']) if cp.exists() else 'none'} |")
+    covg = gpd.GeoDataFrame({"campus_id": R.campus_id, "area_ha": (R.geometry.intersection(cov).area / 1e4).round(1)},
+                            geometry=R.geometry.intersection(cov).simplify(1), crs=7854)
+    covg.to_crs(4326).to_file(cfg["data_dir"] / "dem_coverage.geojson", driver="GeoJSON",
+                              layer_options={"COORDINATE_PRECISION": 6, "RFC7946": "YES"})
+    bs = json.loads((scratch(cfg) / "buildings_ground.json").read_text(encoding="utf-8"))         if (scratch(cfg) / "buildings_ground.json").exists() else {}
+    if bs:
+        L += ["", "## Building ground heights (data/campus/<ID>/buildings.geojson, local only)", "",
+              f"ground_m = median DEM inside the footprint if the DEM covers >= {cfg['buildings']['ground_min_cover']:.0%}"
+              " of it (partly covered: the covered part), else null / ground_src none.", "",
+              "| campus | buildings | with ground_m | of them partly covered | without ground_m |", "|---|---|---|---|---|"]
+        L += [f"| {k} | {v['n']} | {v['ground']} | {v['partial']} | {len(v['missing'])} |" for k, v in bs.items()]
+        L += [f"- {k} without ground_m: {', '.join(v['missing'])}" for k, v in bs.items() if v["missing"]]
     doc = {"default": cfg["default_campus"], "campuses": out,
            "attribution": {"basemap": "© OpenStreetMap contributors, Protomaps",
                            "terrain": "Elevation © Government of South Australia (DEW / Location SA)"}}
@@ -320,7 +377,8 @@ def campuses(cfg, R):
           " destroys the elevation). terrain.pmtiles (hillshade) holds only tiles touching region ∩ DEM;"
           " pixels outside region ∩ DEM in those tiles are gap-filled (coarse smoothed surface + decaying"
           " edge difference). terrain_3d.pmtiles adds a skirt of gap-filled tiles so the 3D view has no"
-          " cliffs at the data edge. Gap-filled areas are not elevation data.", ""]
+          " cliffs at the data edge. Gap-filled areas are a smooth surface, not elevation data;"
+          " data/dem_coverage.geojson shows where terrain and contours are elevation data.", ""]
     for n in ("basemap/overview.pmtiles", "basemap/campus.pmtiles", "terrain.pmtiles", "terrain_3d.pmtiles"):
         p = cfg["data_dir"] / n
         L.append(f"- data/{n}: {p.stat().st_size / 1e6:.1f} MB" if p.exists() else f"- data/{n}: missing")

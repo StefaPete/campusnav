@@ -166,8 +166,10 @@ try {
       return campusnav.state.campus === '${id}' && document.getElementById('campus').value === '${id}'
         && m.queryRenderedFeatures({ layers: ['earth-c', 'earth-o', 'landuse-c', 'roads-c'] }).length > 0
         && m.isSourceLoaded('dem') && m.querySourceFeatures('contours').length > 0; })()`));
-    check(`campus ${id}: missing building file handled`, await ev(`campusnav.state.campusData?.contours === true
-      && typeof campusnav.state.campusData?.buildings === 'boolean'`), await ev(`JSON.stringify(campusnav.state.campusData)`));
+    // building files are local only (unpublished): if present they render, if missing nothing breaks
+    check(`campus ${id}: buildings ${await ev(`campusnav.state.campusData?.buildings ? 'loaded' : 'missing, handled'`)}`,
+      await ev(`campusnav.state.campusData?.contours === true && (!campusnav.state.campusData.buildings
+        || campusnav.map.querySourceFeatures('campus-bldg').length > 0)`), await ev(`JSON.stringify(campusnav.state.campusData)`));
     await shot(`campus_${id}`);
   }
   await ev(`(() => { const s = document.getElementById('campus'); s.value = 'MAWSON_LAKES'; s.dispatchEvent(new Event('change')); })()`);

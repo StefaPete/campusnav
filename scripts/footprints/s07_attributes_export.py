@@ -156,7 +156,7 @@ def attach_osm(cfg, cid, B):
     """OSM building:levels (step 05) by best overlap (>= 30 % of either polygon)."""
     p = wd(cfg, "osm", f"{cid}_osm_levels.gpkg")
     B["osm_id"], B["osm_levels"] = None, np.nan
-    if not p.exists():
+    if not p.exists() or "osm_levels" not in gpd.list_layers(p)["name"].values:   # no building:levels (step 05)
         return B
     o = gpd.read_file(p, layer="osm_levels").to_crs(B.crs)
     sidx = o.sindex

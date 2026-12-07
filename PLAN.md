@@ -268,12 +268,14 @@ Building indoor pilot stays unchanged.
     touching region ∩ DEM; hillshade) and data\terrain_3d.pmtiles (the same
     plus a gap-filled skirt; 3D terrain)
   - data\campus\<ID>\contours.geojson (within region ∩ DEM; ele, index)
+  - data\dem_coverage.geojson (region ∩ DEM per campus: where terrain and
+    contours are elevation data; the gap-filled rest is a smooth surface)
   - data\campuses.json (switcher: name, centre, bbox, DEM coverage, contour
     interval, file paths; MAWSON_LAKES pilot: ground_m of P and
     z_offset_m = ground_m(P) - 18, the pilot floor heights stay as they are)
   - vendor\pmtiles\pmtiles.js (4.5.0, IIFE build)
 - Outputs (local only, gitignored until the map owner agrees):
-  data\campus\<ID>\buildings.geojson (later step, after Phase 2 acceptance):
+  data\campus\<ID>\buildings.geojson (step buildings) and the lookup CSVs:
   footprints with ground_m = median DEM inside the footprint, ground_src =
   dem; partly covered: covered part used if >= 50 % of the footprint, else
   null; outside DEM: ground_m = null, ground_src = none, listed in the QA
@@ -294,7 +296,7 @@ Building indoor pilot stays unchanged.
    3D toggle (pitch, P walls, campus buildings fill-extrusion, terrain),
    attribution control. Missing building files are handled (base map,
    terrain and contours still load, no errors).
-7. Later (after Phase 2 acceptance): buildings.geojson + ground_m.
+7. buildings.geojson + ground_m (built locally, gitignored).
 
 ### Acceptance criteria
 - Terrain covers the DEM ∩ aoi_dem of every app campus; gaps are listed in

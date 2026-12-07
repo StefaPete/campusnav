@@ -15,8 +15,10 @@ gis/footprints/_work/
 gis/footprints/**/*.gpkg
 gis/footprints/**/*.png
 gis/footprints/**/*.geojson
-gis/footprints/lookup/*_draft.csv
-# kept: lookup/<ID>_building_lookup.csv (human-reviewed), AOI/<ID>_AOI_boundary_manual.gpkg and
+gis/footprints/lookup/*.csv
+# Lookup CSVs (codes / names read from the campus maps = campus-map content): blocked until the map owner
+# agrees; backed up outside git (Box).
+# kept: AOI/<ID>_AOI_boundary_manual.gpkg and
 # manual/<ID>_split_manual.gpkg (human-edited, like gis/edits.gpkg), qa/*.md, AOI/AOI_report.md
 !gis/footprints/AOI/*_AOI_boundary_manual.gpkg
 !gis/footprints/manual/*_split_manual.gpkg

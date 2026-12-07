@@ -31,6 +31,9 @@ terrain:
   skirt_m: 1500                # terrain_3d.pmtiles: gap-filled tiles this far around region at maxzoom ...
   skirt_max_m: 30000           # ... doubling per zoom level out, capped here
 
+buildings:
+  ground_min_cover: 0.5        # ground_m only if the DEM covers >= this fraction of the footprint
+
 contours:
   # interval per campus from the relief inside aoi_dem (Gate report 2026-12-07)
   interval_m: {MAWSON_LAKES: 0.5, ROSEWORTHY: 1, CITY_WEST: 1, CITY_EAST: 1, MAGILL: 1, WAITE: 5}

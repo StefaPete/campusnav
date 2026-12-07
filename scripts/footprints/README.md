@@ -47,7 +47,11 @@ Rows are matched to polygons by `px/py` (from `crops/index.csv`), else by `pdf_p
 
 **`bldg_no` is provisional.** It is aligned with the floor-plan building identifiers in Phase 3.
 Lookup rows marked `PENDING:` in `notes` need a human decision: codes that differ between the map
-glyph and the legend, or codes that are not in the legend.
+glyph and the legend, or codes that are not in the legend. Unknown names stay blank (`keep = yes`,
+note "name unknown – from floor plans/OSM later"); `name_osm_suggestion` holds the name of the
+best-overlapping named OSM building, if any (a hint only, never copied into `bldg_name`).
+**The lookup CSVs are not in git**: codes and names read from the campus maps are campus-map content,
+blocked until the map owner agrees (`.gitignore`). They are backed up outside git (Box).
 `legend_regex` is off (`'^$'`): the legends are outlined glyphs, and the regex matched map text such as
 "60 Light Square". Roseworthy's dark-grey numbered buildings (`#5d5c7a`) are added through
 `pdf_overrides.building_fills`.

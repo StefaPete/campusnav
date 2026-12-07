@@ -6,7 +6,7 @@
    "name": "Adelaide City Campus East",
    "center": [
     138.604484,
-    -34.919879
+    -34.919881
    ],
    "bbox": [
     138.59794,
@@ -23,7 +23,7 @@
    "id": "CITY_WEST",
    "name": "Adelaide City Campus West",
    "center": [
-    138.592431,
+    138.592432,
     -34.923824
    ],
    "bbox": [
@@ -65,8 +65,8 @@
    "id": "MAGILL",
    "name": "Magill Campus",
    "center": [
-    138.674142,
-    -34.91045
+    138.674141,
+    -34.910451
    ],
    "bbox": [
     138.66844,
@@ -83,8 +83,8 @@
    "id": "WAITE",
    "name": "Waite Campus",
    "center": [
-    138.638042,
-    -34.969202
+    138.637518,
+    -34.969457
    ],
    "bbox": [
     138.63057,
@@ -92,7 +92,7 @@
     138.64564,
     -34.96294
    ],
-   "dem_coverage": 0.98,
+   "dem_coverage": 0.987,
    "contour_interval_m": 5,
    "buildings": "campus/WAITE/buildings.geojson",
    "contours": "campus/WAITE/contours.geojson"
