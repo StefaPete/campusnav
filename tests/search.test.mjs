@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { searchRooms, findRoom } from '../js/search.js';
+import { search, searchRooms, findRoom } from '../js/search.js';
 
 const rooms = JSON.parse(readFileSync(new URL('../data/search.json', import.meta.url), 'utf8'));
 const found = (q, r) => searchRooms(rooms, q, 1000).some((x) => x.id === r.id);
@@ -33,4 +33,38 @@ test('findRoom resolves numbers and room ids for deep links', () => {
   assert.equal(findRoom(rooms, 'P1-70').number, 'P1-70');
   assert.equal(findRoom(rooms, 'L1-P1-70').number, 'P1-70');
   assert.equal(findRoom(rooms, 'nope'), undefined);
+});
+
+// Phase 2c: building search (synthetic entries: the campus building files are local only).
+const buildings = [
+  { kind: 'building', code: 'P', name: 'P Building' },
+  { kind: 'building', code: 'MM', name: 'Mawson Centre' },
+  { kind: 'building', code: 'GP', name: 'Planetarium store' },
+  { kind: 'building', code: '', name: 'Sports hall' },
+];
+
+test('exact building code ranks first: "P" -> P Building, then rooms', () => {
+  const r = search(rooms, buildings, 'P');
+  assert.equal(r[0].kind, 'building');
+  assert.equal(r[0].code, 'P');
+  assert.ok(r.slice(1).every((x) => !x.kind), 'rooms follow');
+  assert.ok(r.length > 1);
+});
+
+test('code prefixes: rooms before buildings on equal rank', () => {
+  const r = search(rooms, [...buildings, { kind: 'building', code: 'PH', name: 'Physics' }], 'P', 1000);
+  assert.equal(r[0].code, 'P');
+  assert.ok(r.findIndex((x) => x.code === 'PH') > r.findLastIndex((x) => !x.kind));
+});
+
+test('buildings found by code (any case) and by name', () => {
+  assert.equal(search(rooms, buildings, 'mm')[0].code, 'MM');
+  assert.equal(search(rooms, buildings, 'mawson cen')[0].code, 'MM');
+  assert.ok(search(rooms, buildings, 'sports').some((x) => x.name === 'Sports hall'));
+});
+
+test('rooms keep their ranking next to buildings', () => {
+  assert.equal(search(rooms, buildings, '243')[0].number, 'P2-43');
+  assert.equal(search(rooms, buildings, 'P1-10')[0].number, 'P1-10');
+  assert.deepEqual(searchRooms(rooms, 'P2-43'), search(rooms, [], 'P2-43'));
 });

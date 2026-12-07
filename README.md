@@ -11,7 +11,14 @@ acceptance criteria.
 
 ## Using the app
 - Search by room number (`P2-43`, `2-43`, `243`) or name; pick a result to
-  jump to its floor.
+  jump to its floor. Building codes and names of the campus are found too
+  (`P` lists P Building first, then rooms).
+- Campus view (zoomed out) shows the campus buildings in 3D with their
+  codes; P is pink ("indoor map"). Zoom in, or click P and **Enter
+  building**, for the building view: floors, rooms and the floor rail; other
+  buildings fade. Clicking a building shows its code, name and floors
+  (provisional; "estimated" where only a default is known). Buildings are
+  drawn at least 3 m high. **Contours** shows the height lines.
 - Tap a room on the visible floor, then **Go here** or **Start here**.
 - **Use my location** (outdoors, https only) starts from the nearest L1
   entrance. Indoors or with poor GPS accuracy it asks you to choose a start.
@@ -134,8 +141,10 @@ pmtiles 4.5.0 (BSD-3-Clause), `dist/pmtiles.js` (IIFE build) vendored
 unmodified in `vendor\pmtiles\` (see `VERSION.txt`).
 
 ## Base map, terrain and contours (Phase 2b)
-A campus switcher (top left; `?campus=<ID>`) moves between the six campuses
-CITY_EAST, CITY_WEST, MAWSON_LAKES, MAGILL, WAITE and ROSEWORTHY. The map has
+A campus switcher (top left; `?campus=<ID>`) moves between the enabled
+campuses of CITY_EAST, CITY_WEST, MAWSON_LAKES, MAGILL, WAITE and ROSEWORTHY
+(`enabled` in `data\campuses.json`; Phase 2c: Mawson Lakes only, so the
+switcher is hidden). The map has
 a light-grey vector base map, hillshade and contours; **3D** also turns on
 the terrain. All files are local (`data\`), read by HTTP range requests.
 Built by `scripts\app\build_app_data.py` (settings in

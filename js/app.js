@@ -1,10 +1,11 @@
 // P Building navigator: map, floors, search, room card, route panel, location; campus switcher,
 // basemap, hillshade, contours and 3D terrain (Phase 2b); campus buildings as extrusions with code
-// labels and the indoor-available marker (Phase 2c).
+// labels and the indoor-available marker; campus view (zoom < 17.5) and building view (>= 17.5: indoor
+// layers and floor rail, other buildings faded), building popups, Enter building, building search (Phase 2c).
 import * as maplibregl from '../vendor/maplibre-gl/maplibre-gl.mjs';
 import { basemapStyle, contourLayers } from './basemap.js';
 import { loadGraph, route } from './router.js';
-import { searchRooms, findRoom } from './search.js';
+import { search, findRoom } from './search.js';
 
 const ROUTE = '#d4007a';
 const CATEGORY_COLOURS = {
@@ -23,6 +24,9 @@ const LABEL_MIN_ZOOM = 18.6;
 const WALL_HEIGHT_M = 3;
 const INDOOR_SWITCH_ZOOM = 17.5; // below: P as a footprint extrusion with its marker; from here: indoor layers
 const STOREY_M = 3.8, DEFAULT_FLOORS = 2; // extrusion fallback for files without extrude_m
+const MIN_EXTRUDE_M = 3;      // display only: no building drawn lower than this (data unchanged)
+const BUILDING_ZOOM = 18.6;   // Enter building / building search: P fitted, at most this zoom
+const NAME_SOURCES = { lookup: 'campus map', osm: 'OpenStreetMap' };
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -42,7 +46,7 @@ const LEVELS = levelsJson.levels.map((l) => l.level).sort((a, b) => b - a); // t
 
 // from / to: {id, label} for a room or {node, label} for an entrance
 const state = { level: 1, from: null, to: null, selected: null, stepFree: false, result: null, tilt: false,
-  contours: false, campus: CAMPUSES.has(campusesJson?.default) ? campusesJson.default : CAMPUSES.keys().next().value ?? null };
+  contours: false, buildings: [], campus: CAMPUSES.has(campusesJson?.default) ? campusesJson.default : CAMPUSES.keys().next().value ?? null };
 
 const metres = ([x0, y0], [x1, y1]) => Math.hypot((x1 - x0) * graph.kx, (y1 - y0) * graph.ky);
 const isMobile = () => matchMedia('(max-width: 700px)').matches;
@@ -77,24 +81,30 @@ map.on('load', () => {
     features: levelsJson.levels.map((l) => ({ type: 'Feature', properties: { level: l.level }, geometry: l.outline })),
   } });
   map.addSource('rooms', { type: 'geojson', data: dataUrl('rooms.geojson') });
-  map.addSource('walls', { type: 'geojson', data: dataUrl('walls.geojson') });
+  // no tile simplification: simplified many-holed wall polygons triangulate wrongly below zoom ~18.5
+  map.addSource('walls', { type: 'geojson', data: dataUrl('walls.geojson'), tolerance: 0 });
   for (const id of ['route', 'ends', 'me', 'contours', 'campus-bldg']) map.addSource(id, { type: 'geojson', data: empty });
   for (const l of contourLayers()) add({ ...l, layout: { ...l.layout, visibility: 'none' } });
   // campus buildings (file may be missing): light-grey extrusions (flat at pitch 0); the building with
   // indoor data (has_indoor) is drawn as its footprint only below INDOOR_SWITCH_ZOOM
   const indoor = ['to-boolean', ['get', 'has_indoor']];
-  const height = ['coalesce', ['get', 'extrude_m'], ['get', 'height_m'],
-    ['*', ['coalesce', ['get', 'floors'], DEFAULT_FLOORS], STOREY_M]];
+  const height = ['max', MIN_EXTRUDE_M, ['coalesce', ['get', 'extrude_m'], ['get', 'height_m'],
+    ['*', ['coalesce', ['get', 'floors'], DEFAULT_FLOORS], STOREY_M]]];
+  // building view: other buildings fade to 35 %, P's extrusion fades out (zoom-driven; opacity cannot be data-driven)
+  const fade = (from, to, z0, z1) => ['interpolate', ['linear'], ['zoom'], z0, from, z1, to];
   add({ id: 'campus-bldg-3d', type: 'fill-extrusion', source: 'campus-bldg', filter: ['!', indoor],
     paint: { 'fill-extrusion-color': ['case', ['to-boolean', ['get', 'au_building']], '#d6d3cc', '#e4e2dd'],
-      'fill-extrusion-height': height, 'fill-extrusion-opacity': 0.85 } });
+      'fill-extrusion-height': height, 'fill-extrusion-opacity': fade(0.85, 0.35, 17, 18) } });
   add({ id: 'campus-bldg-indoor', type: 'fill-extrusion', source: 'campus-bldg', filter: indoor, maxzoom: INDOOR_SWITCH_ZOOM,
-    paint: { 'fill-extrusion-color': '#e7b3cf', 'fill-extrusion-height': height, 'fill-extrusion-opacity': 0.9 } });
+    paint: { 'fill-extrusion-color': '#e7b3cf', 'fill-extrusion-height': height,
+      'fill-extrusion-opacity': fade(0.9, 0.3, 17, INDOOR_SWITCH_ZOOM) } });
 
   const colour = ['match', ['get', 'category'], ...Object.entries(CATEGORY_COLOURS).flat(), '#efece6'];
-  add({ id: 'outline-fill', minzoom: INDOOR_SWITCH_ZOOM, type: 'fill', source: 'outline', paint: { 'fill-color': '#ffffff' } });
+  add({ id: 'outline-fill', minzoom: INDOOR_SWITCH_ZOOM, type: 'fill', source: 'outline',
+    paint: { 'fill-color': '#ffffff', 'fill-opacity': fade(0.5, 1, INDOOR_SWITCH_ZOOM, 18) } });
   add({ id: 'outline-line', minzoom: INDOOR_SWITCH_ZOOM, type: 'line', source: 'outline', paint: { 'line-color': '#9a968e', 'line-width': 1 } });
-  add({ id: 'rooms-fill', minzoom: INDOOR_SWITCH_ZOOM, type: 'fill', source: 'rooms', paint: { 'fill-color': colour } });
+  add({ id: 'rooms-fill', minzoom: INDOOR_SWITCH_ZOOM, type: 'fill', source: 'rooms',
+    paint: { 'fill-color': colour, 'fill-opacity': fade(0.5, 1, INDOOR_SWITCH_ZOOM, 18) } });
   add({ id: 'rooms-line', minzoom: INDOOR_SWITCH_ZOOM, type: 'line', source: 'rooms', paint: { 'line-color': '#b9b4aa', 'line-width': 0.6 } });
   add({ id: 'walls-flat', minzoom: INDOOR_SWITCH_ZOOM, type: 'fill', source: 'walls', paint: { 'fill-color': '#5b5f66' } });
   add({ id: 'walls-3d', minzoom: INDOOR_SWITCH_ZOOM, type: 'fill-extrusion', source: 'walls', layout: { visibility: 'none' },
@@ -127,7 +137,17 @@ map.on('load', () => {
   });
   map.on('mouseenter', 'rooms-fill', () => { map.getCanvas().style.cursor = 'pointer'; });
   map.on('mouseleave', 'rooms-fill', () => { map.getCanvas().style.cursor = ''; });
+  for (const id of ['campus-bldg-3d', 'campus-bldg-indoor']) {
+    map.on('click', id, (e) => {
+      if (map.queryRenderedFeatures(e.point, { layers: ['rooms-fill'] }).length) return; // rooms first
+      openBuilding(e.features[0].properties, e.lngLat);
+    });
+    map.on('mouseenter', id, () => { map.getCanvas().style.cursor = 'pointer'; });
+    map.on('mouseleave', id, () => { map.getCanvas().style.cursor = ''; });
+  }
   map.on('zoom', updateLabels);
+  // compact attribution: MapLibre opens it on load; collapse it on phones (the (i) button reopens it)
+  if (isMobile()) map.once('idle', () => document.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show'));
 
   applyLevel();
   initFromUrl();
@@ -154,6 +174,9 @@ async function setCampus(id, { fit }) {
   map.getSource('contours').setData(contours ?? empty);
   map.getSource('campus-bldg').setData(buildings ?? empty);
   state.campusData = { contours: !!contours, buildings: !!buildings };
+  state.buildings = (buildings?.features ?? []).filter((f) => f.properties.bldg_no || f.properties.bldg_name)
+    .map((f) => ({ kind: 'building', code: f.properties.bldg_no ?? '', name: f.properties.bldg_name ?? '',
+      props: f.properties, center: centre(f.geometry) }));
   applyTerrain();
   const u = new URL(location.href);
   if (id === campusesJson.default) u.searchParams.delete('campus'); else u.searchParams.set('campus', id);
@@ -205,6 +228,7 @@ const labels = rooms.map((r) => {
 });
 function updateLabels() {
   map.getContainer().classList.toggle('hide-labels', map.getZoom() < LABEL_MIN_ZOOM);
+  $('rail').hidden = map.getZoom() < INDOOR_SWITCH_ZOOM; // floor rail only in building view
   for (const l of labels) {
     const show = l.room.level === state.level;
     if (show !== l.shown) { show ? l.marker.addTo(map) : l.marker.remove(); l.shown = show; }
@@ -213,9 +237,12 @@ function updateLabels() {
 
 // ---------- room card ----------
 const popup = new maplibregl.Popup({ closeButton: true, maxWidth: '260px', offset: 4 });
+// building popups: a new popup per click (reusing one lets its close-on-click handler close it in the same click)
+let bpopup = null;
 popup.on('close', () => { if (state.selected) { state.selected = null; applyLevel(); } });
 
 function openCard(room, lngLat) {
+  bpopup?.remove();
   state.selected = room.id;
   const el = document.createElement('div');
   el.className = 'card';
@@ -228,6 +255,53 @@ function openCard(room, lngLat) {
   applyLevel();
 }
 
+// ---------- campus buildings: popup, Enter building (Phase 2c) ----------
+function floorsText(p) {
+  if (p.has_indoor) return `${LEVELS.length} floors (indoor map)`;
+  if (p.floors > 0) return `${p.floors} floor${p.floors > 1 ? 's' : ''} · provisional${
+    p.floors_src === 'est_ms_height' || p.floors_src === 'est_osm_height' ? ', estimated from height' : ''}`;
+  return `Floors unknown · drawn as ${DEFAULT_FLOORS} floors, estimated`;
+}
+
+function openBuilding(p, lngLat) {
+  popup.remove();
+  bpopup?.remove();
+  state.selected = null;
+  const el = document.createElement('div');
+  el.className = 'card bcard';
+  const title = p.bldg_no || p.bldg_name || 'Building';
+  const src = NAME_SOURCES[p.name_src] ?? p.name_src;
+  el.innerHTML = `<h3>${esc(title)}</h3>${p.bldg_name && p.bldg_name !== title ? `<p>${esc(p.bldg_name)}</p>` : ''}
+    <p class="floors">${esc(floorsText(p))}</p>
+    ${src ? `<p class="src">Name: ${esc(src)}</p>` : p.bldg_no || p.bldg_name ? '' : '<p class="src">No code or name</p>'}
+    ${p.has_indoor ? '<div class="btns"><button class="go enter" type="button">Enter building</button></div>' : ''}`;
+  el.querySelector('.enter')?.addEventListener('click', enterBuilding);
+  bpopup = new maplibregl.Popup({ closeButton: true, maxWidth: '260px', offset: 4 }).setLngLat(lngLat).setDOMContent(el).addTo(map);
+  applyLevel();
+}
+
+// centre in the part of the map not covered by the panel; an offset, not padding (flyTo padding persists
+// on the map and breaks later fitBounds calls on phones)
+const visibleOffset = () => { const p = padding(); return [(p.left - p.right) / 2, (p.top - p.bottom) / 2]; };
+
+// P fully in the visible map, at most BUILDING_ZOOM (phones: a little less, so P is not cut off)
+function enterBuilding() {
+  bpopup?.remove();
+  map.fitBounds(levelsJson.bounds, { padding: padding(), maxZoom: BUILDING_ZOOM, duration: 800 });
+}
+
+function centre(g) { // bbox centre of a (Multi)Polygon's outer rings
+  const pts = (g.type === 'Polygon' ? [g.coordinates] : g.coordinates).flatMap((p) => p[0]);
+  const xs = pts.map((c) => c[0]), ys = pts.map((c) => c[1]);
+  return [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2];
+}
+
+function selectBuilding(b) {
+  if (b.props.has_indoor) { enterBuilding(); return; }
+  map.flyTo({ center: b.center, zoom: Math.min(Math.max(map.getZoom(), 17), 17.4), offset: visibleOffset() });
+  openBuilding(b.props, b.center);
+}
+
 function selectRoom(room) {
   setLevel(room.level);
   map.flyTo({ center: [room.lon, room.lat], zoom: Math.max(map.getZoom(), 19.3), padding: padding() });
@@ -238,13 +312,16 @@ function selectRoom(room) {
 let hits = [];
 function renderResults() {
   const q = $('q').value;
-  hits = searchRooms(rooms, q);
+  hits = search(rooms, state.buildings, q);
   const list = $('results');
   list.hidden = !q.trim();
   list.innerHTML = hits.length
-    ? hits.map((r, i) => `<li role="option" data-i="${i}" aria-selected="${i === 0}"><b>${esc(r.number)}</b>
-        <span>${esc(r.name)}</span><span class="lvl">L${r.level}</span></li>`).join('')
-    : '<li class="empty">No rooms match</li>';
+    ? hits.map((r, i) => (r.kind === 'building'
+      ? `<li role="option" data-i="${i}" aria-selected="${i === 0}" class="bldg"><b>${esc(r.code)}</b>
+        <span>${esc(r.name)}</span><span class="lvl">Building</span></li>`
+      : `<li role="option" data-i="${i}" aria-selected="${i === 0}"><b>${esc(r.number)}</b>
+        <span>${esc(r.name)}</span><span class="lvl">L${r.level}</span></li>`)).join('')
+    : '<li class="empty">No rooms or buildings match</li>';
 }
 function pick(i) {
   const room = hits[i];
@@ -253,7 +330,7 @@ function pick(i) {
   renderResults();
   $('q').blur();
   if (isMobile()) $('panel').classList.remove('open');
-  selectRoom(room);
+  if (room.kind === 'building') selectBuilding(room); else selectRoom(room);
 }
 $('q').addEventListener('input', renderResults);
 $('q').addEventListener('focus', () => { if (isMobile()) $('panel').classList.add('open'); });

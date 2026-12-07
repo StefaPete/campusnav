@@ -94,6 +94,13 @@ try {
   };
   const open = async (path) => { await send('Page.navigate', { url: BASE + path }); await sleep(300); await idle(); await sleep(300); };
   const text = (id) => ev(`document.getElementById('${id}').textContent.trim()`);
+  const click = async ([x, y]) => {
+    for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+    await sleep(400);
+  };
+  // screen point inside P (centre of the levels bounds)
+  const pPoint = () => ev(`(async () => { const [w, s, e, n] = (await (await fetch('data/levels.json')).json()).bounds;
+    const p = campusnav.map.project([(w + e) / 2, (s + n) / 2]); return [p.x, p.y]; })()`);
   const room = (number) => ev(`(async () => (await (await fetch('data/search.json')).json()).find((r) => r.number === '${number}'))()`);
 
   await send('Runtime.enable'); await send('Log.enable'); await send('Page.enable'); await send('Network.enable');
@@ -180,6 +187,13 @@ try {
     !hasBldg || await ev(`(() => { const q = (l) => campusnav.map.queryRenderedFeatures({ layers: [l] });
       return q('campus-bldg-3d').length > 5 && q('campus-bldg-label').length > 5 && q('campus-bldg-indoor').length > 0
         && q('campus-bldg-indoor-label').length === 1; })()`));
+  check('campus view z16: floor rail hidden', await ev(`document.getElementById('rail').hidden === true
+    && getComputedStyle(document.getElementById('rail')).display === 'none'`));
+  check('buildings: min display extrusion 3 m; zoom fades (others to 35 %, P out)', await ev(`(() => {
+    const g = (l, k) => JSON.stringify(campusnav.map.getPaintProperty(l, k));
+    return g('campus-bldg-3d', 'fill-extrusion-height').startsWith('["max",3,') && g('campus-bldg-indoor', 'fill-extrusion-height').startsWith('["max",3,')
+      && g('campus-bldg-3d', 'fill-extrusion-opacity') === '["interpolate",["linear"],["zoom"],17,0.85,18,0.35]'
+      && g('campus-bldg-indoor', 'fill-extrusion-opacity').includes('"interpolate"'); })()`));
   check('layer order: buildings, indoor, route under basemap labels; building labels, ends, dot above', await ev(`(() => {
     const ids = campusnav.map.getStyle().layers.map((l) => l.id), at = (i) => ids.indexOf(i), lab = at('road-labels-o');
     return at('hillshade') < at('contours') && at('contours') < at('campus-bldg-3d') && at('campus-bldg-3d') < at('rooms-fill')
@@ -196,10 +210,60 @@ try {
   await tilesReady();
   check('building view z19: P footprint extrusion and marker hidden, indoor rooms shown', await ev(`(() => {
     const q = (l) => campusnav.map.queryRenderedFeatures({ layers: [l] });
-    return q('campus-bldg-indoor').length === 0 && q('campus-bldg-indoor-label').length === 0 && q('rooms-fill').length > 20; })()`));
+    return q('campus-bldg-indoor').length === 0 && q('campus-bldg-indoor-label').length === 0 && q('rooms-fill').length > 20
+      && !document.getElementById('rail').hidden && (${!hasBldg} || q('campus-bldg-3d').length > 0); })()`), 'rail shown, other buildings faded');
   await ev(`void campusnav.map.jumpTo({ zoom: 16 })`);
   await tilesReady();
   check('campus view z16: indoor layers hidden', await ev(`campusnav.map.queryRenderedFeatures({ layers: ['rooms-fill', 'walls-flat'] }).length === 0`));
+  if (hasBldg) {
+    // a coded building (not P) clear of the panel: click its centre -> popup with code, floors, name source
+    const hit = await ev(`(() => { const m = campusnav.map;
+      for (const f of m.queryRenderedFeatures({ layers: ['campus-bldg-3d'] })) {
+        if (!f.properties.bldg_no) continue;
+        const g = f.geometry, ring = (g.type === 'Polygon' ? g.coordinates : g.coordinates[0])[0];
+        const c = ring.reduce((a, p) => [a[0] + p[0] / ring.length, a[1] + p[1] / ring.length], [0, 0]), p = m.project(c);
+        const top = m.queryRenderedFeatures([p.x, p.y], { layers: ['campus-bldg-3d', 'campus-bldg-indoor'] })[0];
+        if (top?.properties.bldg_uid === f.properties.bldg_uid && p.x > 440 && p.x < 1150 && p.y > 120 && p.y < 700)
+          return [p.x, p.y, f.properties.bldg_no];
+      } return null; })()`);
+    if (hit) await click(hit);
+    const card = await ev(`document.querySelector('.bcard')?.innerText.replace(/\\s+/g, ' ')`);
+    check('building popup: code, floors (provisional / estimated), name source', !!hit && await ev(`(() => {
+      const c = document.querySelector('.bcard'); return c?.querySelector('h3').textContent === '${hit?.[2]}'
+        && /provisional|estimated/.test(c.querySelector('.floors').textContent) && !c.querySelector('.enter'); })()`), card);
+    await shot('desktop_building_popup');
+    await click(await pPoint());
+    check('P popup: indoor map floors and Enter building', await ev(`(() => { const c = document.querySelector('.bcard');
+      return c?.querySelector('h3').textContent === 'P' && /3 floors/.test(c.textContent) && !!c.querySelector('.enter'); })()`),
+      await ev(`document.querySelector('.bcard')?.innerText.replace(/\\s+/g, ' ')`));
+    await shot('desktop_p_popup');
+    await ev(`document.querySelector('.bcard .enter').click()`);
+    await sleep(300); await tilesReady();
+    check('Enter building: building view at 18.6 (rooms, rail, P extrusion hidden)', await ev(`(() => {
+      const m = campusnav.map, q = (l) => m.queryRenderedFeatures({ layers: [l] });
+      return Math.abs(m.getZoom() - 18.6) < 0.05 && q('rooms-fill').length > 20 && q('campus-bldg-indoor').length === 0
+        && !document.getElementById('rail').hidden && !document.querySelector('.bcard'); })()`), await ev(`campusnav.map.getZoom().toFixed(2)`));
+    await shot('desktop_building_view');
+    // building search: "P" -> P Building first (enters it); a building code -> its popup
+    await ev(`void campusnav.map.jumpTo({ zoom: 16 })`);
+    await tilesReady();
+    const typeQ = (q) => ev(`(() => { const i = document.getElementById('q'); i.value = ${JSON.stringify(q)}; i.dispatchEvent(new Event('input'));
+      const li = document.querySelector('#results li'); return li ? [li.className, li.innerText.replace(/\\s+/g, ' ').trim()] : null; })()`);
+    let first = await typeQ('P');
+    check('search "P": P Building first, then rooms', first?.[0] === 'bldg' && /^P P Building/.test(first[1])
+      && await ev(`!!document.querySelector('#results li:nth-child(2):not(.bldg)')`), first?.[1]);
+    await ev(`document.querySelector('#results li[data-i="0"]').click()`);
+    await sleep(300); await tilesReady();
+    check('search P Building enters the building', await ev(`Math.abs(campusnav.map.getZoom() - 18.6) < 0.05`));
+    first = await typeQ(hit?.[2] ?? '?');
+    check(`search building code "${hit?.[2]}": building first, opens its popup`, first?.[0] === 'bldg', first?.[1]);
+    await ev(`document.querySelector('#results li[data-i="0"]').click()`);
+    await sleep(300); await tilesReady();
+    check('building search result: campus view with its popup', await ev(`campusnav.map.getZoom() < 17.5
+      && document.querySelector('.bcard h3')?.textContent === '${hit?.[2]}'`));
+  }
+  await ev(`void campusnav.map.jumpTo({ zoom: 16 })`);
+  await tilesReady();
   await ev(`void campusnav.map.jumpTo({ zoom: 19 })`);
   await tilesReady();
 
@@ -247,6 +311,9 @@ try {
   await send('Emulation.setTouchEmulationEnabled', { enabled: true });
   await open('?from=P1-70');
   check('mobile ?from=P1-70 deep link', await ev(`campusnav.state.from?.id === 'L1-P1-70' && campusnav.state.level === 1`), await text('from-label'));
+  const collapsed = `(() => { const a = document.querySelector('.maplibregl-ctrl-attrib');
+    return !!a && a.classList.contains('maplibregl-compact') && !a.classList.contains('maplibregl-compact-show'); })()`;
+  check('mobile: compact attribution collapsed on load', await waitFor(collapsed, 5000).then(() => true, () => false));
   check('bottom sheet: full width, at bottom, <= half height', await ev(`(() => { const r = document.getElementById('panel').getBoundingClientRect();
     return r.width === innerWidth && Math.abs(r.bottom - innerHeight) < 2 && r.height <= innerHeight * 0.5; })()`));
   check('no horizontal overflow at 390 px', await ev(`document.documentElement.scrollWidth <= 390`));
@@ -269,6 +336,22 @@ try {
   check('mobile: contours button visible above the sheet', await ev(`(() => { const r = document.getElementById('contours').getBoundingClientRect(),
     p = document.getElementById('panel').getBoundingClientRect(); return r.width > 0 && r.bottom < p.top; })()`));
   await shot('mobile_campus_view');
+  check('mobile campus view: floor rail hidden', await ev(`document.getElementById('rail').hidden === true`));
+  if (hasBldg) {
+    await click(await pPoint());
+    check('mobile: P popup with Enter building', await ev(`!!document.querySelector('.bcard .enter')`));
+    await shot('mobile_building_popup');
+    await ev(`document.querySelector('.bcard .enter').click()`);
+    await sleep(300); await tilesReady();
+    check('mobile: Enter building -> building view, P fully above the sheet, rail shown', await ev(`(async () => {
+      const r = document.getElementById('rail').getBoundingClientRect(), p = document.getElementById('panel').getBoundingClientRect();
+      const [w, s, e, n] = (await (await fetch('data/levels.json')).json()).bounds, m = campusnav.map;
+      const a = m.project([w, n]), b = m.project([e, s]);
+      return m.getZoom() >= 17.5 && m.getZoom() <= 18.61 && a.x >= 0 && b.x <= innerWidth && a.y >= 0 && b.y <= p.top
+        && !document.getElementById('rail').hidden && r.bottom < p.top
+        && campusnav.map.queryRenderedFeatures({ layers: ['rooms-fill'] }).length > 20; })()`));
+    await shot('mobile_building_view');
+  }
 
   const b = await ev(`(async () => (await (await fetch('data/levels.json')).json()).bounds)()`);
   const outside = { latitude: b[1] - 0.0003, longitude: (b[0] + b[2]) / 2 };

@@ -353,8 +353,8 @@ Building indoor pilot stays unchanged.
 
 ## Phase 2c - Mawson Lakes context in the P Building app
 Status (2026-12-08): Stage A approved; slice 1 (base map and buildings) done;
-slice 2 (P re-anchor + L1 = 0 heights) done, awaiting residual review;
-slices 3-4 open.
+slice 2 (P re-anchor + L1 = 0 heights) done and accepted (residual review
+2026-12-08); slice 3 (views, interaction, search) done; slice 4 open.
 Added to slice 3 (2026-12-08): compact MapLibre attribution, collapsed on
 load (mobile); minimum display extrusion 3 m (rendering only, data
 unchanged).
@@ -480,8 +480,17 @@ code. No outdoor routing, no exploded floors, no 3D terrain at Mawson Lakes.
    way). Fixture routes identical (edge table unchanged); entrances now
    0.06-0.29 m from the footprint edge (raw 0.9-1.9 m). P ground 7.03 m
    AHD (unchanged), z_offset_m 7.03 (AHD = z + z_offset_m).
-3. Views, interaction and search: zoom views, fades, rail visibility,
-   popups, Enter building, building search (search.js + tests).
+3. (done 2026-12-08) Views, interaction and search: zoom views, fades, rail
+   visibility, popups, Enter building, building search (search.js + tests),
+   compact attribution collapsed on load on phones, minimum display
+   extrusion 3 m. Notes: clicking P opens its popup (code, name, 3 floors
+   (indoor map), Enter building); Enter building and "P" in search fit P
+   in the visible map at <= 18.6 (phones: slightly less, so P is not cut
+   off); building popups use a new popup per click; flyTo uses an offset,
+   not padding (padding persists and broke a later fitBounds on phones);
+   walls source without tile simplification (tolerance 0: dark triangle
+   artefacts below zoom ~18.5); search ties: rooms before buildings
+   (exact code first).
 4. Public variant and checks: osm_name in s07, buildings_public.geojson,
    load order full / public / none, data_check, project_check, README
    (ODbL attribution, published vs local), frame-rate check.
@@ -567,8 +576,38 @@ One row per file in gis\plans\inventory.csv (local only):
    reference (decided at Gate 3). Fit the pilot (gis\P_Building_indoor.gpkg,
    ~1.9 m NE of the MS footprint) to its footprint with the same rigid fit
    and apply the transform to rooms, walls, doors and the graph; pilot floor
-   heights go to AHD with z_offset_m (campuses.json: ground_m(P) - 18).
-   Re-run the pilot checks (verify.ps1).
+   heights go to AHD with z_offset_m (campuses.json: ground_m(P) - L1
+   z_floor). Re-run the pilot checks (verify.ps1). Interim rigid re-anchor
+   done in Phase 2c slice 2 (gis\p_anchor.json).
+   Prerequisite - P scale (open, 2026-12-08): hypothesis that the pilot's
+   2.66 % scale-up (x 1.0266) over-corrected P; the plan is ~2 % larger than
+   both the OSM and the MS outline. Resolve with the true-scale CAD plan or
+   a field measurement (one long and one short outer wall) before
+   re-anchoring P with the Phase 3 method. fit_plan.py stays rigid
+   (scale = 1) by default; free scale is a diagnostic only
+   (`fit_plan.py --diagnose`, writes nothing). Evidence (EPSG:7854,
+   minimum rotated rectangle, trimmed ICP):
+   | outline | area m² | perimeter m | length m | width m |
+   |---|---|---|---|---|
+   | pilot L1 (as delivered) | 2485.1 | 233.5 | 74.63 | 36.65 |
+   | pilot L1 / 1.0266 | 2357.9 | 227.4 | 72.69 | 35.70 |
+   | OSM way/80334987 | 2398.4 | 232.3 | 72.92 | 37.04 |
+   | MS MAWSON_LAKES_MS00127 | 2391.1 | 221.1 | 74.13 | 34.21 |
+   - sqrt(area ratio) pilot / reference: OSM 1.018, MS 1.020; divided by
+     1.0266: OSM 0.992, MS 0.993.
+   - Free-scale fit, pilot as delivered: OSM scale 0.980 (median / RMS /
+     max 0.22 / 0.42 / 1.54 m, IoU 0.971); MS scale 0.993 (0.29 / 0.91 /
+     2.65 m, IoU 0.949). Rigid for comparison: OSM 0.41 / 0.63 / 1.74 m,
+     IoU 0.954; MS 0.30 / 0.96 / 2.78 m, IoU 0.950.
+   - Rigid fit of pilot / 1.0266: OSM 0.28 / 0.45 / 1.27 m, IoU 0.968
+     (better than as delivered); MS 0.65 / 0.92 / 2.26 m, IoU 0.936.
+   - Caveats: the excess is along the length (pilot 2.3 % longer than
+     OSM) but not the width (1.1 % narrower), so a uniform 1.0266 removal
+     makes the width 3.6 % short of OSM; the MS outline is regularised
+     (perimeter 5 % below OSM, width 34.2 m), so its free scale is weakly
+     constrained. OSM and MS are roof-edge outlines (eaves may add
+     width); the roof-lean / ground reference check (item 5) also bears
+     on this.
 7. Attributes: floors_src = plans (floors = plan levels above ground), a
    levels table per building, has_indoor = true in buildings.geojson where
    indoor data exists.

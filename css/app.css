@@ -81,6 +81,7 @@ header .sub { color: var(--muted); font-size: 13px; }
 .rail button { position: relative; border: 0; border-bottom: 1px solid var(--line); background: #fff;
   width: 48px; height: 44px; font-weight: 600; }
 .rail button:last-child { border-bottom: 0; }
+.rail[hidden] { display: none; }
 .rail button.active { background: var(--ink); color: #fff; }
 .rail button.used::after { content: ""; position: absolute; right: 5px; top: 5px; width: 8px; height: 8px;
   border-radius: 50%; background: var(--route); }
@@ -104,6 +105,11 @@ header .sub { color: var(--muted); font-size: 13px; }
 .card button { border: 0; border-radius: 6px; padding: 6px 10px; font-weight: 600; }
 .card .go { background: var(--route); color: #fff; }
 .card .start { background: #fff; color: var(--route); border: 2px solid var(--route); }
+.bcard p { margin: 0 0 4px; }
+.bcard .floors { color: var(--ink); }
+.bcard .src { font-size: 12px; }
+.bcard .btns { margin-top: 8px; }
+#results li.bldg b { min-width: 2.2em; }
 
 /* Mobile: panel becomes a bottom sheet */
 @media (max-width: 700px) {
