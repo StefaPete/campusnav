@@ -86,16 +86,43 @@ bldg_name, floors (+ au_building, floors_src); and one
 <CAMPUS>_AOI_boundary.gpkg. The campus map PDF is authoritative where sources
 disagree (conflation rules: scripts\footprints\README.md, step 06).
 
+### Objective / downstream use
+The campus footprints are the pre-step for extending the P Building pilot
+into a campus-wide app. Downstream uses:
+(a) campus AOIs are used outside this repo to download DEMs (layer aoi_dem,
+    AU_campuses_AOI_wgs84.geojson), so AOIs are delivered first (Gate 2a);
+(b) building footprints are the georeferencing target for the detailed
+    building floor plans (CAD, metres; Phase 3): pos_acc_m, anchor_ok,
+    bldg_uid, MGA copies;
+(c) footprints become the campus-level base layer of the app (bldg_uid as
+    key, data\campus_buildings.geojson).
+Floors from this phase are provisional: the detailed plans override them in
+Phase 3 (floors_src = plans).
+
 ### Inputs / outputs
 In:  data\campusMap_PDF\*.pdf (8 maps; vector, codes and legend drawn as
      outlines, not text), MS GlobalMLBuildingFootprints (downloaded tiles,
      ODbL), OSM campus polygons and building:levels (Overpass, ODbL), human
      AOI edits, GCPs and lookup CSVs.
 Out: gis\footprints\<ID>_buildings.gpkg, gis\footprints\AOI\<ID>_AOI_boundary.gpkg,
-     gis\footprints\AU_campus_buildings.gpkg, gis\footprints\lookup\,
-     gis\footprints\qa\ (QA_report.md, <ID>_label_check.md; PNGs not
-     committed); data\campus_buildings.geojson (EPSG:4326, ODbL; the only
-     published file, see Constraints). Work CRS EPSG:8059 (state-wide).
+     (layers aoi_boundary, aoi_buffer, aoi_ring, aoi_dem = buffer + 200 m,
+     simplified, no holes), gis\footprints\AOI\AU_campuses_AOI_wgs84.geojson
+     (aoi_boundary + aoi_dem with bbox fields) and AOI_report.md,
+     gis\footprints\<ID>_buildings_mga.gpkg (campus crs_out: EPSG:7854;
+     Whyalla EPSG:7853), gis\footprints\AU_campus_buildings.gpkg,
+     gis\footprints\lookup\, gis\footprints\qa\ (QA_report.md,
+     <ID>_label_check.md; PNGs not committed); data\campus_buildings.geojson
+     (EPSG:4326, ODbL; the only published file, see Constraints).
+     Work CRS EPSG:8059 (state-wide).
+Keys and accuracy (s07): bldg_uid = <CAMPUS_ID>_<bldg_no> (bldg_no = map
+     code, upper case, as in the plans' room numbers, e.g. P -> P1-25;
+     unlabelled <CAMPUS_ID>_U<nnn> by centroid order); a map shape with several
+     codes (Mawson H;J, D;E) gives one row per code with shared_geom = true
+     until a manual split (manual\<ID>_split_manual.gpkg, applied in s04) makes
+     separate pieces (then n PDF : 1 MS -> confirmed_split); pos_acc_m = 1.5 for
+     reference geometry, max(georef LOO RMSE, 2.0) for PDF geometry;
+     anchor_ok = confirmed / confirmed_merged / confirmed_split with
+     match_iou >= 0.8 and not shared_geom.
 Not used: the 3D city model (data\3dCityModel\, s05_citymodel.py, step 05c).
      It is the ACC model: mesh-only formats (.blend/.fbx/.3ds/.x, KMZ with one
      merged SketchUp .dae), about 2013, CBD only, no storeys or building ids,
@@ -107,7 +134,16 @@ Not used: the 3D city model (data\3dCityModel\, s05_citymodel.py, step 05c).
    AGENTS.md update; frame clipping, au_building, exit codes, OSM levels step,
    web export; synthetic test passes; s00 inventory. STOP after inventory
    (done 2026-12-07).
-2. AOI + MS + PDF extraction (s01, s02, s03), campus by campus starting with
+2a. AOIs first, all 8 campuses (s01, OSM or manual; no GCPs needed):
+   aoi_dem, AU_campuses_AOI_wgs84.geojson, AOI_report.md (source, OSM
+   names/ids, areas, disjoint parts, old names, City East / City West
+   overlaps, Whyalla student village, City East National Wine Centre).
+   STOP (Gate 2a): you check the AOIs and start the DEM download.
+   After a campus is georeferenced (s04), s01 re-checks completeness: every
+   university map building outside aoi_boundary is listed, and aoi_dem must
+   contain all of them + 100 m, else a loud warning (DEM re-download). The
+   AOI is never changed automatically; you decide via *_manual.gpkg.
+2b. MS + PDF extraction (s02, s03), campus by campus starting with
    MAWSON_LAKES: frame clipping / panel frames, fill colours confirmed from
    fill_colours.png. Labels: s03 writes a crop per building polygon
    (_work\pdf\<stem>\crops\, never committed); Claude transcribes each map
@@ -117,14 +153,19 @@ Not used: the 3D city model (data\3dCityModel\, s05_citymodel.py, step 05c).
    code, confidence high/low, note), and s03 uses it as the label source.
    Cross-check in qa\<ID>_label_check.md: polygon grid cell vs legend grid
    cell, low-confidence reads, legend codes with no polygon, university
-   polygons with no code. STOP: you check AOIs in QGIS (optional
-   _manual.gpkg; Whyalla incl. student village, City East incl. National
-   Wine Centre) and set >= 6 GCPs per map frame (page.png.points).
+   polygons with no code. STOP (Gate 2b): you set >= 6 GCPs per map frame
+   (page.png.points).
 3. Georef, OSM levels, conflate, export, QA (s04, s05 OSM levels, s01, s06,
    s07, s08): report RMSE / LOO RMSE, status counts, removed, % with
-   bldg_no / name / floors (by floors_src); read each QA map. STOP: you
-   review <ID>_building_lookup.csv (codes, names, floors_override) and the
-   label check; re-run s07, s08.
+   bldg_no / name / floors (by floors_src), anchor_ok count of campus-zone
+   buildings, AOI completeness; read each QA map. Mawson Lakes benchmark:
+   the new P footprint vs the georeferenced P Building data (EPSG:7854,
+   floor_outlines L1): centroid offset (m), rotation (deg), IoU, Hausdorff,
+   and whether the offset looks like roof-vs-wall (MS) or georef error.
+   STOP (Gate 3): you review <ID>_building_lookup.csv (codes, names,
+   floors_override), the "Open lookup questions" in QA_report.md and whether
+   shared shapes (H;J, D;E) are split (one plan per code -> split); re-run
+   s04 (if split), s06, s07, s08.
 4. Web export and verification: data\campus_buildings.geojson built locally,
    ODbL/OSM attribution in README, LICENSE and the map; verify.ps1 and
    project_check.ps1 extended. Commit/push only after the safety check and
@@ -132,13 +173,24 @@ Not used: the 3D city model (data\3dCityModel\, s05_citymodel.py, step 05c).
 
 Floors priority (s07): lookup floors_override > OSM building:levels (best
 overlap) > round(MS height / 3.8 m); floors_src names the source used.
+These floors are provisional (Phase 3: floors_src = plans).
 
 ### Acceptance criteria
 - [ ] Synthetic test (scripts\footprints\tests\run_synthetic.py): 15
       buildings (confirmed 9, confirmed_split 2, changed_per_pdf 1,
-      new_per_pdf 1, ref_only 2), 1 removed, au_building and floors priority
-      checked.
-- [ ] 8 AOI GeoPackages (aoi_boundary, aoi_buffer, aoi_ring), source recorded.
+      new_per_pdf 1, ref_only 2), 1 removed; au_building, floors priority,
+      pos_acc_m, anchor_ok, unique bldg_uid, MGA output CRS, aoi_dem,
+      AOI GeoJSON, shared_geom rows and manual split checked.
+- [ ] 8 AOI GeoPackages (aoi_boundary, aoi_buffer, aoi_ring, aoi_dem), source
+      recorded; AU_campuses_AOI_wgs84.geojson with bbox fields; AOIs checked
+      by you at Gate 2a.
+- [ ] AOI completeness after georeferencing: aoi_dem contains all university
+      map buildings + 100 m for every campus (or the AOI was fixed).
+- [ ] bldg_uid unique per campus; shared_geom rows resolved or accepted at
+      Gate 3; <ID>_buildings_mga.gpkg in the campus MGA zone.
+- [ ] pos_acc_m and anchor_ok set for every building; anchor_ok count of
+      campus-zone buildings reported per campus.
+- [ ] Mawson Lakes P benchmark reported (offset, rotation, IoU, Hausdorff).
 - [ ] Every map frame georeferenced with LOO RMSE <= 4 m (or justified).
 - [ ] Every campus-zone building has campus and floors; every building on the
       map legend has bldg_no and bldg_name; buffer buildings may lack codes.
@@ -160,6 +212,24 @@ data_check.mjs checks campus_buildings.geojson (schema, bounds, size).
 project_check.ps1 adds: pymupdf/mercantile imports; campusMap_PDF,
 3dCityModel, gis\footprints\_work, footprint *.gpkg / *.png and (until the
 map-owner OK) data\campus_buildings.geojson not committable.
+
+## Phase 3 - Detailed building plans (draft stub, not started)
+Objective: georeference the detailed building floor plans (CAD, metres;
+arriving after Phase 2) onto the campus footprints and make them the source
+of floors (floors_src = plans) and indoor data for the campus-wide app.
+Approach (to be confirmed when the plans arrive):
+- Per building: rigid fit (rotation + translation, scale fixed = 1, plans
+  are in metres) of the plan's outer wall outline (ground floor) to its
+  anchor_ok footprint, joined by bldg_uid / bldg_no; boundary matching
+  (e.g. ICP on densified outlines, trimmed), initialised from centroid and
+  principal axes.
+- Report per building: residual RMS and max (m), rotation (deg),
+  translation (m), outline IoU; flag fits worse than ~2 x pos_acc_m.
+- Fallback where anchor_ok is false (PDF-derived, shared_geom, poor IoU):
+  manual GCPs between plan and imagery / footprints.
+- Shared map shapes are split at Gate 3 when plans exist per code.
+- Stop points: after the plan inventory (formats, CRS, naming vs bldg_no);
+  after the fits (residual review).
 
 ## Constraints
 - Stack and safety rules as in AGENTS.md. Reuse existing dependencies.

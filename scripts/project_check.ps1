@@ -73,7 +73,8 @@ if (-not (Test-Path (Join-Path $root '.git'))) {
     # and the web GeoJSON (blocked until the map owner OKs publication, PLAN.md Constraints)
     $fp = @($files | Where-Object {
         $_ -match '^data/(campusMap_PDF|3dCityModel|DEM)/|^gis/footprints/_work/|^gis/footprints/.*\.png$|^data/campus_buildings\.geojson$' -or
-        ($_ -match '^gis/footprints/.*\.gpkg$' -and $_ -notmatch '_AOI_boundary_manual\.gpkg$') })
+        $_ -match '^gis/footprints/.*\.geojson$' -or
+        ($_ -match '^gis/footprints/.*\.gpkg$' -and $_ -notmatch '(_AOI_boundary_manual|_split_manual)\.gpkg$') })
     if ($fp.Count) { Add-Result 'footprint data excluded' 'FAIL' ($fp -join ', ') }
     else { Add-Result 'footprint data excluded' 'PASS' 'no map PDFs/renders, 3D model, work files, footprint gpkg or web GeoJSON committable' }
 

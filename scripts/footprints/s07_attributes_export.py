@@ -9,8 +9,21 @@ Sources, in priority order
               (the 3D model step s05_citymodel is set aside in Phase 2, so its sources stay empty)
   height_m    3D model (measuredHeight or zmax-zmin) > MS estimated height
   au_building university building per the campus map fill colour (null = not on the map)
+  Floors from this phase are provisional: the detailed floor plans (Phase 3) override them
+  (floors_src = plans).
+App / Phase 3 keys
+  bldg_uid    <CAMPUS_ID>_<bldg_no> (bldg_no = map code, upper case, the style of the plans' room
+              numbers, e.g. P -> rooms P1-25); unlabelled: <CAMPUS_ID>_U<nnn>, numbered by centroid
+              (north to south, then west to east) so it is stable across re-runs of the same inputs.
+  shared_geom true when one map shape carries several codes (e.g. H;J): one row per code, same
+              geometry, until a manual split (s04, manual/<ID>_split_manual.gpkg) separates them.
+  pos_acc_m   1.5 (pos_acc_ref_m) for reference geometry (MS / confirmed*); PDF-derived:
+              max(georef LOO RMSE, pos_acc_pdf_min_m).
+  anchor_ok   true only for confirmed / confirmed_merged / confirmed_split with match_iou >=
+              anchor_min_iou and not shared_geom: footprints a floor plan's outline can be fitted to.
 Deliverables (out_dir):
-  <ID>_buildings.gpkg       layers buildings, aoi_boundary, aoi_buffer, qa_removed, qa_pdf_georef
+  <ID>_buildings.gpkg       layers buildings, aoi_boundary, aoi_buffer, aoi_dem, qa_removed, qa_pdf_georef
+  <ID>_buildings_mga.gpkg   buildings + AOI layers in the campus MGA zone (campus crs_out)
   AU_campus_buildings.gpkg  all campuses (layer buildings)
   paths.web_geojson         WGS84 GeoJSON of all campuses for the MapLibre app (WEB_COLS only)
 """
@@ -22,11 +35,16 @@ import pandas as pd
 
 from fpcommon import aoi_path, campuses, cli, log, wd, run
 
-COLS = ["campus_id", "campus", "bldg_no", "bldg_name", "au_building", "floors", "floors_src", "height_m", "height_src",
-        "zone", "status", "geom_src", "match_iou", "hausdorff_m", "ms_conf", "georef_rmse_m", "area_m2",
-        "pdf_poly_id", "ref_ids", "cm_obj_id", "osm_id", "geometry"]
-WEB_COLS = ["campus_id", "campus", "bldg_no", "bldg_name", "au_building", "floors", "floors_src", "height_m",
-            "zone", "status", "geom_src", "geometry"]
+COLS = ["bldg_uid", "campus_id", "campus", "bldg_no", "bldg_name", "au_building", "shared_geom", "floors", "floors_src",
+        "height_m", "height_src", "zone", "status", "geom_src", "pos_acc_m", "anchor_ok", "match_iou", "hausdorff_m",
+        "ms_conf", "georef_rmse_m", "area_m2", "pdf_poly_id", "ref_ids", "cm_obj_id", "osm_id", "geometry"]
+WEB_COLS = ["bldg_uid", "campus_id", "campus", "bldg_no", "bldg_name", "au_building", "shared_geom", "floors",
+            "floors_src", "height_m", "zone", "status", "geom_src", "geometry"]
+ANCHOR_STATUS = ("confirmed", "confirmed_merged", "confirmed_split")
+
+
+def norm_code(x) -> str:
+    return str(x or "").strip().upper()
 
 
 def read_lookup(cfg, cid):
@@ -35,8 +53,47 @@ def read_lookup(cfg, cid):
         p = d / n
         if p.exists():
             df = pd.read_csv(p, dtype=str).fillna("")
-            return {r["bldg_no"]: r for _, r in df.iterrows()}, n
+            return {norm_code(r["bldg_no"]): r for _, r in df.iterrows()}, n
     return {}, None
+
+
+def explode_codes(B):
+    """one row per code; rows of a multi-code map shape share the geometry (shared_geom true)."""
+    rows = []
+    for _, r in B.iterrows():
+        codes = list(dict.fromkeys(norm_code(x) for x in str(r["bldg_no"]).split(";") if norm_code(x)))
+        for code in codes or [""]:
+            d = r.to_dict()
+            d["bldg_no"], d["shared_geom"] = code, len(codes) > 1
+            rows.append(d)
+    return gpd.GeoDataFrame(rows, geometry="geometry", crs=B.crs)
+
+
+def assign_uids(B, cid):
+    """<cid>_<code>; duplicates get _2, _3 (warning); unlabelled <cid>_U001.. ordered north->south, west->east."""
+    uid = pd.Series("", index=B.index, dtype=object)
+    coded = B["bldg_no"] != ""
+    seen = {}
+    for k in B.index[coded]:
+        u = f"{cid}_{B.at[k, 'bldg_no']}"
+        seen[u] = seen.get(u, 0) + 1
+        if seen[u] > 1 and not B.at[k, "shared_geom"]:
+            log.warning("%s: code %s on %d separate footprints - uid %s_%d", cid, B.at[k, "bldg_no"], seen[u], u, seen[u])
+        uid[k] = u if seen[u] == 1 else f"{u}_{seen[u]}"
+    c = B.geometry[~coded].centroid
+    order = sorted(c.index, key=lambda k: (-round(c[k].y), round(c[k].x)))
+    for n, k in enumerate(order, 1):
+        uid[k] = f"{cid}_U{n:03d}"
+    return uid
+
+
+def positional(B, A):
+    pdf = B["geom_src"].fillna("") == "PDF"
+    rmse = pd.to_numeric(B["georef_rmse_m"], errors="coerce").fillna(0)
+    pos = np.where(pdf, np.maximum(rmse, A.get("pos_acc_pdf_min_m", 2.0)), A.get("pos_acc_ref_m", 1.5))
+    anchor = (B["status"].isin(ANCHOR_STATUS) & (pd.to_numeric(B["match_iou"], errors="coerce").fillna(0)
+                                                  >= A.get("anchor_min_iou", 0.8)) & ~B["shared_geom"].astype(bool))
+    return np.round(pos, 2), anchor
 
 
 def floors_from_h(h, A):
@@ -107,6 +164,7 @@ def main():
             B["au_building"] = pd.NA
         B["campus_id"], B["campus"] = c["id"], c["name"]
         B["bldg_no"] = B["bldg_no_pdf"].fillna("")
+        B = explode_codes(B)
         names, fl, fls, hs, hsrc = [], [], [], [], []
         for _, r in B.iterrows():
             codes = [x for x in str(r["bldg_no"]).split(";") if x]
@@ -132,14 +190,31 @@ def main():
             fl.append(f), fls.append(s), hs.append(None if h is None else round(float(h), 1)), hsrc.append(hsrc_)
         B["bldg_name"], B["floors"], B["floors_src"], B["height_m"], B["height_src"] = names, fl, fls, hs, hsrc
         B["floors"] = B["floors"].astype("Int64")
-        B = B[COLS].sort_values(["zone", "bldg_no"]).reset_index(drop=True)
+        B["pos_acc_m"], B["anchor_ok"] = positional(B, A)
+        B["bldg_uid"] = assign_uids(B, c["id"])
+        B = B[COLS].sort_values(["zone", "bldg_uid"]).reset_index(drop=True)
 
         out = od / f"{c['id']}_buildings.gpkg"
         out.unlink(missing_ok=True)
         B.to_file(out, layer="buildings", driver="GPKG")
         ap = aoi_path(cfg, c["id"])
-        for lyr in ("aoi_boundary", "aoi_buffer"):
-            gpd.read_file(ap, layer=lyr).to_file(out, layer=lyr, driver="GPKG")
+        aoi_layers = {}
+        for lyr in ("aoi_boundary", "aoi_buffer", "aoi_dem"):
+            try:
+                aoi_layers[lyr] = gpd.read_file(ap, layer=lyr)
+            except Exception:
+                log.warning("%s: AOI layer %s missing - re-run step 01", c["id"], lyr)
+                continue
+            aoi_layers[lyr].to_file(out, layer=lyr, driver="GPKG")
+        crs_out = c.get("crs_out", "EPSG:7854")
+        mga = od / f"{c['id']}_buildings_mga.gpkg"
+        mga.unlink(missing_ok=True)
+        B.to_crs(crs_out).to_file(mga, layer="buildings", driver="GPKG")
+        for lyr, g in aoi_layers.items():
+            g.to_crs(crs_out).to_file(mga, layer=lyr, driver="GPKG")
+        n_c = (B.zone == "campus").sum()
+        log.info("%s: anchor_ok %d of %d campus-zone buildings; MGA copy %s (%s)", c["id"],
+                 int((B.anchor_ok & (B.zone == "campus")).sum()), n_c, mga.name, crs_out)
         try:
             gpd.read_file(cp, layer="qa_removed").to_file(out, layer="qa_removed", driver="GPKG")
         except Exception:

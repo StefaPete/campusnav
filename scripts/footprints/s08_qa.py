@@ -19,6 +19,25 @@ STATUS_COL = {"confirmed": "#4c9a2a", "confirmed_merged": "#76b041", "confirmed_
               "ref_only_small_kept": "#b8d4e3"}
 
 
+def open_questions(od, cid):
+    """label-check findings (s03) + lookup rows with notes or without a name -> decided at Gate 3."""
+    import pandas as pd
+    L = ["\n### Open lookup questions"]
+    lc = od / "qa" / f"{cid}_label_check.csv"
+    if lc.exists():
+        for _, r in pd.read_csv(lc, dtype=str).fillna("").iterrows():
+            L.append(f"- {r['section']}: {r['item']}")
+    lkd = od / "lookup"
+    p = next((lkd / n for n in (f"{cid}_building_lookup.csv", f"{cid}_building_lookup_draft.csv") if (lkd / n).exists()), None)
+    if p is not None:
+        for _, r in pd.read_csv(p, dtype=str).fillna("").iterrows():
+            if not r["bldg_name"].strip():
+                L.append(f"- lookup `{r['bldg_no']}`: no name ({p.name})")
+            elif r.get("notes", "").strip():
+                L.append(f"- lookup `{r['bldg_no']}`: {r['notes']}")
+    return L + ([] if len(L) > 1 else ["- none"]) + [""]
+
+
 def main():
     a, cfg = cli(__doc__)
     od = cfg["_paths"]["out_dir"]
@@ -66,9 +85,14 @@ def main():
               "- georeferencing: " + "; ".join(f"{k}: {v.get('transform')} {v.get('n_gcp')} GCPs, RMSE "
                                                   f"{v.get('rmse_gcp_m')} m, LOO {v.get('loo_rmse_m')}" for k, v in rep.items()),
               ""]
+        if "anchor_ok" in B:
+            cz = B[B.zone == "campus"]
+            L.append(f"- anchor_ok (plan georeferencing targets): {int(cz.anchor_ok.sum())} of {len(cz)} campus-zone "
+                     f"buildings; shared_geom rows: {int(B['shared_geom'].sum()) if 'shared_geom' in B else 0}")
         unl = B[(B.zone == "campus") & (B.bldg_no.fillna("") == "")]
         if len(unl):
             L.append(f"- ⚠ {len(unl)} campus buildings without building number (check lookup / labels)\n")
+        L += open_questions(od, c["id"])
         log.info("%s: QA map written", c["id"])
     (qd / "QA_report.md").write_text("\n".join(L), encoding="utf-8")
 

@@ -17,6 +17,12 @@ each its own stem + GCPs), `au_building` from the fill colour (`au_fills`), code
 cross-check `qa/<ID>_label_check.md`, OSM `building:levels` as step 05 (`s05_osm_levels.py`), the 3D
 city model reader moved to step 05c and set aside, non-zero exit codes on missing inputs, and the web
 export `paths.web_geojson`. Test: `python tests/run_synthetic.py`.
+Downstream (PLAN.md): AOIs are delivered first for DEM downloads (`aoi_dem` = buffer + 200 m, no holes;
+`AOI/AU_campuses_AOI_wgs84.geojson`; `AOI/AOI_report.md` incl. a completeness check once a campus is
+georeferenced). For georeferencing the detailed floor plans s07 adds `bldg_uid`, `shared_geom` (one row
+per code of a multi-code map shape; split with `manual/<ID>_split_manual.gpkg`, applied in s04),
+`pos_acc_m`, `anchor_ok`, and `<ID>_buildings_mga.gpkg` in the campus MGA zone (`crs_out`).
+**Floors from this pipeline are provisional**: the detailed plans override them (`floors_src = plans`).
 
 ---------------------------------------------------------------------------------------------------
 ## 1. Task and data

@@ -39,9 +39,50 @@ if out.exists():
     web = root / "data/campus_buildings.geojson"
     if not web.exists() or len(gpd.read_file(web)) != len(B):
         fails.append("web GeoJSON missing or incomplete")
-    print(f"synthetic: {len(B)} buildings {got}, removed {removed}, floors {fl}")
+    # positional accuracy, anchors, uids, MGA copy, AOI products
+    rmse = B["georef_rmse_m"].fillna(0)
+    want_pos = rmse.clip(lower=2.0).where(B["geom_src"].eq("PDF"), 1.5).round(2)
+    if not (B["pos_acc_m"].round(2) == want_pos).all():
+        fails.append("pos_acc_m: 1.5 for reference geometry, max(LOO RMSE, 2.0) for PDF geometry")
+    want_anchor = B["status"].isin(["confirmed", "confirmed_merged", "confirmed_split"]) & (B["match_iou"].fillna(0) >= 0.8) & ~B["shared_geom"]
+    if not (B["anchor_ok"] == want_anchor).all() or not B["anchor_ok"].any():
+        fails.append(f"anchor_ok rule violated or no anchors ({int(B['anchor_ok'].sum())})")
+    if B["bldg_uid"].duplicated().any() or (B["bldg_uid"] == "").any():
+        fails.append(f"bldg_uid not unique: {B.loc[B['bldg_uid'].duplicated(), 'bldg_uid'].tolist()}")
+    if not B.loc[B["bldg_no"] == "", "bldg_uid"].str.match(r"^TEST_U\d{3}$").all() or "TEST_A" not in set(B["bldg_uid"]):
+        fails.append("bldg_uid format")
+    mga = root / "data/footprints/TEST_buildings_mga.gpkg"
+    if not mga.exists() or gpd.read_file(mga, layer="buildings").crs.to_epsg() != 7854:
+        fails.append("MGA copy missing or not EPSG:7854")
+    aoi = root / "data/footprints/AOI/TEST_AOI_boundary.gpkg"
+    dem = gpd.read_file(aoi, layer="aoi_dem").geometry.iloc[0]
+    holes = any(len(p.interiors) for p in getattr(dem, "geoms", [dem]))
+    if holes or not dem.contains(gpd.read_file(aoi, layer="aoi_buffer").geometry.iloc[0].buffer(190)):
+        fails.append("aoi_dem must cover AOI buffer + ~200 m without holes")
+    aw = gpd.read_file(root / "data/footprints/AOI/AU_campuses_AOI_wgs84.geojson")
+    if set(aw["kind"]) != {"aoi_boundary", "aoi_dem"} or aw.crs.to_epsg() != 4326 or aw[["minx", "miny", "maxx", "maxy"]].isna().any().any():
+        fails.append("AU_campuses_AOI_wgs84.geojson: kinds / CRS / bbox fields")
+    print(f"synthetic: {len(B)} buildings {got}, removed {removed}, floors {fl}, anchors {int(B['anchor_ok'].sum())}")
 else:
     fails.append(f"{out} not written")
+
+# ---- unit checks: multi-code map shapes (one row per code, shared_geom) and the manual split
+sys.path.insert(0, str(HERE.parent))
+from shapely.geometry import box  # noqa: E402
+from s04_pdf_georef import apply_split  # noqa: E402
+from s07_attributes_export import assign_uids, explode_codes  # noqa: E402
+
+two = gpd.GeoDataFrame({"bldg_no": ["H;J", "K", ""], "pdf_poly_id": ["p1", "p2", "p3"]},
+                       geometry=[box(0, 0, 20, 10), box(30, 0, 40, 10), box(0, 30, 5, 35)], crs=8059)
+E = explode_codes(two)
+E["bldg_uid"] = assign_uids(E, "T")
+if sorted(E["bldg_uid"]) != ["T_H", "T_J", "T_K", "T_U001"] or E["shared_geom"].tolist() != [True, True, False, False]:
+    fails.append(f"explode_codes / assign_uids: {E[['bldg_uid', 'shared_geom']].values.tolist()}")
+S = gpd.GeoDataFrame({"bldg_no": ["h", "J"]}, geometry=[box(-1, -1, 12, 11), box(12, -1, 21, 11)], crs=8059)
+P = apply_split(two, S, "T")
+pc = {r.bldg_no: round(r.geometry.area) for r in P.itertuples()}
+if pc != {"H": 120, "J": 80, "K": 100, "": 25}:
+    fails.append(f"apply_split: {pc}")
 for f in fails:
     print("FAIL", f)
 print("synthetic:", "passed" if not fails else f"{len(fails)} failed")

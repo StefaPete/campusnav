@@ -238,12 +238,56 @@ def main():
             continue
         B = pd.concat(outs_b, ignore_index=True)
         B = dedupe(B)
+        sp = split_path(cfg, c["id"])
+        if sp.exists():
+            B = apply_split(B, gpd.read_file(sp).to_crs(crs), c["id"])
         out = wd(cfg, "georef", f"{c['id']}_pdf_georef.gpkg")
         out.unlink(missing_ok=True)
         B.to_file(out, layer="buildings", driver="GPKG")
         if outs_l:
             pd.concat(outs_l, ignore_index=True).to_file(out, layer="labels", driver="GPKG")
         write_json(wd(cfg, "georef", f"{c['id']}_georef_report.json"), report)
+
+
+def split_path(cfg, cid):
+    return cfg["_paths"]["out_dir"] / "manual" / f"{cid}_split_manual.gpkg"
+
+
+def apply_split(B, S, cid="", min_rest_frac=0.05):
+    """Split map polygons that carry several codes (e.g. 'H;J', drawn as one shape) with hand-drawn split
+    areas (polygons, field bldg_no = one code each, EPSG any). Each code's piece = polygon ∩ its area; a
+    remainder goes to the codes without an area, else to the largest piece. s06 then treats the pieces as
+    separate PDF buildings (n PDF : 1 reference -> confirmed_split)."""
+    S = S.assign(bldg_no=S["bldg_no"].astype(str).str.strip().str.upper())
+    rows = []
+    for _, r in B.iterrows():
+        codes = [x for x in str(r.get("bldg_no") or "").split(";") if x]
+        areas = S[S["bldg_no"].isin(codes)] if len(codes) > 1 else S.iloc[0:0]
+        if not len(areas):
+            rows.append(r.to_dict())
+            continue
+        pieces, rest = [], r.geometry
+        for _, s in areas.iterrows():
+            pc = r.geometry.intersection(s.geometry)
+            if pc.is_empty or pc.area < 1.0:
+                continue
+            d = r.to_dict()
+            d.update(bldg_no=s["bldg_no"], n_codes=1, pdf_poly_id=f"{r['pdf_poly_id']}#{s['bldg_no']}", geometry=pc)
+            pieces.append(d)
+            rest = rest.difference(pc)
+        left = [x for x in codes if x not in {p["bldg_no"] for p in pieces}]
+        if not rest.is_empty and rest.area >= min_rest_frac * r.geometry.area:
+            if left:
+                d = r.to_dict()
+                d.update(bldg_no=";".join(left), n_codes=len(left), pdf_poly_id=f"{r['pdf_poly_id']}#rest", geometry=rest)
+                pieces.append(d)
+            elif pieces:
+                big = max(pieces, key=lambda p: p["geometry"].area)
+                big["geometry"] = big["geometry"].union(rest)
+                log.warning("%s: split of %s leaves %.0f m² uncovered - added to %s", cid, r["bldg_no"], rest.area, big["bldg_no"])
+        rows += pieces or [r.to_dict()]
+        log.info("%s: split %s -> %s", cid, r["bldg_no"], [p["bldg_no"] for p in pieces])
+    return gpd.GeoDataFrame(rows, geometry="geometry", crs=B.crs)
 
 
 def dedupe(B):

@@ -123,7 +123,7 @@ cfg = yaml.safe_load((Path(__file__).parents[1] / "config.yaml").read_text())
 cfg["paths"].update(root=str(root), work_dir="data/footprints/_work", out_dir="data/footprints",
                     aoi_dir="data/footprints/AOI", web_geojson="data/campus_buildings.geojson")
 cfg["campuses"] = [{"id": "TEST", "name": "Test Campus", "center": [138.6105, -34.8085], "search_radius_m": 500,
-                    "pdfs": ["test_mawson.pdf"]}]
+                    "crs_out": "EPSG:7854", "pdfs": ["test_mawson.pdf"]}]
 # the synthetic map has text code labels and one grey building fill: generic settings, no AU-map frame
 for k in ("clip_pt", "grid_pt"):
     cfg["pdf_defaults"].pop(k, None)

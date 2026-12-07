@@ -559,14 +559,17 @@ def label_check(cfg, c, bld, lk):
          f"- polygons: {len(bld)} (university {int(bld['au_building'].sum())}, other {int((~bld['au_building']).sum())})",
          f"- with code: {len(has)} (text {int((bld['code_src'] == 'text').sum())}, visual {int((bld['code_src'] == 'visual').sum())})",
          f"- legend entries: {len(leg)}\n"]
+    found = []
     for title, items in (("Grid-cell mismatches (legend vs polygon)", grid_mis), ("Low-confidence reads", low),
                          ("Codes read but not in the legend", not_in_leg), ("Legend codes with no polygon", no_poly),
                          ("University polygons without a code", au_nocode)):
         L.append(f"## {title} ({len(items)})")
         L += [f"- {x}" for x in items] or ["- none"]
         L.append("")
+        found += [{"section": title, "item": x} for x in items]
     qd = cfg["_paths"]["out_dir"] / "qa"
     qd.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(found, columns=["section", "item"]).to_csv(qd / f"{c['id']}_label_check.csv", index=False)   # -> s08
     (qd / f"{c['id']}_label_check.md").write_text("\n".join(L), encoding="utf-8")
     log.info("%s: label check: %d coded / %d polygons, %d grid mismatches, %d legend codes without polygon, "
              "%d university polygons without code", c["id"], len(has), len(bld), len(grid_mis), len(no_poly), len(au_nocode))

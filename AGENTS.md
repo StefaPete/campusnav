@@ -19,8 +19,9 @@
   data\campusMap_PDF\, data\3dCityModel\.
 - Human-edited footprint inputs, scripts only read them:
   gis\footprints\AOI\<ID>_AOI_boundary_manual.gpkg,
-  gis\footprints\_work\pdf\<stem>\page.png.points (QGIS GCPs) and
-  gis\footprints\lookup\<ID>_building_lookup.csv.
+  gis\footprints\_work\pdf\<stem>\page.png.points (QGIS GCPs),
+  gis\footprints\manual\<ID>_split_manual.gpkg (code areas splitting shared
+  map shapes) and gis\footprints\lookup\<ID>_building_lookup.csv.
 - gis\edits.gpkg is edited by a human in QGIS. Scripts may create it once
   (--candidates); afterwards only read it. Never overwrite it.
 

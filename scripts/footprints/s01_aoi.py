@@ -8,8 +8,16 @@ Each AOI gpkg has layers:
   aoi_boundary   campus polygon          (campus_id, campus, source, area_ha)
   aoi_buffer     AOI buffered by buffer_m (default 100 m)
   aoi_ring       buffer minus campus (the "surrounding" zone)
-Plus AOI/AU_campuses_AOI_boundary.gpkg with all campuses.
-Re-run after editing a *_manual.gpkg or after step 04 (for pdf_hull fallback).
+  aoi_dem        AOI buffer + aoi.dem_margin_m, simplified, holes removed (DEM download extent)
+Plus, from every campus AOI file present (also when --campus ran a subset):
+  AOI/AU_campuses_AOI_boundary.gpkg   layers aoi_boundary, aoi_buffer, aoi_dem
+  AOI/AU_campuses_AOI_wgs84.geojson   aoi_boundary + aoi_dem polygons (field kind) with bbox minx..maxy
+  AOI/AOI_report.md                   source, OSM names/ids, areas, parts, completeness check
+Completeness check (once step 04 has georeferenced a campus): every university (au_building) map
+polygon outside aoi_boundary is listed; aoi_dem must contain all of them + completeness_margin_m,
+else a loud warning (the DEM extent would need re-downloading). The AOI is never changed
+automatically: fix it with <ID>_AOI_boundary_manual.gpkg.
+Re-run after editing a *_manual.gpkg or after step 04 (for pdf_hull fallback and the check).
 """
 from __future__ import annotations
 
@@ -99,10 +107,41 @@ def build_aoi(cfg, c) -> tuple[shapely.Geometry | None, str, str]:
     return None, "missing", ""
 
 
+def dem_extent(geom, cfg):
+    """AOI buffer + dem_margin_m, simplified, holes removed."""
+    g = geom.buffer(cfg["buffer_m"] + cfg["aoi"].get("dem_margin_m", 200), quad_segs=16)
+    g = g.simplify(cfg["aoi"].get("dem_simplify_m", 5))
+    return clean(shapely.union_all([Polygon(p.exterior) for p in getattr(g, "geoms", [g])]))
+
+
+def completeness(cfg, cid, aoi, dem) -> list[str]:
+    """after georeferencing: university map buildings outside the AOI / not covered by aoi_dem + margin."""
+    gp = wd(cfg, "georef", f"{cid}_pdf_georef.gpkg")
+    if not gp.exists():
+        return ["- completeness check: not run (campus not georeferenced yet, step 04)"]
+    b = gpd.read_file(gp, layer="buildings").to_crs(cfg["crs_work"])
+    if "au_building" in b:
+        b = b[b["au_building"].fillna(False).astype(bool)]
+    m = cfg["aoi"].get("completeness_margin_m", 100)
+    out_aoi = b[~b.geometry.within(aoi)]
+    L = [f"- completeness check: {len(b)} university map buildings, {len(out_aoi)} not fully inside aoi_boundary"]
+    for _, r in out_aoi.iterrows():
+        frac = r.geometry.difference(aoi).area / r.geometry.area
+        L.append(f"  - `{r.get('bldg_no') or r['pdf_poly_id']}` {frac:.0%} outside the AOI")
+    short = b[~b.geometry.buffer(m).within(dem)]
+    if len(short):
+        codes = ", ".join(str(r.get("bldg_no") or r["pdf_poly_id"]) for _, r in short.iterrows())
+        log.warning("!!! %s: aoi_dem does NOT contain %d university buildings + %d m (%s) - the DEM extent "
+                    "would need re-downloading; fix the AOI via %s_AOI_boundary_manual.gpkg", cid, len(short), m, codes, cid)
+        L.append(f"- **WARNING: aoi_dem does not contain {len(short)} university buildings + {m} m: {codes}**")
+    else:
+        L.append(f"- aoi_dem contains all university map buildings + {m} m")
+    return L
+
+
 def main():
     a, cfg = cli(__doc__)
     crs, buf = cfg["crs_work"], cfg["buffer_m"]
-    allb = []
     for c in campuses(cfg, a.campus):
         geom, src, note = build_aoi(cfg, c)
         if geom is None:
@@ -113,21 +152,85 @@ def main():
         bg = geom.buffer(buf, quad_segs=16)
         bufdf = gpd.GeoDataFrame([{**base, "buffer_m": buf, "area_ha": round(bg.area / 1e4, 2)}], geometry=[bg], crs=crs)
         ring = gpd.GeoDataFrame([{**base, "buffer_m": buf}], geometry=[bg.difference(geom)], crs=crs)
+        dg = dem_extent(geom, cfg)
+        dem = gpd.GeoDataFrame([{**base, "margin_m": buf + cfg["aoi"].get("dem_margin_m", 200),
+                                 "area_ha": round(dg.area / 1e4, 2)}], geometry=[dg], crs=crs)
         out = aoi_path(cfg, c["id"])
         out.unlink(missing_ok=True)
         aoi.to_file(out, layer="aoi_boundary", driver="GPKG")
         bufdf.to_file(out, layer="aoi_buffer", driver="GPKG")
         ring.to_file(out, layer="aoi_ring", driver="GPKG")
-        log.info("%s: AOI %.1f ha (source=%s) -> %s", c["id"], geom.area / 1e4, src, out.name)
-        allb.append(aoi)
-    if allb:
-        allp = cfg["_paths"]["aoi_dir"] / "AU_campuses_AOI_boundary.gpkg"
-        allp.unlink(missing_ok=True)
-        A = pd.concat(allb, ignore_index=True)
-        A.to_file(allp, layer="aoi_boundary", driver="GPKG")
-        B = A.copy()
-        B["geometry"] = B.buffer(buf, quad_segs=16)
-        B.to_file(allp, layer="aoi_buffer", driver="GPKG")
+        dem.to_file(out, layer="aoi_dem", driver="GPKG")
+        log.info("%s: AOI %.1f ha (source=%s), aoi_dem %.1f ha -> %s", c["id"], geom.area / 1e4, src, dg.area / 1e4, out.name)
+    combine(cfg)
+
+
+OLD_NAMES = re.compile(r"University of South Australia|UniSA|University of Adelaide", re.I)
+
+
+def combine(cfg):
+    """combined GeoPackage, WGS84 GeoJSON and AOI_report.md from every campus AOI file present."""
+    crs, ad = cfg["crs_work"], cfg["_paths"]["aoi_dir"]
+    lay = {k: [] for k in ("aoi_boundary", "aoi_buffer", "aoi_dem")}
+    rep = ["# Campus AOIs\n", "| campus | source | OSM names (ids) | parts | AOI ha | aoi_dem ha | notes |",
+           "|---|---|---|---|---|---|---|"]
+    details = []
+    for c in cfg["campuses"]:
+        p = aoi_path(cfg, c["id"])
+        if not p.exists():
+            continue
+        cur = {}
+        for k in lay:
+            try:
+                cur[k] = gpd.read_file(p, layer=k).to_crs(crs)
+                lay[k].append(cur[k])
+            except Exception:
+                log.warning("%s: layer %s missing - re-run step 01", c["id"], k)
+        A = cur["aoi_boundary"].iloc[0]
+        D = cur["aoi_dem"].iloc[0] if "aoi_dem" in cur else None
+        parts = list(getattr(A.geometry, "geoms", [A.geometry]))
+        notes = []
+        if len(parts) > 1:
+            gaps = [round(parts[i].distance(parts[j])) for i in range(len(parts)) for j in range(i + 1, len(parts))]
+            notes.append(f"{len(parts)} disjoint parts (max gap {max(gaps)} m)")
+        ctr = gpd.GeoSeries.from_xy([c["center"][0]], [c["center"][1]], crs=4326).to_crs(crs).iloc[0]
+        far = [round(p_.distance(ctr)) for p_ in parts if p_.distance(ctr) > c.get("search_radius_m", 1000) * 0.75]
+        if far:
+            notes.append(f"part(s) {far} m from the config center")
+        if OLD_NAMES.search(str(A.get("source_note", ""))):
+            notes.append("old UoA/UniSA name in OSM")
+        rep.append(f"| {c['id']} | {A['source']} | {A.get('source_note', '')} | {len(parts)} | {A.geometry.area / 1e4:.1f} | "
+                   f"{'' if D is None else f'{D.geometry.area / 1e4:.1f}'} | {'; '.join(notes)} |")
+        details += [f"\n## {c['id']}"] + completeness(cfg, c["id"], A.geometry, D.geometry if D is not None else A.geometry)
+    if not lay["aoi_boundary"]:
+        return
+    G = {k: pd.concat(v, ignore_index=True) for k, v in lay.items() if v}
+    # pairwise overlaps (e.g. City East / City West buffers)
+    ov = []
+    for k in ("aoi_boundary", "aoi_buffer", "aoi_dem"):
+        g = G.get(k)
+        for i in range(len(g) if g is not None else 0):
+            for j in range(i + 1, len(g)):
+                x = g.geometry.iloc[i].intersection(g.geometry.iloc[j]).area
+                if x > 0:
+                    ov.append(f"- {k}: {g.campus_id.iloc[i]} / {g.campus_id.iloc[j]} overlap {x / 1e4:.2f} ha")
+    rep += ["\n## Overlaps between campuses"] + (ov or ["- none"]) + details
+    allp = ad / "AU_campuses_AOI_boundary.gpkg"
+    allp.unlink(missing_ok=True)
+    for k, g in G.items():
+        g.to_file(allp, layer=k, driver="GPKG")
+    feats = []
+    for k in ("aoi_boundary", "aoi_dem"):
+        if k in G:
+            w = G[k].to_crs(4326)
+            b = w.geometry.bounds.round(6)
+            feats.append(w[["campus_id", "campus", "source", "area_ha", "geometry"]].assign(
+                kind=k, minx=b.minx, miny=b.miny, maxx=b.maxx, maxy=b.maxy))
+    gj = ad / "AU_campuses_AOI_wgs84.geojson"
+    gj.unlink(missing_ok=True)
+    pd.concat(feats, ignore_index=True).to_file(gj, driver="GeoJSON", layer_options={"COORDINATE_PRECISION": 7})
+    (ad / "AOI_report.md").write_text("\n".join(rep) + "\n", encoding="utf-8")
+    log.info("combined %d campus AOIs -> %s, %s, AOI_report.md", len(G["aoi_boundary"]), allp.name, gj.name)
 
 
 if __name__ == "__main__":

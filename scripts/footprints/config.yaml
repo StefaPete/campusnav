@@ -23,41 +23,49 @@ campuses:
     name: Adelaide City Campus East
     center: [138.6055, -34.9205]
     search_radius_m: 900
+    crs_out: EPSG:7854           # MGA zone 54 (GDA2020) for <ID>_buildings_mga.gpkg
     pdfs: [adelaide-city-campus-east-map.pdf]
   - id: CITY_WEST
     name: Adelaide City Campus West
     center: [138.5900, -34.9225]
     search_radius_m: 600
+    crs_out: EPSG:7854           # MGA zone 54 (GDA2020) for <ID>_buildings_mga.gpkg
     pdfs: [adelaide-city-campus-west-map.pdf]
   - id: MAWSON_LAKES
     name: Mawson Lakes Campus
     center: [138.6105, -34.8085]
     search_radius_m: 900
+    crs_out: EPSG:7854           # MGA zone 54 (GDA2020) for <ID>_buildings_mga.gpkg
     pdfs: [mawson-lakes-campus-map.pdf]
   - id: MAGILL
     name: Magill Campus
     center: [138.6790, -34.9150]
     search_radius_m: 600
+    crs_out: EPSG:7854           # MGA zone 54 (GDA2020) for <ID>_buildings_mga.gpkg
     pdfs: [magill-campus-map.pdf]
   - id: WAITE
     name: Waite Campus
     center: [138.6340, -34.9690]
     search_radius_m: 1200
+    crs_out: EPSG:7854           # MGA zone 54 (GDA2020) for <ID>_buildings_mga.gpkg
     pdfs: [waite-campus-map.pdf]
   - id: ROSEWORTHY
     name: Roseworthy Campus
     center: [138.6900, -34.5300]
     search_radius_m: 2000
+    crs_out: EPSG:7854           # MGA zone 54 (GDA2020) for <ID>_buildings_mga.gpkg
     pdfs: [roseworthy-campus-map.pdf]
   - id: MOUNT_GAMBIER
     name: Mount Gambier Campus
     center: [140.7660, -37.8090]
     search_radius_m: 600
+    crs_out: EPSG:7854           # MGA zone 54 (GDA2020) for <ID>_buildings_mga.gpkg
     pdfs: [mt-gambier-campus-map.pdf]
   - id: WHYALLA
     name: Whyalla Campus
     center: [137.5640, -33.0260]
     search_radius_m: 800
+    crs_out: EPSG:7853           # MGA zone 53 (GDA2020) for <ID>_buildings_mga.gpkg
     pdfs: [whyalla-campus-map.pdf]
 
 # --------------------------------------------------------------------------- AOI (step 01)
@@ -67,6 +75,9 @@ aoi:
   # keep OSM polygons whose name matches (old + new names coexist in OSM)
   osm_name_regex: 'Adelaide University|University of Adelaide|University of South Australia|UniSA|Waite|Roseworthy'
   fallback_pdf_hull_buffer_m: 15     # if no OSM/manual AOI: concave hull of georef PDF buildings + this
+  dem_margin_m: 200                  # aoi_dem = AOI buffer (buffer_m) + this, simplified, no holes (DEM download extent)
+  dem_simplify_m: 5
+  completeness_margin_m: 100         # after georef: aoi_dem must contain all university map buildings + this
 
 # --------------------------------------------------------------------------- Microsoft footprints (step 02)
 ms:
@@ -161,3 +172,7 @@ attributes:
   min_height_for_floor_m: 2.2
   use_ms_height_fallback: true
   export_geojson_wgs84: true    # for the MapLibre app (fill-extrusion)
+  # positional accuracy / anchors for georeferencing the detailed floor plans (Phase 3)
+  pos_acc_ref_m: 1.5            # MS / reference geometry (confirmed*, ref_only)
+  pos_acc_pdf_min_m: 2.0        # PDF-derived geometry: max(georef LOO RMSE, this)
+  anchor_min_iou: 0.8           # anchor_ok: confirmed / confirmed_merged / confirmed_split and match_iou >= this
