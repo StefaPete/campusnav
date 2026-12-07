@@ -1,4 +1,5 @@
-// Live-site check of the published app (GitHub Pages) in headless Chrome via CDP. Read-only; run on
+// Live-site check of the published app (GitHub Pages) in headless Chrome via CDP, P Building and all six campuses
+// (Phase 2d: public data, min zoom, clamp). Read-only; run on
 // demand after a push (not part of verify.ps1). Expects the public variant: no full buildings.geojson (404).
 //   node tests/live_check.mjs [site URL, default the Pages URL] [screenshot dir, default %TEMP%/campusnav-live-*]
 import { spawn } from 'node:child_process';
@@ -6,6 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { bboxCentre, minZoomFor } from '../js/limits.js';
 
 const BASE = process.argv[2] ?? 'https://stefapete.github.io/campusnav/';
 const SHOTS = process.argv[3] ?? mkdtempSync(join(tmpdir(), 'campusnav-live-shots-'));
@@ -68,7 +70,9 @@ try {
   const tiles = () => waitFor('campusnav.map.loaded() && campusnav.map.areTilesLoaded() && !campusnav.map.isMoving()');
   const shot = async (name) => { await sleep(600); const { data } = await send('Page.captureScreenshot', { format: 'png' });
     writeFileSync(join(SHOTS, `${name}.png`), Buffer.from(data, 'base64')); };
-  const open = async (path) => { await send('Page.navigate', { url: BASE + path }); await sleep(500); await idle(); await sleep(500); };
+  // the remembered campus (localStorage) is cleared before each load, so '' opens the default campus
+  const open = async (path) => { try { await ev('localStorage.clear()'); } catch { /* about:blank */ }
+    await send('Page.navigate', { url: BASE + path }); await sleep(500); await idle(); await sleep(500); };
   const q = (layers) => `campusnav.map.queryRenderedFeatures({ layers: ${JSON.stringify(layers)} }).length`;
   const p110 = `(await (await fetch('data/search.json')).json()).find((x) => x.number === 'P1-10')`;
   const campusView = async (mobile) => {
@@ -147,13 +151,40 @@ try {
   check('mobile: Data & attribution note opens from (i)', await ev(`document.getElementById('about').open`));
   await shot('live_mobile_about');
 
+  // ---------- all six campuses (Phase 2d): public data, deep link, min zoom, clamp at four edges ----------
+  const live = await ev(`(async () => (await (await fetch('data/campuses.json')).json()).campuses.filter((c) => c.enabled))()`);
+  check('six campuses enabled on the site', live.length === 6, live.map((c) => c.id).join(' '));
+  const near = (a, b, eps) => Math.abs(a - b) <= eps;
+  for (const [vw, vh, mobile, tag] of [[1280, 800, false, 'desktop'], [390, 844, true, 'mobile']]) {
+    await send('Emulation.setDeviceMetricsOverride', { width: vw, height: vh, deviceScaleFactor: mobile ? 2 : 1, mobile });
+    for (const c of live) {
+      await open(`?campus=${c.id}`);
+      const [cx, cy] = bboxCentre(c.bbox), [w, s, e, n] = c.bbox;
+      await ev(`void campusnav.map.jumpTo({ center: [${cx}, ${cy}], zoom: 0, pitch: 0, bearing: 0 })`);
+      await tiles();
+      const v = await ev(`(() => { const m = campusnav.map, k = m.getContainer();
+        return { campus: campusnav.state.campus, mode: campusnav.state.campusData?.buildings, zoom: m.getZoom(), w: k.clientWidth, h: k.clientHeight,
+          basemap: ${q(['earth-c', 'landuse-c', 'roads-c'])}, bldg: m.querySourceFeatures('campus-bldg').length }; })()`);
+      const zMin = minZoomFor(c.aoi_bbox, v.w, v.h);
+      await shot(`live_${tag}_${c.id}_minzoom`);
+      const out = [];
+      for (const [name, dx, dy] of [['N', 0, 1], ['E', 1, 0], ['S', 0, -1], ['W', -1, 0]]) {
+        const ll = await ev(`(() => { campusnav.map.jumpTo({ center: [${cx + dx}, ${cy + dy}], zoom: 17 }); return campusnav.map.getCenter().toArray(); })()`);
+        if (!(dx ? near(ll[0], dx > 0 ? e : w, 1e-7) && near(ll[1], cy, 1e-7) : near(ll[1], dy > 0 ? n : s, 1e-7) && near(ll[0], cx, 1e-7))) out.push(name);
+      }
+      check(`${tag} ${c.id}: loads (public data, basemap, buildings), min zoom ${zMin.toFixed(2)}, clamp N / E / S / W`,
+        v.campus === c.id && v.mode === 'public' && v.basemap > 0 && v.bldg > 0 && near(v.zoom, zMin, 0.01) && !out.length,
+        `mode ${v.mode}, zoom ${v.zoom.toFixed(2)}, buildings ${v.bldg}${out.length ? `, clamp failed ${out.join('')}` : ''}`);
+    }
+  }
+
   // ---------- network ----------
   const pm = [...statuses].filter(([u]) => u.endsWith('.pmtiles'));
   check('pmtiles served with HTTP Range (206)', pm.length >= 3 && pm.every(([, s]) => s.has(206) && [...s].every((x) => x === 206 || x === 200)),
     pm.map(([u, s]) => `${u.replace(/.*\/data\//, '')}: ${[...s].join('/')}`).join(', '));
   const bad = [...statuses].filter(([u, s]) => [...s].some((x) => x >= 400));
-  const expected404 = ([u, s]) => /\/data\/campus\/MAWSON_LAKES\/buildings\.geojson$/.test(u) && [...s].every((x) => x === 404);
-  check('only the expected 404 (full buildings.geojson)', bad.every(expected404) && bad.some(expected404),
+  const expected404 = ([u, s]) => /\/data\/campus\/[A-Z_]+\/buildings\.geojson$/.test(u) && [...s].every((x) => x === 404);
+  check('only the expected 404s (full buildings.geojson per campus)', bad.every(expected404) && bad.filter(expected404).length === 6,
     bad.map(([u, s]) => `${u} ${[...s].join('/')}`).join(', '));
   check('no requests outside the github.io origin', external.size === 0, [...external].slice(0, 5).join(', '));
   check('no failed requests', failed.length === 0, failed.slice(0, 3).join(' || '));

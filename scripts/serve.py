@@ -50,6 +50,10 @@ class RangeHandler(SimpleHTTPRequestHandler):
             n -= len(buf)
 
 
+class Server(ThreadingHTTPServer):
+    request_queue_size = 128  # listen backlog (default 5): bursts of tile range requests were refused
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("port", nargs="?", type=int, default=8000)
@@ -59,7 +63,7 @@ def main():
     RangeHandler.extensions_map.update({".pmtiles": "application/octet-stream", ".mjs": "text/javascript",
                                         ".pbf": "application/x-protobuf", ".geojson": "application/geo+json"})
     h = functools.partial(RangeHandler, directory=a.directory)
-    with ThreadingHTTPServer((a.bind, a.port), h) as s:
+    with Server((a.bind, a.port), h) as s:
         print(f"serving {a.directory} on http://{a.bind}:{a.port}/")
         s.serve_forever()
 

@@ -552,7 +552,13 @@ search, From / To cleared on switch, Use my location per campus, pitch 50.
 Fix: the slice 1 terrain gap-fill surface ended at the campus regions after
 the 3D skirt became WAITE-only, smearing hillshade at the edge of the large
 low-zoom tiles (visible at ROSEWORTHY); it now covers every tile written
-(terrain 6.6 MiB, terrain_3d 7.2 MiB; rebuild byte-identical).
+(terrain 6.6 MiB, terrain_3d 7.2 MiB; rebuild byte-identical). Slice 3
+(checks) done: ui_check per campus (deep link, min zoom, clamp N / E / S / W,
+no coarse basemap tiles at min zoom and pitch 0 on 2560 x 1440 / 1920 x 1080 /
+390 x 844 at the centre and the four edges, pitch 50 reported, selector
+flights incl. ROSEWORTHY -> WAITE, remembered campus, room link precedence,
+full / public / none per campus, no external requests); scripts/serve.py
+listen backlog 128 (bursts of range requests were refused).
 
 Decisions (2026-12-08): min zoom per campus and per viewport (whole campus
 visible on phones), not one global value; campus switch flies with relaxed
@@ -699,6 +705,20 @@ campus only. Switching campus is a view change; it clears From / To.
 - 3D terrain only at WAITE; has_indoor only P.
 - Use my location: messages outside the campus / in another enabled campus.
 - verify.ps1 passes; project_check passes; no requests outside the origin.
+
+### Known issues
+- WAITE hillshade seam (2026-12-08, left for now): at the east of the reachable
+  view a lighter rectangle with banding shows; its straight edges follow DEM
+  tiles (source mosaic), not the gap fill (cubic-spline fill resampling tried,
+  no real change, reverted). Fix option if needed later: a pre-rendered
+  hillshade raster with alpha and a soft edge at dem_coverage (built by
+  build_app_data.py, PMTiles raster), replacing the client-side hillshade
+  layer.
+- Pitch 50 at min zoom, looking outwards at the clamp edges: near the top of
+  the view the detailed z15 tile is missing in some views (ui_check NOTE);
+  z11+ campus tiles exist at every sampled point, so MapLibre's lower-zoom
+  tiles for the distant part are still from campus.pmtiles. No 3x basemap
+  (decision 2026-12-08).
 
 ## Phase 3 - Detailed building plans (stub, not started; plans expected mid-December 2026)
 ### Objective

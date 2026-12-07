@@ -9,6 +9,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { bboxCentre, minZoomFor } from '../js/limits.js';
 
 const BASE = process.argv[2] ?? 'http://127.0.0.1:8000/';
 const ORIGIN = new URL(BASE).origin;
@@ -380,6 +381,136 @@ try {
   check('3D toggle: terrain on (WAITE elevation from the DEM)', await ev(`campusnav.map.getTerrain()?.source === 'dem3d' && campusnav.map.getPitch() > 49.9`)
     && elev > 80 && elev < 300, `${elev?.toFixed?.(1)} m`);
   await shot('campus_WAITE_3d');
+
+  // ---------- Phase 2d: every campus: deep link, min zoom, clamp at four edges, coarse tiles, selector, data modes ----------
+  const CS = campusJson.campuses.filter((c) => c.enabled);
+  const near = (a, b, eps) => Math.abs(a - b) <= eps;
+  const cam = () => ev(`(() => { const m = campusnav.map, c = m.getCenter(), k = m.getContainer();
+    return { campus: campusnav.state.campus, zoom: m.getZoom(), min: m.getMinZoom(), lng: c.lng, lat: c.lat,
+      w: k.clientWidth, h: k.clientHeight, sel: document.getElementById('campus').value, moving: m.isMoving() }; })()`);
+  // basemap tiles behind sample points of the view (canvas grid, 0.5 px inset): missing in campus.pmtiles = the coarse
+  // overview shows there. Tile zoom: floor(view zoom) clamped to the archive (11-15); also checked at 11 (any detail).
+  const coarse = (n = 9) => ev(`(async () => {
+    const m = campusnav.map, k = m.getContainer(), W = k.clientWidth, H = k.clientHeight;
+    window.__campusPm ??= new pmtiles.PMTiles(new URL('data/basemap/campus.pmtiles', location.href).href);
+    window.__tileHas ??= new Map();
+    const has = async (z, lng, lat) => { const s = Math.sin(lat * Math.PI / 180), N = 2 ** z;
+      const x = Math.floor((lng + 180) / 360 * N), y = Math.floor((0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * N);
+      const key = z + '/' + x + '/' + y;
+      if (!__tileHas.has(key)) __tileHas.set(key, !!(await __campusPm.getZxy(z, x, y)));
+      return __tileHas.get(key); };
+    const z = Math.min(15, Math.max(11, Math.floor(m.getZoom())));
+    let total = 0, missZ = 0, miss11 = 0; const where = [];
+    for (let i = 0; i < ${n}; i++) for (let j = 0; j < ${n}; j++) {
+      const ll = m.unproject([0.5 + (W - 1) * i / (${n} - 1), 0.5 + (H - 1) * j / (${n} - 1)]);
+      total++;
+      if (!(await has(z, ll.lng, ll.lat))) { missZ++; if (where.length < 2) where.push(ll.lng.toFixed(4) + ',' + ll.lat.toFixed(4)); }
+      if (!(await has(11, ll.lng, ll.lat))) miss11++;
+    }
+    return { z, total, missZ, miss11, where }; })()`);
+  const EDGES = [['north', 0, 1, 0], ['east', 1, 0, 90], ['south', 0, -1, 180], ['west', -1, 0, 270]];
+  const VIEWS = [[2560, 1440, false], [1920, 1080, false], [390, 844, true]];
+  const pitchNotes = [];
+  let pitchMiss11 = 0;
+  for (const c of CS) {
+    const [w, s, e, n] = c.bbox, [cx, cy] = bboxCentre(c.bbox);
+    // deep link: campus, selector; a campus other than the pilot opens whole at its min zoom
+    await open(`?campus=${c.id}`);
+    let v = await cam();
+    const zMin = minZoomFor(c.aoi_bbox, v.w, v.h);
+    check(`${c.id}: deep link ?campus= opens it (selector, ${c.pilot ? 'P start view' : 'min zoom'})`, v.campus === c.id && v.sel === c.id
+      && near(v.min, zMin, 0.005) && (c.pilot ? v.zoom > 17 : near(v.zoom, zMin, 0.01)), `zoom ${v.zoom.toFixed(2)}, min ${v.min.toFixed(2)}`);
+    // min zoom enforced
+    await ev(`void campusnav.map.jumpTo({ center: [${cx}, ${cy}], zoom: 0, pitch: 0, bearing: 0 })`);
+    v = await cam();
+    check(`${c.id}: min zoom enforced (${v.w} x ${v.h}: ${zMin.toFixed(2)})`, near(v.zoom, zMin, 0.005), v.zoom.toFixed(3));
+    // centre clamp at the four edges (from 1 deg outside)
+    const clamped = [];
+    for (const [name, dx, dy] of EDGES) {
+      await ev(`void campusnav.map.jumpTo({ center: [${cx + dx}, ${cy + dy}], zoom: 17 })`);
+      v = await cam();
+      const ok = dx ? near(v.lng, dx > 0 ? e : w, 1e-7) && near(v.lat, cy, 1e-7) : near(v.lat, dy > 0 ? n : s, 1e-7) && near(v.lng, cx, 1e-7);
+      if (!ok) clamped.push(`${name}: ${v.lng.toFixed(6)},${v.lat.toFixed(6)}`);
+    }
+    check(`${c.id}: centre clamped to the campus outer boundary at N / E / S / W`, !clamped.length, clamped.join('; '));
+    // coarse tiles at min zoom: centre and four edges; pitch 0 (must be none) and pitch 50 looking outwards (reported)
+    const bad = [];
+    for (const [vw, vh, mobile] of VIEWS) {
+      await send('Emulation.setDeviceMetricsOverride', { width: vw, height: vh, deviceScaleFactor: 1, mobile });
+      await sleep(250);
+      for (const [name, dx, dy, bearing] of [['centre', 0, 0, 0], ...EDGES]) {
+        await ev(`void campusnav.map.jumpTo({ center: [${cx + dx}, ${cy + dy}], zoom: 0, pitch: 0, bearing: 0 })`);
+        const r0 = await coarse();
+        if (r0.missZ) bad.push(`${vw}x${vh} ${name}: ${r0.missZ}/${r0.total} at z${r0.z} (${r0.where.join(' ')})`);
+        await ev(`void campusnav.map.jumpTo({ pitch: 50, bearing: ${bearing} })`);
+        const r50 = await coarse();
+        pitchMiss11 += r50.miss11;
+        if (r50.missZ || r50.miss11) pitchNotes.push(`${c.id} ${vw}x${vh} ${name} (bearing ${bearing}): ${r50.missZ}/${r50.total} at z${r50.z}, ${r50.miss11} at z11`);
+      }
+    }
+    await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await sleep(250);
+    check(`${c.id}: no coarse basemap tiles in view at min zoom, pitch 0 (2560 x 1440, 1920 x 1080, 390 x 844; centre + 4 edges)`,
+      !bad.length, bad.slice(0, 2).join('; '));
+  }
+  notes.push(pitchNotes.length
+    ? `NOTE  pitch 50 at min zoom, looking outwards at the edges: z15 tile missing at the top in ${pitchNotes.length} of ${CS.length * 15} views, sample points without any campus tile (z11): ${pitchMiss11}; first: ${pitchNotes.slice(0, 3).join(' | ')}`
+    : `NOTE  pitch 50 at min zoom, looking outwards at the edges: no coarse overview in view (${CS.length * 15} views)`);
+
+  // selector: fly from the default to every campus (relaxed limits while flying, the campus's limits on arrival,
+  // remembered across reloads); then Roseworthy -> Waite, the farthest pair
+  const select = (id) => ev(`(() => { const s = document.getElementById('campus'); s.value = '${id}'; s.dispatchEvent(new Event('change')); })()`);
+  const flight = async (id) => {
+    await select(id);
+    await sleep(120);
+    const mid = await cam();
+    await idle(); await sleep(200);
+    const v2 = await cam();
+    const zMin = minZoomFor(CS.find((c) => c.id === id).aoi_bbox, v2.w, v2.h);
+    return { mid, v2, zMin };
+  };
+  await open('?from=P1-10&to=P2-28');
+  for (const c of CS.filter((x) => !x.pilot)) {
+    const { mid, v2, zMin } = await flight(c.id);
+    const url = await ev(`new URLSearchParams(location.search).get('campus')`);
+    check(`selector -> ${c.id}: relaxed while flying, limits on arrival, URL, From / To cleared`,
+      mid.moving && near(mid.min, 10, 1e-9) && v2.campus === c.id && near(v2.min, zMin, 0.005) && near(v2.zoom, zMin, 0.01)
+      && url === c.id && await ev(`!campusnav.state.from && !campusnav.state.to && !new URLSearchParams(location.search).has('from')`),
+      `mid-flight min ${mid.min.toFixed(2)} moving ${mid.moving}; arrival zoom ${v2.zoom.toFixed(2)} / ${zMin.toFixed(2)}`);
+  }
+  await open('', { keep: true });
+  check('last campus remembered across reloads (localStorage)', await ev(`campusnav.state.campus`) === CS.filter((x) => !x.pilot).at(-1).id);
+  await open('?campus=ROSEWORTHY');
+  const far = await flight('WAITE');
+  check('fly ROSEWORTHY -> WAITE (farthest pair): relaxed during, WAITE limits on arrival', far.mid.moving && near(far.mid.min, 10, 1e-9)
+    && far.v2.campus === 'WAITE' && near(far.v2.min, far.zMin, 0.005) && far.v2.lat > CS.find((c) => c.id === 'WAITE').bbox[1] - 1e-7,
+    `arrival ${far.v2.lng.toFixed(4)},${far.v2.lat.toFixed(4)} z${far.v2.zoom.toFixed(2)}`);
+  await open('?campus=WAITE');
+  check('room link beats ?campus= and the remembered campus: Mawson Lakes', await (async () => {
+    await open('?campus=WAITE&from=P1-10', { keep: true });
+    return ev(`campusnav.state.campus === 'MAWSON_LAKES' && campusnav.state.from?.id === 'L1-P1-10'`); })());
+
+  // data modes per campus: full (local file) -> public (buildings.geojson 404) -> none (both 404)
+  await send('Fetch.enable', { patterns: bFetch });
+  for (const c of CS) {
+    const dir = `/data/campus/${c.id}/`;
+    const modes = [];
+    for (const [mode, blocked] of [['full', []], ['public', ['buildings.geojson']], ['none', ['buildings.geojson', 'buildings_public.geojson']]]) {
+      overrides.clear();
+      for (const f of blocked) overrides.set(dir + f, 404);
+      await open(`?campus=${c.id}`);
+      const got = await ev(`campusnav.state.campusData?.buildings`);
+      const n = await ev(`campusnav.map.querySourceFeatures('campus-bldg').length`);
+      const pub = mode === 'public' ? await ev(`(() => { const f = campusnav.map.querySourceFeatures('campus-bldg');
+        return f.every((x) => 'src_id' in x.properties && !('bldg_no' in x.properties)); })()`) : true;
+      // full: the local file; where it is absent (published checkout) public is the fallback
+      const want = mode === 'full' ? ['full', 'public'] : [mode];
+      modes.push({ mode, got, n, ok: want.includes(got) && (mode === 'none' ? n === 0 : n > 0) && pub });
+    }
+    check(`${c.id}: building data modes full / public / none`, modes.every((m) => m.ok), modes.map((m) => `${m.mode}->${m.got} (${m.n})`).join(', '));
+  }
+  overrides.clear();
+  await send('Fetch.disable');
   check('no external requests (page and workers)', external.size === 0, [...external].slice(0, 3).join(', '));
 
   const ms = await ev(`(async () => { const { loadGraph, route } = await import('./js/router.js');
