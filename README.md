@@ -148,8 +148,10 @@ shows, per campus, where terrain and contours are elevation data. Campus buildin
 files (`data\campus\<ID>\buildings.geojson`, step `buildings`: `ground_m` = median
 DEM inside the footprint, null if the DEM covers < 50 % of it) are derived from the
 campus maps: built locally, not published until the map owner agrees; the app works
-without them. The lookup CSVs (`gis\footprints\lookup\`) are not in git either; they
-are backed up outside git (Box).
+without them. The lookup CSVs (`gis\footprints\lookup\`), the manual AOIs
+(`gis\footprints\AOI\*_AOI_boundary_manual.gpkg`) and `data\campus_boundaries.geojson`
+are not in git either (campus-map content); they are backed up outside git (Box).
+The app takes each campus's bbox and centre from `data\campuses.json`.
 
 ## Known issues
 - A dark wedge near P1-11 on L1: dense CAD wall linework renders as solid fill.

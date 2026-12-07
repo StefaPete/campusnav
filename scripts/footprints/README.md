@@ -101,7 +101,8 @@ decides the PDF mode, colours, label regex and city-model reader settings.
 
 **Step 01, AOI.** One `AOI/<ID>_AOI_boundary.gpkg` per campus, with layers `aoi_boundary`,
 `aoi_buffer` (+100 m) and `aoi_ring`. The source is picked in this order:
-1. a hand-edited `<ID>_AOI_boundary_manual.gpkg`;
+1. a hand-edited `<ID>_AOI_boundary_manual.gpkg` (not in git: partly derived from the campus maps,
+   blocked like the lookups; backed up outside git (Box));
 2. OSM polygons, filtered by name;
 3. the hull of the georeferenced PDF buildings.
 
@@ -210,7 +211,9 @@ the MS id; the s06 log gives the OSM / MS counts per campus. OSM is ODbL: attrib
 
 **Step 07, attributes and export.**
 - `bldg_no`: PDF code(s).
-- `bldg_name`: the checked lookup CSV, then the legend, then text inside the footprint.
+- `bldg_name`: the checked lookup CSV, then the legend, then text inside the footprint. `name_src`
+  says which: the lookup's own `name_src` column if set (e.g. `osm` for names taken from OSM), else
+  `lookup`; `pdf` for map text; empty if there is no name.
 - `floors`: lookup override, then OSM `building:levels` (step 05, best overlap), then 3D `storeys`,
   then round(3D height ÷ 3.8 m), then round(MS height ÷ 3.8 m). `floors_src` records which one was
   used (`lookup_override`, `osm_levels`, `citymodel_storeys`, `est_citymodel_height`, `est_ms_height`).
@@ -225,6 +228,9 @@ MapLibre `fill-extrusion`.
 AOI and buffer) and `qa/QA_report.md`. The report always covers **all** campuses (maps are redrawn
 only for the `--campus` selection; campuses without output say so). Review every feature with status
 `changed_per_pdf`, `new_per_pdf`, `removed_not_on_pdf` or `ms_only_not_on_map` (listed with lat/lon).
+"Anchor gaps" lists the campus-zone university buildings that are not anchor_ok, with one reason each
+(first that applies: PDF-only, low IoU, multi-building shape, no code, other) and whether floor plans
+are likely (named, not shed-like, >= 200 m²), unlikely or unknown (no name); see PLAN.md Phase 3.
 
 **AOI drafts (`aoi_draft.py`).** `python aoi_draft.py --campus CITY_EAST CITY_WEST MAGILL` writes
 `AOI/<ID>_AOI_boundary_manual_DRAFT.gpkg` = union(OSM AOI polygon if the current AOI source is osm,

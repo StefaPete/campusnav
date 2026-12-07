@@ -18,10 +18,13 @@ gis/footprints/**/*.geojson
 gis/footprints/lookup/*.csv
 # Lookup CSVs (codes / names read from the campus maps = campus-map content): blocked until the map owner
 # agrees; backed up outside git (Box).
-# kept: AOI/<ID>_AOI_boundary_manual.gpkg and
-# manual/<ID>_split_manual.gpkg (human-edited, like gis/edits.gpkg), qa/*.md, AOI/AOI_report.md
-!gis/footprints/AOI/*_AOI_boundary_manual.gpkg
+# Manual AOIs (AOI/<ID>_AOI_boundary_manual.gpkg) are partly derived from the campus maps (hull of the map
+# buildings): not committed, same rule as the lookups; backed up outside git (Box). Covered by **/*.gpkg above.
+# kept: manual/<ID>_split_manual.gpkg (human-edited, like gis/edits.gpkg)
 !gis/footprints/manual/*_split_manual.gpkg
+# Campus boundaries for the app: derived from the manual AOIs -> blocked until the map owner agrees
+# (the app takes bbox / centre from data/campuses.json)
+data/campus_boundaries.geojson
 # Web export: blocked until the map owner OKs publishing PDF-traced geometry (PLAN.md Phase 2)
 data/campus_buildings.geojson
 

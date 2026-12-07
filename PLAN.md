@@ -102,6 +102,29 @@ independent median, at least 3 m). geometry_preference: pdf keeps the Gate 3
 rule set. anchor_ok = MS geometry with a PDF code/name that does not span
 several map buildings (ms_multi_code false) and is not shared_geom.
 
+### Status (2026-12-07)
+**Done for the 6 app campuses** (CITY_EAST, CITY_WEST, MAWSON_LAKES, MAGILL,
+WAITE, ROSEWORTHY); accepted by the user. WHYALLA and MOUNT_GAMBIER are
+deferred (not in the app; lookups still PENDING).
+- Reference: conflate.reference osm_then_ms (OSM buildings where OSM maps
+  them, else MS); reference-only buildings inside the campus are kept
+  (ms_only_not_on_map). Final AOIs: manual (City East, City West, Magill,
+  Waite), OSM (Mawson Lakes, Roseworthy).
+- Anchor summary (campus-zone university buildings anchor_ok, osm_then_ms;
+  MS only in brackets): CITY_EAST 27/55 (6), CITY_WEST 22/26 (3), MAGILL
+  10/21 (10), WAITE 52/71 (53), ROSEWORTHY 40/62 (38), MAWSON_LAKES 31/38
+  (26); total **182/273**. The 91 others are listed per reason in
+  QA_report.md ("Anchor gaps"): multi-building shape 52, PDF-only 23, low
+  IoU 11, no code 5.
+- Decisions: City East TPS accepted; GCP CRS labels (3577) kept; NWC =
+  OSM way/158877954; Industry House / Yarrabee House unassigned until the
+  floor plans; Roseworthy 171 / 172 names from OSM (name_src = osm); unknown
+  names stay blank. Magill (RMSE 5.1 m, LOO 15.9 m): accepted if the user's
+  QA map check finds the codes on the right buildings, else more GCPs.
+- Not in git (campus-map content, backed up in Box): lookup CSVs, manual
+  AOIs, footprint outputs, data\campus_buildings.geojson,
+  data\campus\<ID>\buildings.geojson, data\campus_boundaries.geojson.
+
 ### Objective / downstream use
 The campus footprints are the pre-step for extending the P Building pilot
 into a campus-wide app. Downstream uses:
@@ -316,35 +339,78 @@ Building indoor pilot stays unchanged.
 - Building data derived from the campus maps (footprints, codes, names)
   stays local until the map owner agrees.
 
-## Phase 3 - Detailed building plans (draft stub, not started)
-Objective: georeference the detailed building floor plans (CAD, metres;
-arriving after Phase 2) onto the campus footprints and make them the source
-of floors (floors_src = plans) and indoor data for the campus-wide app.
-Approach (to be confirmed when the plans arrive):
-- Per building: rigid fit (rotation + translation, scale fixed = 1, plans
-  are in metres) of the plan's outer wall outline (ground floor) to its
-  anchor_ok footprint, joined by bldg_uid / bldg_no; boundary matching
-  (e.g. ICP on densified outlines, trimmed), initialised from centroid and
-  principal axes.
-- Report per building: residual RMS and max (m), rotation (deg),
-  translation (m), outline IoU; flag fits worse than ~2 x pos_acc_m.
-- Fallback where anchor_ok is false (PDF-derived, shared_geom, poor IoU):
-  manual GCPs between plan and imagery / footprints.
-- Shared map shapes (Mawson Lakes H;J, D;E: one geometry, one row per code,
-  shared_geom = true since Gate 3) are split in Phase 3 along the detailed
-  plans' walls (manual\<ID>_split_manual.gpkg), then s04, s06, s07, s08.
-- Reference frame (decided at Gate 3): the campus footprints (imagery / MS
-  frame) are the reference. The P pilot data (gis\P_Building_indoor.gpkg,
-  ~1.9 m NE of the MS footprint, P benchmark) is re-anchored to them, not
-  the other way round.
-- Prerequisite, before the first plan fit: roof-lean check
-  (scripts\footprints\lean_check.py, prepared, not run). MS footprint vs a
-  ground-level reference (wall bases digitised on Nearmap or Location SA
-  imagery, provided by you) for P and one tall City East building. Lean shows
-  as an offset that grows with height in one common direction
-  (offset/height ~ constant); a frame offset is the same for both buildings.
-- Stop points: after the plan inventory (formats, CRS, naming vs bldg_no);
-  after the fits (residual review).
+## Phase 3 - Detailed building plans (stub, not started; plans expected mid-December 2026)
+### Objective
+Georeference the detailed building floor plans onto the campus footprints
+(Phase 2) and make them the source of floors (floors_src = plans) and of
+indoor data for the campus-wide app (has_indoor buildings, like the P pilot).
+
+### Inventory checklist (first stop point, per delivery)
+One row per file in gis\plans\inventory.csv (local only):
+- Format: DWG / DXF (version), IFC, Revit, PDF (vector or raster); layers,
+  blocks, xrefs; one file per building, per level or per campus.
+- Units: mm or m; scale check against a known length (footprint edge).
+- Levels: names and order, one file or layer per level, basement /
+  mezzanine / roof, floor-to-floor heights and RLs (AHD or a local datum).
+- Building ids: title-block names vs bldg_no / bldg_uid (lookup), campus;
+  files covering several buildings (Mawson H;J, D;E, City East Barr Smith
+  group, ...); buildings of the 182 anchors / 91 anchor gaps without plans.
+- CRS / origin: georeferenced (MGA zone 54, GDA94 or GDA2020) or a local
+  site grid; one shared site grid per campus?; rotation; north arrow.
+- Content: closed room polygons or only lines; room number / name / use
+  text; doors; stairs, lifts and ramps per level (vertical connectors).
+- Date, revision, owner; publication permission (assumed blocked, like the
+  campus maps, until the owner agrees).
+
+### Approach
+1. Read: convert per building and level to GeoPackage (pyogrio / GDAL DXF
+   driver; IFC / Revit / PDF only after the inventory says how), detect units.
+2. Rigid fit (rotation + translation, scale fixed = 1; plans are in metres)
+   of the ground-floor outer wall outline to its anchor_ok footprint (OSM / MS
+   frame, <ID>_buildings.gpkg), joined by bldg_uid / bldg_no. Initialise
+   from centroid and principal axes; trimmed ICP on densified outlines.
+   Report per building: residual RMS and max (m), rotation (deg),
+   translation (m), outline IoU; flag fits worse than ~2 x pos_acc_m.
+3. Site grid: if the inventory shows that a campus's plans share a site
+   coordinate system, estimate one per-campus transform (robust, e.g. median
+   / RANSAC over the anchor fits) and apply it to all plans of that campus,
+   including the anchor gaps; per-building fits then serve as a check only.
+4. Fallbacks per anchor-gap reason (QA_report.md "Anchor gaps", 91 buildings):
+   - multi-building shape (52): partial boundary fit - only the plan's
+     exterior walls that lie on the shared shape's boundary are matched
+     (trimmed ICP on those segments); then split the shared shape along the
+     plan walls (manual\<ID>_split_manual.gpkg; Mawson H;J and D;E) and
+     re-run s04, s06, s07, s08.
+   - PDF-only (23) and low IoU (11): fit via neighbouring anchors (transform
+     of the nearest anchor_ok buildings of the same plan set / site grid),
+     else manual GCPs (plan corners vs imagery / footprints).
+   - no code (5): identify from the plan title block, then as above.
+   - Plans are likely for ~60 of the 91 (named teaching / research
+     buildings), unlikely for sheds / shadehouses / yards (16), unknown (15).
+5. Prerequisite, before the first plan fit: roof-lean check
+   (scripts\footprints\lean_check.py, prepared, not run). MS / OSM footprint
+   vs a ground-level reference (wall bases digitised on Nearmap or Location
+   SA imagery, provided by the user) for P and one tall City East building.
+   Lean shows as an offset that grows with height in one common direction
+   (offset / height ~ constant); a frame offset is the same for both.
+6. P pilot re-anchoring: the campus footprints (OSM / MS frame) are the
+   reference (decided at Gate 3). Fit the pilot (gis\P_Building_indoor.gpkg,
+   ~1.9 m NE of the MS footprint) to its footprint with the same rigid fit
+   and apply the transform to rooms, walls, doors and the graph; pilot floor
+   heights go to AHD with z_offset_m (campuses.json: ground_m(P) - 18).
+   Re-run the pilot checks (verify.ps1).
+7. Attributes: floors_src = plans (floors = plan levels above ground), a
+   levels table per building, has_indoor = true in buildings.geojson where
+   indoor data exists.
+8. App: has_indoor switching - selecting or zooming into a has_indoor
+   building loads its indoor layers (rooms, walls, doors per level) and its
+   floor rail; other buildings stay extruded footprints. P is the first
+   has_indoor building; routing stays per building (graph per building) until
+   outdoor links are planned.
+
+### Stop points
+After the inventory; after the fits (residual review); after the P
+re-anchoring. Acceptance thresholds are set after the inventory.
 
 ## Constraints
 - Stack and safety rules as in AGENTS.md. Reuse existing dependencies.

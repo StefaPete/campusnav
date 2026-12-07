@@ -3,6 +3,7 @@
 Sources, in priority order
   bldg_no     PDF code label(s) inside the footprint
   bldg_name   lookup/<ID>_building_lookup.csv (hand-checked)  > PDF legend  > PDF text inside footprint
+  name_src    lookup column name_src (e.g. osm) or lookup | pdf | "" (no name)
   floors      lookup floors_override > OSM building:levels (step 05, best overlap) > 3D model storeys
               > round(3D model height / storey_height_m) > round(MS height / storey_height_m)
               floors_src: lookup_override | osm_levels | citymodel_storeys | est_citymodel_height | est_ms_height
@@ -45,10 +46,10 @@ import pandas as pd
 
 from fpcommon import aoi_path, bldg_key, campuses, cli, log, wd, run
 
-COLS = ["bldg_uid", "campus_id", "campus", "bldg_no", "bldg_name", "au_building", "shared_geom", "floors", "floors_src",
+COLS = ["bldg_uid", "campus_id", "campus", "bldg_no", "bldg_name", "name_src", "au_building", "shared_geom", "floors", "floors_src",
         "height_m", "height_src", "zone", "status", "geom_src", "pos_acc_m", "anchor_ok", "ms_multi_code", "match_iou", "hausdorff_m",
         "ms_conf", "georef_rmse_m", "area_m2", "pdf_poly_id", "ref_ids", "cm_obj_id", "osm_id", "geometry"]
-WEB_COLS = ["bldg_uid", "campus_id", "campus", "bldg_no", "bldg_name", "au_building", "shared_geom", "floors",
+WEB_COLS = ["bldg_uid", "campus_id", "campus", "bldg_no", "bldg_name", "name_src", "au_building", "shared_geom", "floors",
             "floors_src", "height_m", "zone", "status", "geom_src", "geometry"]
 ANCHOR_STATUS = ("confirmed", "confirmed_merged", "confirmed_split")
 
@@ -201,11 +202,15 @@ def main():
         B = B[~drop].copy()
         if len(dropped):
             log.info("%s: lookup keep=no -> dropped %s", c["id"], sorted(dropped["lk_key"]))
-        names, fl, fls, hs, hsrc = [], [], [], [], []
+        names, nsrc, fl, fls, hs, hsrc = [], [], [], [], [], []
         for _, r in B.iterrows():
             codes = [x for x in str(r["bldg_no"]).split(";") if x] or ([r["lk_key"]] if r["lk_key"] else [])
             nm = " / ".join(lk[x]["bldg_name"] for x in codes if x in lk and lk[x]["bldg_name"])
             names.append(nm or (r["bldg_name_pdf"] or ""))
+            # name_src: lookup column name_src (e.g. osm) or "lookup"; "pdf" for map text; "" no name
+            src = next((lk[x].get("name_src", "") or "lookup" for x in codes if x in lk and lk[x]["bldg_name"]), "")
+            pdf_nm = r["bldg_name_pdf"] if isinstance(r["bldg_name_pdf"], str) else ""
+            nsrc.append(src if nm else ("pdf" if pdf_nm else ""))
             ov = next((lk[x]["floors_override"] for x in codes if x in lk and lk[x].get("floors_override")), "")
             h, hsrc_ = (r["cm_height"], "citymodel") if pd.notna(r["cm_height"]) else \
                        ((r["ref_height_m"], "ms_estimate") if pd.notna(r["ref_height_m"]) and r["ref_height_m"] > 0 else (None, ""))
@@ -224,7 +229,7 @@ def main():
             if f is None:
                 s = ""
             fl.append(f), fls.append(s), hs.append(None if h is None else round(float(h), 1)), hsrc.append(hsrc_)
-        B["bldg_name"], B["floors"], B["floors_src"], B["height_m"], B["height_src"] = names, fl, fls, hs, hsrc
+        B["bldg_name"], B["name_src"], B["floors"], B["floors_src"], B["height_m"], B["height_src"] = names, nsrc, fl, fls, hs, hsrc
         B["floors"] = B["floors"].astype("Int64")
         if "ms_multi_code" not in B:
             B["ms_multi_code"] = False

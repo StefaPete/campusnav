@@ -5,9 +5,12 @@ coloured by status, black hatch = reference footprints removed (not on PDF), das
 Review every `changed_per_pdf`, `new_per_pdf` and `removed_not_on_pdf` feature before release.
 The report lists per campus: georeferencing per frame (GCPs, RMSE, LOO, independent median and
 systematic offset from s06, datum check), new_per_pdf (code, area), removed_not_on_pdf (area, lat/lon
-to check whether the building still exists) and MS footprints spanning several codes (ms_multi_code).
+to check whether the building still exists), MS footprints spanning several codes (ms_multi_code) and
+anchor gaps (university buildings not anchor_ok: reason, likely to get floor plans).
 """
 from __future__ import annotations
+
+import re
 
 import geopandas as gpd
 import matplotlib
@@ -20,6 +23,28 @@ from fpcommon import aoi_path, campuses, cli, log, read_json, wd, run  # noqa: E
 STATUS_COL = {"confirmed": "#4c9a2a", "confirmed_merged": "#76b041", "confirmed_split": "#a3c55f",
               "changed_per_pdf": "#e8a33d", "ref_geom_pdf_differs": "#c9b458", "ms_only_not_on_map": "#9b7fc4", "new_per_pdf": "#d1495b", "ref_only": "#7aa6c2",
               "ref_only_small_kept": "#b8d4e3"}
+
+
+UNLIKELY_PLANS = re.compile(r"shed|shade|glass|store|storage|garage|plant room|pump|toilet|kiosk|shelter|barn|yard|"
+                            r"stable|silo|carport|tank|substation|compound|hut|aviary|kennel|piggery|dairy|"
+                            r"machinery|hay|enclosure|bin|loading", re.I)
+
+
+def anchor_gaps(B):
+    """campus-zone university buildings that are not anchor_ok, with the main reason (first that applies)
+    and whether floor plans are likely (named, not shed-like, >= 200 m2), unlikely, or unknown (no name)."""
+    au = B[(B.zone == "campus") & B.au_building.fillna(False).astype(bool) & ~B.anchor_ok.fillna(False).astype(bool)].copy()
+    code = au.bldg_no.fillna("").astype(str)
+    name = au.bldg_name.fillna("").astype(str)
+    multi = au.ms_multi_code.fillna(False).astype(bool) | au.shared_geom.fillna(False).astype(bool)
+    au["reason"] = ["PDF-only" if s == "new_per_pdf" else
+                    "low IoU" if s == "changed_per_pdf" else
+                    "multi-building shape" if m else
+                    "no code" if not c and not n else "other"
+                    for s, m, c, n in zip(au.status, multi, code, name)]
+    au["plans"] = ["unknown" if not n else "unlikely" if UNLIKELY_PLANS.search(n) or a < 200 else "likely"
+                   for n, a in zip(name, au.area_m2)]
+    return au
 
 
 def open_questions(od, cid):
@@ -154,6 +179,12 @@ def add_report(cfg, c, B, bp, od, L):
               for r in dr.itertuples()]
     except Exception:
         pass
+    if "anchor_ok" in B:
+        g = anchor_gaps(B)
+        L.append(f"\n### Anchor gaps ({len(g)} campus-zone university buildings not anchor_ok)")
+        L.append(f"- by reason: {g.reason.value_counts().to_dict()}; floor plans: {g.plans.value_counts().to_dict()}")
+        L += [f"- `{r.bldg_uid}` {r.bldg_name or ''} ({r.area_m2:.0f} m²): {r.reason}, plans {r.plans}"
+              for r in g.sort_values(["reason", "area_m2"], ascending=[True, False]).itertuples()]
     L += open_questions(od, c["id"])
 
 
