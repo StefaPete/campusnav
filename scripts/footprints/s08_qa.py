@@ -3,6 +3,9 @@
 Map legend: grey = MS reference, red outline = georeferenced PDF buildings, fill = final footprints
 coloured by status, black hatch = reference footprints removed (not on PDF), dashed = AOI / buffer.
 Review every `changed_per_pdf`, `new_per_pdf` and `removed_not_on_pdf` feature before release.
+The report lists per campus: georeferencing per frame (GCPs, RMSE, LOO, independent median and
+systematic offset from s06, datum check), new_per_pdf (code, area), removed_not_on_pdf (area, lat/lon
+to check whether the building still exists) and MS footprints spanning several codes (ms_multi_code).
 """
 from __future__ import annotations
 
@@ -15,7 +18,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 from fpcommon import aoi_path, campuses, cli, log, read_json, wd, run  # noqa: E402
 
 STATUS_COL = {"confirmed": "#4c9a2a", "confirmed_merged": "#76b041", "confirmed_split": "#a3c55f",
-              "changed_per_pdf": "#e8a33d", "new_per_pdf": "#d1495b", "ref_only": "#7aa6c2",
+              "changed_per_pdf": "#e8a33d", "ref_geom_pdf_differs": "#c9b458", "new_per_pdf": "#d1495b", "ref_only": "#7aa6c2",
               "ref_only_small_kept": "#b8d4e3"}
 
 
@@ -87,13 +90,39 @@ def main():
               f"- status: {B.status.value_counts().to_dict()}",
               f"- with bldg_no: {(B.bldg_no.fillna('') != '').sum()}, with name: {(B.bldg_name.fillna('') != '').sum()}, "
               f"with floors: {B.floors.notna().sum()} {B.floors_src.value_counts().to_dict()}",
-              "- georeferencing: " + "; ".join(f"{k}: {v.get('transform')} {v.get('n_gcp')} GCPs, RMSE "
-                                                  f"{v.get('rmse_gcp_m')} m, LOO {v.get('loo_rmse_m')}" for k, v in rep.items()),
               ""]
+        chk = read_json(wd(cfg, "conflate", f"{c['id']}_georef_check.json"), {})
+        L.append("- georeferencing:")
+        for k, v in rep.items():
+            ic = chk.get(k, {})
+            dc = "; ".join(f"{crs} {d.get('offset_m')} m" for crs, d in (v.get("datum_check") or {}).items())
+            L.append(f"  - {k}: {v.get('transform')}, {v.get('n_gcp')} GCPs, RMSE {v.get('rmse_gcp_m')} m "
+                     f"(after ICP {v.get('rmse_gcp_after_icp_m')}), LOO {v.get('loo_rmse_m')} m; independent median "
+                     f"{ic.get('median_m')} m (n={ic.get('n', 0)}), systematic {ic.get('offset_m')} m; datum check: {dc or '-'}")
+        new = B[B.status == "new_per_pdf"]
+        L.append(f"\n### new_per_pdf ({len(new)}) - PDF geometry, not in MS")
+        L += [f"- `{r.bldg_uid}` {r.bldg_name or ''} ({r.area_m2:.0f} m², {r.zone}, pos_acc {r.pos_acc_m} m)"
+              for r in new.sort_values("area_m2", ascending=False).itertuples()] or ["- none"]
+        if "ms_multi_code" in B:
+            mm = B[B.ms_multi_code.fillna(False).astype(bool)]
+            L.append(f"\n### MS footprints spanning several map buildings ({mm['ref_ids'].nunique()} shapes, {len(mm)} rows; not anchors)")
+            L += [f"- MS {ids}: {', '.join(g.bldg_uid)} ({g.status.iloc[0]}, {g.area_m2.sum():.0f} m²)"
+                  for ids, g in mm.groupby("ref_ids")] or ["- none"]
+        try:
+            rm = gpd.read_file(bp, layer="qa_removed")
+            ll = rm.geometry.representative_point().to_crs(4326)
+            L.append(f"\n### removed_not_on_pdf ({len(rm)}) - MS only inside the authority area: still there?")
+            L += [f"- MS {r.ref_id}: {r.area_m2:.0f} m² at {p.y:.6f}, {p.x:.6f}"
+                  for r, p in sorted(zip(rm.itertuples(), ll), key=lambda t: -t[0].area_m2)] or ["- none"]
+        except Exception:
+            pass
+        L.append("")
         if "anchor_ok" in B:
             cz = B[B.zone == "campus"]
+            au = cz[cz.au_building.fillna(False).astype(bool)]
             L.append(f"- anchor_ok (plan georeferencing targets): {int(cz.anchor_ok.sum())} of {len(cz)} campus-zone "
-                     f"buildings; shared_geom rows: {int(B['shared_geom'].sum()) if 'shared_geom' in B else 0}")
+                     f"buildings; university: {int(au.anchor_ok.sum())} of {len(au)}; "
+                     f"shared_geom rows: {int(B['shared_geom'].sum()) if 'shared_geom' in B else 0}")
         nocode = (B.zone == "campus") & (B.bldg_no.fillna("") == "")
         named = nocode & B.bldg_uid.str.contains("_N_", regex=False)       # named-only (map name, no code)
         if nocode.any():

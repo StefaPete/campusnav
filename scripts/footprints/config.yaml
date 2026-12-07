@@ -119,10 +119,13 @@ pdf_defaults:
 # frames = sub-maps with their own stem, page.png and GCPs. Never change dpi or boxes of a frame
 # that already has GCPs (they refer to its page.png pixels).
 pdf_overrides:
-  adelaide-city-campus-east-map.pdf:        # National Wine Centre inset at another scale (bottom right)
+  adelaide-city-campus-east-map.pdf:
+    # TPS (2026-12-07): same 10 confirmed buildings, independent median affine 3.66 m -> TPS 2.36 m (LOO ~20 m for
+    # both: the map is not to scale). Magill stays affine (TPS worse: 4.47 vs 3.92 m).
+    transform: tps
     frames:
       main: {box: [399.9, 51.3, 1139.3, 790.6], exclude: [[984.0, 635.3, 1139.3, 790.6]]}
-      nwc: [991.8, 643.1, 1139.3, 790.6]
+      # nwc inset [991.8, 643.1, 1139.3, 790.6] dropped (2026-12-07): the Wine Centre is on the main map
   adelaide-city-campus-west-map.pdf:        # two panels, border 572.5-580.3
     frames:
       north: [399.9, 51.3, 1139.3, 572.5]
@@ -155,6 +158,10 @@ georef:
   # affine, before ICP; median MS - PDF navy centroid offset, 29 pairs): as labelled 1.39 m, as EPSG:9473 0.39 m.
   gcp_crs_override:
     mawson-lakes-campus-map_p1: EPSG:9473
+  # s04 datum check: GCP targets read as labelled and as the other GDA datum (null-transformation
+  # reading); logged + georef report 'datum_check'. Set gcp_crs_override only if it clearly reduces the offset.
+  datum_alt: {"EPSG:3577": "EPSG:9473", "EPSG:9473": "EPSG:3577", "EPSG:28354": "EPSG:7854",
+              "EPSG:7854": "EPSG:28354", "EPSG:28353": "EPSG:7853", "EPSG:7853": "EPSG:28353"}
 
 # --------------------------------------------------------------------------- 3D city model (step 05)
 # Set aside in Phase 2 (PLAN.md): the ACC model is mesh-only (.blend/.fbx/.3ds/.x; KMZ with one merged
@@ -174,6 +181,10 @@ osm_levels:
 # --------------------------------------------------------------------------- conflation (step 06)
 conflate:
   reference: ms                 # ms | citymodel_then_ms  (3D model footprints preferred where they exist)
+  # reference: overlapping PDF + MS (IoU >= ref_min_iou) -> MS geometry with the PDF code/name (maps are not to
+  # scale; Phase 3 plans give the exact shapes). pdf: the Gate 3 rule set (PDF geometry where shapes differ).
+  geometry_preference: reference
+  ref_min_iou: 0.3
   min_overlap_frac: 0.2         # P-M edge if overlap >= this fraction of the smaller polygon
   iou_agree: 0.70               # MS geometry kept only if IoU >= this ...
   hausdorff_agree_m: 3.0        # ... and Hausdorff <= max(this, 2*georef RMSE)
@@ -190,5 +201,6 @@ attributes:
   export_geojson_wgs84: true    # for the MapLibre app (fill-extrusion)
   # positional accuracy / anchors for georeferencing the detailed floor plans (Phase 3)
   pos_acc_ref_m: 1.5            # MS / reference geometry (confirmed*, ref_only)
-  pos_acc_pdf_min_m: 2.0        # PDF-derived geometry: max(georef LOO RMSE, this)
-  anchor_min_iou: 0.8           # anchor_ok: confirmed / confirmed_merged / confirmed_split and match_iou >= this
+  pos_acc_pdf_min_m: 2.0        # geometry_preference pdf: PDF-derived geometry max(georef LOO RMSE, this)
+  anchor_min_iou: 0.8           # geometry_preference pdf: anchor_ok = confirmed* and match_iou >= this
+  pos_acc_new_min_m: 3.0        # geometry_preference reference: PDF geometry max(frame independent median, this)

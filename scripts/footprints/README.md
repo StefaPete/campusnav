@@ -101,7 +101,9 @@ decides the PDF mode, colours, label regex and city-model reader settings.
 2. OSM polygons, filtered by name;
 3. the hull of the georeferenced PDF buildings.
 
-Also writes `AU_campuses_AOI_boundary.gpkg`.
+Also writes `AU_campuses_AOI_boundary.gpkg` and `AU_campuses_AOI_wgs84.geojson`. These are always
+rebuilt from **every** `<ID>_AOI_boundary.gpkg` present, also when run with `--campus` or after one
+campus fails. `AOI_report.md` lists campuses without an AOI and the reason.
 
 **Step 02, MS footprints.** Reads `dataset-links.csv`. Downloads only the level-9 quadkey tiles that
 intersect each campus, caches them, clips and reprojects. Keeps `height` and `confidence` (−1 means
@@ -146,6 +148,14 @@ RMSE and leave-one-out RMSE.
   `loo_affine_m`, `loo_tps_m` and `tps_suggested` in the report. Use TPS only if affine LOO is above
   `max_rmse_m` (4 m) *and* TPS LOO is below `tps_better_frac` (0.75) × affine LOO. Then set
   `pdf_overrides.<pdf>.transform: tps` for that frame. Mount Gambier is decided on its GCPs.
+- **TPS with ICP.** ICP refines the affine part, and a thin-plate correction through the GCPs is
+  added on top, so the ICP alignment is kept. Judge TPS on the independent median of the same
+  buildings, not on LOO alone. City East uses TPS: on the same 10 buildings the independent median is
+  3.66 m with affine and 2.36 m with TPS, while LOO is about 20 m either way.
+- **Datum check** (log and report `datum_check`): the GCP targets are read as labelled and as the
+  other GDA datum (`georef.datum_alt`, e.g. EPSG:3577 ↔ 9473, the null-transformation reading). For
+  each reading, an affine fit before ICP gives the median MS − PDF offset of the navy buildings. Set
+  `gcp_crs_override` only if the alternative reading clearly reduces the offset (Mawson: 1.39 → 0.39 m).
 - **GCP minimum per frame** (warning, not an error): `min_gcp` (4) where ICP has MS matches, and
   `min_gcp_sparse` (6) where ICP has fewer than `sparse_ms_matches` (15) matches. Frames expected
   to be sparse: the City East NWC inset, Whyalla campus and village, Mount Gambier.
@@ -166,6 +176,21 @@ component:
 | PDF only | **PDF geometry** (new building) | `new_per_pdf` |
 | reference only, inside campus authority area | **dropped** (demolished or not on the map), kept in layer `qa_removed` | `removed_not_on_pdf` |
 | reference only, in the buffer or outside the PDF's coverage | reference geometry | `ref_only` |
+
+**`conflate.geometry_preference: reference` (default since 2026-12-07)** changes how overlapping shapes
+are handled. The maps are not to scale, and the floor plans (Phase 3) give the exact shapes.
+- If the shapes differ but IoU ≥ `ref_min_iou` (0.3), the footprint keeps the **MS geometry** with
+  the PDF code/name, status `ref_geom_pdf_differs`. This is a flag only, not a change.
+- When several labelled map buildings fall on the same MS shapes, each gets its own row with that
+  MS geometry, and `ms_multi_code` is true.
+- PDF geometry stays only for `new_per_pdf`, and for `changed_per_pdf` where IoU < 0.3.
+
+`geometry_preference: pdf` keeps the table above unchanged (the Gate 3 rule set).
+
+s06 also writes `_work/conflate/<ID>_georef_check.json`, the **independent check** per frame:
+confirmed / confirmed_merged footprints with one PDF polygon (split pieces excluded). It holds the
+median centroid distance between the PDF polygon (after ICP) and its MS footprint, and the median
+dx/dy, which is the systematic offset. Rows carry `frame` and `georef_indep_m`.
 
 The authority area is the AOI ∩ the hull of the PDF buildings. This stops the rule from deleting
 buildings in parts of the campus the map doesn't show (e.g. Roseworthy farmland). A building is

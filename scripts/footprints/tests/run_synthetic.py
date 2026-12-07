@@ -11,6 +11,7 @@ from collections import Counter
 from pathlib import Path
 
 import geopandas as gpd
+import yaml
 
 HERE = Path(__file__).resolve().parent
 root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(tempfile.gettempdir()) / "campusnav_fp_test"
@@ -18,6 +19,16 @@ cfg = root / "config_test.yaml"
 EXPECT = {"confirmed": 9, "confirmed_split": 2, "changed_per_pdf": 1, "new_per_pdf": 1, "ref_only": 2}
 
 subprocess.run([sys.executable, str(HERE / "make_synthetic.py"), str(root)], check=True)
+
+
+def set_pref(pref):
+    """conflate.geometry_preference of the test config: pdf (Gate 3 rule set) or reference (default)."""
+    c = yaml.safe_load(cfg.read_text())
+    c["conflate"]["geometry_preference"] = pref
+    cfg.write_text(yaml.safe_dump(c, sort_keys=False))
+
+
+set_pref("pdf")
 r = subprocess.run([sys.executable, str(HERE.parent / "run_pipeline.py"), "--config", str(cfg),
                     "--steps", "01", "03", "04", "05c", "06", "07", "08"])
 fails = [] if r.returncode == 0 else [f"pipeline exit code {r.returncode}"]
@@ -75,6 +86,27 @@ if out.exists():
             or B2.loc[B2["bldg_no"] == "A", "bldg_name"].tolist() != ["Alpha"]:
         fails.append(f"lookup keep=no: {len(B2)} rows (want {len(B) - 1}), names {B2.loc[B2['bldg_no'] == 'A', 'bldg_name'].tolist()}")
     lkp.unlink()
+    # geometry_preference reference: B (extended; IoU ~0.68 with its old MS shape) keeps the MS geometry
+    set_pref("reference")
+    subprocess.run([sys.executable, str(HERE.parent / "run_pipeline.py"), "--config", str(cfg), "--steps", "06", "07", "08"])
+    R3 = gpd.read_file(out, layer="buildings")
+    got3 = dict(Counter(R3["status"]))
+    want3 = {**{k: v for k, v in EXPECT.items() if k != "changed_per_pdf"}, "ref_geom_pdf_differs": 1}
+    if got3 != want3:
+        fails.append(f"reference preference: status counts {got3} != {want3}")
+    b = R3[R3["bldg_no"] == "B"]
+    if len(b) != 1 or b["geom_src"].iloc[0] != "MS" or not b["anchor_ok"].iloc[0]:
+        fails.append(f"reference preference: B {b[['status', 'geom_src', 'anchor_ok']].values.tolist()}")
+    new = R3[R3["status"] == "new_per_pdf"]
+    if not (new["pos_acc_m"] >= 3.0).all() or new["anchor_ok"].any():
+        fails.append("reference preference: new_per_pdf needs pos_acc_m >= 3 and anchor_ok false")
+    ms_lab = (R3["geom_src"] != "PDF") & (R3["pdf_poly_id"].fillna("") != "") & ~R3["ms_multi_code"] & ~R3["shared_geom"]
+    if not (R3["anchor_ok"] == ms_lab).all():
+        fails.append("reference preference: anchor_ok = MS geometry with a code, not ms_multi_code / shared_geom")
+    if R3.loc[R3["status"] == "confirmed_split", "ms_multi_code"].eq(False).any():
+        fails.append("reference preference: confirmed_split pieces (one MS shape, two codes) must be ms_multi_code")
+    print(f"synthetic (reference): {got3}, anchors {int(R3['anchor_ok'].sum())}")
+    set_pref("pdf")
 else:
     fails.append(f"{out} not written")
 

@@ -163,6 +163,76 @@ def geopdf_gcps(pdf_path, pno, dpi, crs_work):
     return None
 
 
+def labelled_crs(d):
+    """target CRS as written in the GCP file of folder d (aux.xml WKID/WKT, .points #CRS, gcps.csv crs) or None."""
+    import re
+    if (d / "page.png.points").exists():
+        return next((l.split(":", 1)[1].strip() for l in (d / "page.png.points").read_text(encoding="utf-8").splitlines()
+                     if l.startswith("#CRS")), None)
+    if (d / "page.png.aux.xml").exists():
+        t = (d / "page.png.aux.xml").read_text(encoding="utf-8")
+        m = re.search(r"<LatestWKID>(\d+)</LatestWKID>", t) or re.search(r"<WKID>(\d+)</WKID>", t)
+        return f"EPSG:{m.group(1)}" if m else None
+    if (d / "gcps.csv").exists():
+        df = pd.read_csv(d / "gcps.csv")
+        return str(df["crs"].iloc[0]) if "crs" in df.columns else "EPSG:4326"
+    return None
+
+
+def ms_offset(tf, bld, ms, G):
+    """median MS - PDF centroid offset of university (navy) buildings: nearest MS centroid within
+    icp_max_dist_m and area ratio 0.5-2 -> (pairs, dx, dy)."""
+    b = bld[bld["au_building"].astype(bool)] if "au_building" in bld else bld
+    if ms is None or not len(b):
+        return 0, None, None
+    mc = np.c_[ms.geometry.centroid.x, ms.geometry.centroid.y]
+    P = tf(np.c_[b.geometry.centroid.x, b.geometry.centroid.y])
+    pa = b.area.to_numpy() * tf.scale() ** 2
+    dist, j = cKDTree(mc).query(P, distance_upper_bound=G["icp_max_dist_m"])
+    ok = np.isfinite(dist)
+    ok[ok] &= (pa[ok] / ms.area.to_numpy()[j[ok]] >= 0.5) & (pa[ok] / ms.area.to_numpy()[j[ok]] <= 2.0)
+    if ok.sum() < 3:
+        return int(ok.sum()), None, None
+    d = mc[j[ok]] - P[ok]
+    return int(ok.sum()), float(np.median(d[:, 0])), float(np.median(d[:, 1]))
+
+
+def datum_check(cfg, stem, bld, ms, G, used_override):
+    """GCP targets read as labelled vs as the other GDA datum (georef.datum_alt, e.g. GDA94 Albers EPSG:3577
+    <-> GDA2020 Albers EPSG:9473 = the null-transformation reading); affine on the GCPs, before ICP.
+    Returns {crs: {pairs, dx, dy, offset_m}}; the override itself is set by hand in gcp_crs_override."""
+    d = wd(cfg, "pdf", stem, "x").parent
+    lab = labelled_crs(d)
+    alt = (G.get("datum_alt") or {}).get(lab)
+    out = {}
+    for crs in dict.fromkeys(x for x in (lab, alt, used_override) if x):
+        reader = read_points if (d / "page.png.points").exists() else read_aux_xml if (d / "page.png.aux.xml").exists() \
+            else read_csv_gcps
+        fn = next(f for f in ("page.png.points", "page.png.aux.xml", "gcps.csv") if (d / f).exists())
+        s, t = reader(d / fn, cfg["crs_work"], crs)
+        n, dx, dy = ms_offset(Tf("affine", s, t), bld, ms, G)
+        out[crs] = {"pairs": n, "dx": None if dx is None else round(dx, 2), "dy": None if dy is None else round(dy, 2),
+                    "offset_m": None if dx is None else round(float(np.hypot(dx, dy)), 2),
+                    "role": "labelled" if crs == lab else "alternative"}
+    return out
+
+
+class TpsOnTop:
+    """ICP affine + thin-plate correction that makes the GCPs fit (TPS keeps the ICP alignment)."""
+    def __init__(self, base, src, dst, smoothing=0.0):
+        from scipy.interpolate import RBFInterpolator
+        self.base, self.kind = base, "tps"
+        self.rbf = RBFInterpolator(np.asarray(src, float), np.asarray(dst, float) - base(src),
+                                   kernel="thin_plate_spline", smoothing=smoothing)
+
+    def __call__(self, xy):
+        xy = np.asarray(xy, float)
+        return self.base(xy) + self.rbf(xy)
+
+    def scale(self):
+        return self.base.scale()
+
+
 def get_gcps(cfg, pdf_path, pno, S, frame=None):
     stem = pdf_stem(pdf_path.name, pno, frame)
     d = wd(cfg, "pdf", stem, "x").parent
@@ -253,9 +323,19 @@ def main():
             bld = bld.set_crs(None, allow_override=True) if bld.crs else bld
             if G.get("icp_refine") and how != "geopdf" and len(bld):
                 cent = np.c_[bld.geometry.centroid.x, bld.geometry.centroid.y]
-                tf, info = icp(tf, kind, gsrc, gdst, cent, bld.area.to_numpy(), ms, G)
+                # TPS: ICP on the affine part, then a thin-plate correction through the GCPs
+                base = Tf("affine", gsrc, gdst) if kind == "tps" else tf
+                tf, info = icp(base, kind, gsrc, gdst, cent, bld.area.to_numpy(), ms, G)
+                if kind == "tps":
+                    tf = TpsOnTop(tf, gsrc, gdst, G.get("tps_smoothing", 0.0))
                 rep.update(info)
                 rep["rmse_gcp_after_icp_m"] = round(rmse(tf, gsrc, gdst)[0], 2)
+            if how != "geopdf":
+                ov = ((G.get("gcp_crs_override") or {}).get(stem))
+                rep["datum_check"] = datum_check(cfg, stem, bld, ms, G, ov)
+                log.info("%s: datum check (affine, before ICP; median MS - PDF navy offset): %s%s", stem,
+                         ", ".join(f"{k} {v['offset_m']} m ({v['pairs']} pairs)" for k, v in rep["datum_check"].items()),
+                         f"; in use {ov}" if ov else "")
             # transform choice (README): LOO of affine and TPS side by side; TPS only if affine LOO > max_rmse_m
             # and TPS is clearly better (< tps_better_frac of affine) -> set pdf_overrides.<pdf>.transform
             sm = G.get("tps_smoothing", 0.0)

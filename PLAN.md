@@ -84,7 +84,23 @@ Magill, Waite, Roseworthy, Mount Gambier, Whyalla): building footprints of
 all buildings in the campus AOI plus a 100 m buffer, with campus, bldg_no,
 bldg_name, floors (+ au_building, floors_src); and one
 <CAMPUS>_AOI_boundary.gpkg. The campus map PDF is authoritative where sources
-disagree (conflation rules: scripts\footprints\README.md, step 06).
+disagree on what exists, and for codes and names (conflation rules:
+scripts\footprints\README.md, step 06).
+
+Scope (2026-12-07): the campus maps are not to scale, and the basemap used for
+GCPs (Esri Streets) is not perfectly georeferenced either; it should align
+with the MS footprints. The main purposes of this phase are:
+(a) footprints are the georeferencing targets for the architectural floor
+    plans (Phase 3);
+(b) the PDF adds buildings missing from MS and supplies codes and names.
+Exact building shapes come from the floor plans, not from the PDF. Hence
+conflate.geometry_preference: reference (default): where a PDF building
+overlaps MS (IoU >= 0.3 after ICP), the MS geometry is kept with the PDF
+code/name (status confirmed, or ref_geom_pdf_differs as a flag only); PDF
+geometry is used for PDF-only buildings (new_per_pdf; pos_acc_m = the frame's
+independent median, at least 3 m). geometry_preference: pdf keeps the Gate 3
+rule set. anchor_ok = MS geometry with a PDF code/name that does not span
+several map buildings (ms_multi_code false) and is not shared_geom.
 
 ### Objective / downstream use
 The campus footprints are the pre-step for extending the P Building pilot
@@ -180,7 +196,10 @@ These floors are provisional (Phase 3: floors_src = plans).
       buildings (confirmed 9, confirmed_split 2, changed_per_pdf 1,
       new_per_pdf 1, ref_only 2), 1 removed; au_building, floors priority,
       pos_acc_m, anchor_ok, unique bldg_uid, MGA output CRS, aoi_dem,
-      AOI GeoJSON, shared_geom rows and manual split checked.
+      AOI GeoJSON, shared_geom rows and manual split checked; with
+      geometry_preference reference the same run gives ref_geom_pdf_differs 1
+      instead of changed_per_pdf 1, new_per_pdf pos_acc_m >= 3 m and the
+      reference anchor_ok rule.
 - [ ] 8 AOI GeoPackages (aoi_boundary, aoi_buffer, aoi_ring, aoi_dem), source
       recorded; AU_campuses_AOI_wgs84.geojson with bbox fields; AOIs checked
       by you at Gate 2a.
@@ -208,7 +227,9 @@ These floors are provisional (Phase 3: floors_src = plans).
       osm_levels or est_ms_height).
 - [ ] Label check reviewed: no open grid mismatches or low-confidence reads.
 - [ ] Every changed_per_pdf / new_per_pdf / removed_not_on_pdf feature listed
-      in QA_report.md and reviewed.
+      in QA_report.md and reviewed (removed_not_on_pdf with lat/lon, to
+      check whether the building still exists); MS footprints spanning
+      several map buildings (ms_multi_code) listed.
 - [ ] data\campus_buildings.geojson valid EPSG:4326, < 5 MB, required fields,
       ODbL + OSM attribution in README, LICENSE and the map.
 - [ ] Raw inputs unchanged (PDF hashes in gis\raw_hashes.txt); no PDF-derived

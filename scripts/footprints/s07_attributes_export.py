@@ -20,10 +20,16 @@ App / Phase 3 keys
               identifiers in Phase 3.
   shared_geom true when one map shape carries several codes (e.g. H;J): one row per code, same
               geometry, until a manual split (s04, manual/<ID>_split_manual.gpkg) separates them.
-  pos_acc_m   1.5 (pos_acc_ref_m) for reference geometry (MS / confirmed*); PDF-derived:
+  pos_acc_m   1.5 (pos_acc_ref_m) for reference geometry (MS / confirmed* / ref_geom_pdf_differs);
+              PDF geometry (new_per_pdf, changed_per_pdf): geometry_preference reference ->
+              max(independent median of its frame (s06), pos_acc_new_min_m = 3 m); pdf ->
               max(georef LOO RMSE, pos_acc_pdf_min_m).
-  anchor_ok   true only for confirmed / confirmed_merged / confirmed_split with match_iou >=
-              anchor_min_iou and not shared_geom: footprints a floor plan's outline can be fitted to.
+  anchor_ok   footprints a floor plan's outline can be fitted to (Phase 3). geometry_preference
+              reference: reference geometry with a PDF code or name, not ms_multi_code (the MS shape
+              also covers another code) and not shared_geom. pdf: confirmed* with match_iou >=
+              anchor_min_iou and not shared_geom.
+  ms_multi_code  s06: the reference footprint spans several PDF buildings / codes (e.g. one MS shape
+              for D;E and F) - kept whole with all codes, listed in the QA report.
 Deliverables (out_dir):
   <ID>_buildings.gpkg       layers buildings, aoi_boundary, aoi_buffer, aoi_dem, qa_removed, qa_pdf_georef,
                             qa_dropped (lookup keep = no, e.g. NOT_A_BUILDING; listed in QA_report.md)
@@ -40,7 +46,7 @@ import pandas as pd
 from fpcommon import aoi_path, bldg_key, campuses, cli, log, wd, run
 
 COLS = ["bldg_uid", "campus_id", "campus", "bldg_no", "bldg_name", "au_building", "shared_geom", "floors", "floors_src",
-        "height_m", "height_src", "zone", "status", "geom_src", "pos_acc_m", "anchor_ok", "match_iou", "hausdorff_m",
+        "height_m", "height_src", "zone", "status", "geom_src", "pos_acc_m", "anchor_ok", "ms_multi_code", "match_iou", "hausdorff_m",
         "ms_conf", "georef_rmse_m", "area_m2", "pdf_poly_id", "ref_ids", "cm_obj_id", "osm_id", "geometry"]
 WEB_COLS = ["bldg_uid", "campus_id", "campus", "bldg_no", "bldg_name", "au_building", "shared_geom", "floors",
             "floors_src", "height_m", "zone", "status", "geom_src", "geometry"]
@@ -100,12 +106,20 @@ def assign_uids(B, cid):
     return uid
 
 
-def positional(B, A):
+def positional(B, A, pref="reference"):
     pdf = B["geom_src"].fillna("") == "PDF"
     rmse = pd.to_numeric(B["georef_rmse_m"], errors="coerce").fillna(0)
-    pos = np.where(pdf, np.maximum(rmse, A.get("pos_acc_pdf_min_m", 2.0)), A.get("pos_acc_ref_m", 1.5))
-    anchor = (B["status"].isin(ANCHOR_STATUS) & (pd.to_numeric(B["match_iou"], errors="coerce").fillna(0)
-                                                  >= A.get("anchor_min_iou", 0.8)) & ~B["shared_geom"].astype(bool))
+    shared = B["shared_geom"].astype(bool)
+    if pref == "pdf":
+        pos = np.where(pdf, np.maximum(rmse, A.get("pos_acc_pdf_min_m", 2.0)), A.get("pos_acc_ref_m", 1.5))
+        anchor = B["status"].isin(ANCHOR_STATUS) & (pd.to_numeric(B["match_iou"], errors="coerce").fillna(0)
+                                                    >= A.get("anchor_min_iou", 0.8)) & ~shared
+        return np.round(pos, 2), anchor
+    indep = pd.to_numeric(B.get("georef_indep_m", pd.Series(np.nan, index=B.index)), errors="coerce").fillna(rmse)
+    pos = np.where(pdf, np.maximum(indep, A.get("pos_acc_new_min_m", 3.0)), A.get("pos_acc_ref_m", 1.5))
+    labelled = B["lk_key"].fillna("") != ""
+    multi = B.get("ms_multi_code", pd.Series(False, index=B.index)).fillna(False).astype(bool)
+    anchor = ~pdf & (B["pdf_poly_id"].fillna("") != "") & labelled & ~multi & ~shared
     return np.round(pos, 2), anchor
 
 
@@ -212,7 +226,9 @@ def main():
             fl.append(f), fls.append(s), hs.append(None if h is None else round(float(h), 1)), hsrc.append(hsrc_)
         B["bldg_name"], B["floors"], B["floors_src"], B["height_m"], B["height_src"] = names, fl, fls, hs, hsrc
         B["floors"] = B["floors"].astype("Int64")
-        B["pos_acc_m"], B["anchor_ok"] = positional(B, A)
+        if "ms_multi_code" not in B:
+            B["ms_multi_code"] = False
+        B["pos_acc_m"], B["anchor_ok"] = positional(B, A, cfg["conflate"].get("geometry_preference", "reference"))
         B["bldg_uid"] = assign_uids(B, c["id"])
         B = B[COLS].sort_values(["zone", "bldg_uid"]).reset_index(drop=True)
 

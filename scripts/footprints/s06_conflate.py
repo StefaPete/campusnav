@@ -11,6 +11,17 @@ Rule set (PDF = truth on WHAT exists and its shape; reference = better positiona
         1 P : n R                  -> union of R              status confirmed / confirmed_merged
         n P : n R                  -> R split per P           status confirmed_split
     P+R but shapes differ          -> PDF geometry            status changed_per_pdf
+  conflate.geometry_preference: reference (default) changes the last rule - the maps are not to scale and
+  the plans (Phase 3) give the exact shapes, so overlapping footprints keep the reference geometry:
+    P+R, differ, IoU >= ref_min_iou -> reference geometry + PDF code/name   status ref_geom_pdf_differs
+        (several P on the reference shapes: union of R, all codes 'A;B', ms_multi_code true)
+    P+R, IoU < ref_min_iou          -> PDF geometry            status changed_per_pdf (as before)
+  geometry_preference: pdf = the rule set above unchanged (Mawson Gate 3 run).
+  ms_multi_code: the row's reference geometry also covers another PDF building, or the PDF shape has
+  several codes (an MS merge across codes; not an anchor for the plans).
+  Independent georef check per frame (confirmed / confirmed_merged, one PDF polygon, split pieces
+  excluded): median centroid distance PDF polygon (after ICP) -> reference footprint, and the median
+  dx/dy (systematic offset) -> _work/conflate/<ID>_georef_check.json; rows carry frame + georef_indep_m.
   authority area = AOI ∩ (hull of PDF buildings + authority_hull_buffer_m)
   final selection: building overlaps AOI+buffer by >= select_min_overlap_frac (or its point-on-surface is inside)
 """
@@ -21,7 +32,12 @@ import numpy as np
 import pandas as pd
 import shapely
 
-from fpcommon import aoi_path, campuses, clean, cli, iou, log, wd, run
+from fpcommon import aoi_path, campuses, clean, cli, iou, log, wd, run, write_json
+
+
+def frame_of(pid):
+    """frame stem of a pdf_poly_id ('<stem>_0012', '<stem>_0003;<stem>_0004', '<stem>_0003#H')."""
+    return str(pid).split(";")[0].split("#")[0].rsplit("_", 1)[0]
 
 
 class UF:
@@ -96,12 +112,16 @@ def conflate(cfg, c):
     for j in range(len(R)):
         uf.f(("R", j))
     rsidx = R.sindex
+    r_ps = {}                                   # reference footprint -> PDF buildings it overlaps
     for i, p in enumerate(P.geometry):
         for j in rsidx.query(p, predicate="intersects"):
             r = R.geometry.iloc[j]
             inter = p.intersection(r).area
             if inter >= K["min_overlap_frac"] * min(p.area, r.area):
                 uf.u(("P", i), ("R", int(j)))
+                r_ps.setdefault(int(j), set()).add(i)
+    pref = K.get("geometry_preference", "reference")
+    ncode = [len([x for x in str(b or "").split(";") if x]) for b in P["bldg_no"]] if len(P) else []
     comps = {}
     for node in list(uf.p):
         comps.setdefault(uf.f(node), []).append(node)
@@ -112,8 +132,11 @@ def conflate(cfg, c):
         pr = P.iloc[list(ps)] if ps else None
         rr = R.iloc[list(rs)] if rs else None
         h = rr[rr["height"] > 0] if rr is not None else None
+        ref_geom = geom_src != "PDF" and pr is not None
+        multi = ref_geom and (len(ps) > 1 or any(len(r_ps.get(j, ())) > 1 for j in rs) or any(ncode[i] > 1 for i in ps))
         out.append({
-            "status": status, "geom_src": geom_src,
+            "status": status, "geom_src": geom_src, "ms_multi_code": bool(multi),
+            "frame": frame_of(pr["pdf_poly_id"].iloc[0]) if pr is not None else "",
             "pdf_poly_id": ";".join(pr["pdf_poly_id"].astype(str)) if pr is not None else "",
             "bldg_no_pdf": ";".join(x for x in pr["bldg_no"].fillna("").astype(str) if x) if pr is not None else "",
             "bldg_name_pdf": next((x for x in pr["bldg_name_pdf"].fillna("") if x), "") if pr is not None else "",
@@ -163,6 +186,12 @@ def conflate(cfg, c):
                     taken = taken.union(piece)
                     pi = iou(piece, P.geometry.iloc[i])
                     rec(piece, "confirmed_split", src + "_split", [i], rs, pi, piece.hausdorff_distance(P.geometry.iloc[i]))
+        elif pref == "reference" and m >= K.get("ref_min_iou", 0.3):
+            # one row per labelled PDF building (code or name), all with the reference geometry (ms_multi_code
+            # when several); unlabelled map pieces on the same reference shapes are not repeated
+            lab = [i for i in ps if str(P["bldg_no"].fillna("").iloc[i]) or str(P["bldg_name_pdf"].fillna("").iloc[i])]
+            for grp in ([[i] for i in lab] if lab else [ps]):
+                rec(uR, "ref_geom_pdf_differs", src, grp, rs, m, hd)
         else:
             for i in ps:
                 rec(P.geometry.iloc[i], "changed_per_pdf", "PDF", [i], rs, m, hd)
@@ -189,6 +218,12 @@ def conflate(cfg, c):
     B = B[keep].copy()
     B["zone"] = np.where(B.geometry.intersection(aoi).area / B.area >= 0.5, "campus", "buffer")
     B["area_m2"] = B.area.round(1)
+    chk = {f: georef_check(f, P, B) for f in sorted(set(frame_of(x) for x in P["pdf_poly_id"]))} if len(P) else {}
+    B["georef_indep_m"] = B["frame"].map(lambda f: chk.get(f, {}).get("median_m"))
+    for f, v in chk.items():
+        log.info("%s: independent check %s: median %s m (n=%d), systematic dx/dy %s / %s m = %s m", c["id"], f,
+                 v.get("median_m"), v.get("n", 0), v.get("dx"), v.get("dy"), v.get("offset_m"))
+    write_json(wd(cfg, "conflate", f"{c['id']}_georef_check.json"), chk)
 
     o = wd(cfg, "conflate", f"{c['id']}_conflated.gpkg")
     o.unlink(missing_ok=True)
@@ -199,6 +234,24 @@ def conflate(cfg, c):
         gpd.GeoDataFrame(geometry=[authority], crs=crs).to_file(o, layer="qa_authority_area", driver="GPKG")
     log.info("%s: %d buildings (%s), %d reference footprints removed (not on PDF)", c["id"], len(B),
              B["status"].value_counts().to_dict(), len(removed))
+
+
+def georef_check(f, P, B):
+    """independent check of frame f: confirmed / confirmed_merged rows with one PDF polygon (no split pieces);
+    centroid distance georeferenced PDF polygon -> final reference footprint; median dx/dy = systematic offset."""
+    pid = P.set_index(P["pdf_poly_id"].astype(str)).geometry
+    d = []
+    for r in B[B["status"].isin(["confirmed", "confirmed_merged"]) & (B["frame"] == f)].itertuples():
+        if "#" in r.pdf_poly_id or r.pdf_poly_id not in pid.index:       # split pieces excluded
+            continue
+        a, b = pid[r.pdf_poly_id].centroid, r.geometry.centroid
+        d.append((b.x - a.x, b.y - a.y))
+    if not d:
+        return {"n": 0}
+    d = np.array(d)
+    dx, dy = float(np.median(d[:, 0])), float(np.median(d[:, 1]))
+    return {"n": len(d), "median_m": round(float(np.median(np.hypot(d[:, 0], d[:, 1]))), 2),
+            "dx": round(dx, 2), "dy": round(dy, 2), "offset_m": round(float(np.hypot(dx, dy)), 2)}
 
 
 def main():

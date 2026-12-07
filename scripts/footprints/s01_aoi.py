@@ -157,28 +157,34 @@ def completeness(cfg, cid, aoi, dem) -> list[str]:
 
 def main():
     a, cfg = cli(__doc__)
+    try:
+        for c in campuses(cfg, a.campus):
+            one_aoi(cfg, c)
+    finally:
+        combine(cfg)        # always from ALL per-campus AOI files, also with --campus or after a failure
+
+
+def one_aoi(cfg, c):
     crs, buf = cfg["crs_work"], cfg["buffer_m"]
-    for c in campuses(cfg, a.campus):
-        geom, src, note = build_aoi(cfg, c)
-        if geom is None:
-            log.error("%s: no AOI (no manual file, OSM miss, no georef PDF yet)", c["id"])
-            continue
-        base = {"campus_id": c["id"], "campus": c["name"], "source": src, "source_note": note}
-        aoi = gpd.GeoDataFrame([{**base, "area_ha": round(geom.area / 1e4, 2)}], geometry=[geom], crs=crs)
-        bg = geom.buffer(buf, quad_segs=16)
-        bufdf = gpd.GeoDataFrame([{**base, "buffer_m": buf, "area_ha": round(bg.area / 1e4, 2)}], geometry=[bg], crs=crs)
-        ring = gpd.GeoDataFrame([{**base, "buffer_m": buf}], geometry=[bg.difference(geom)], crs=crs)
-        dg = dem_extent(geom, cfg)
-        dem = gpd.GeoDataFrame([{**base, "margin_m": buf + cfg["aoi"].get("dem_margin_m", 200),
-                                 "area_ha": round(dg.area / 1e4, 2)}], geometry=[dg], crs=crs)
-        out = aoi_path(cfg, c["id"])
-        out.unlink(missing_ok=True)
-        aoi.to_file(out, layer="aoi_boundary", driver="GPKG")
-        bufdf.to_file(out, layer="aoi_buffer", driver="GPKG")
-        ring.to_file(out, layer="aoi_ring", driver="GPKG")
-        dem.to_file(out, layer="aoi_dem", driver="GPKG")
-        log.info("%s: AOI %.1f ha (source=%s), aoi_dem %.1f ha -> %s", c["id"], geom.area / 1e4, src, dg.area / 1e4, out.name)
-    combine(cfg)
+    geom, src, note = build_aoi(cfg, c)
+    if geom is None:
+        log.error("%s: no AOI (no manual file, OSM miss, no georef PDF yet)", c["id"])
+        return
+    base = {"campus_id": c["id"], "campus": c["name"], "source": src, "source_note": note}
+    aoi = gpd.GeoDataFrame([{**base, "area_ha": round(geom.area / 1e4, 2)}], geometry=[geom], crs=crs)
+    bg = geom.buffer(buf, quad_segs=16)
+    bufdf = gpd.GeoDataFrame([{**base, "buffer_m": buf, "area_ha": round(bg.area / 1e4, 2)}], geometry=[bg], crs=crs)
+    ring = gpd.GeoDataFrame([{**base, "buffer_m": buf}], geometry=[bg.difference(geom)], crs=crs)
+    dg = dem_extent(geom, cfg)
+    dem = gpd.GeoDataFrame([{**base, "margin_m": buf + cfg["aoi"].get("dem_margin_m", 200),
+                             "area_ha": round(dg.area / 1e4, 2)}], geometry=[dg], crs=crs)
+    out = aoi_path(cfg, c["id"])
+    out.unlink(missing_ok=True)
+    aoi.to_file(out, layer="aoi_boundary", driver="GPKG")
+    bufdf.to_file(out, layer="aoi_buffer", driver="GPKG")
+    ring.to_file(out, layer="aoi_ring", driver="GPKG")
+    dem.to_file(out, layer="aoi_dem", driver="GPKG")
+    log.info("%s: AOI %.1f ha (source=%s), aoi_dem %.1f ha -> %s", c["id"], geom.area / 1e4, src, dg.area / 1e4, out.name)
 
 
 OLD_NAMES = re.compile(r"University of South Australia|UniSA|University of Adelaide", re.I)
@@ -190,10 +196,14 @@ def combine(cfg):
     lay = {k: [] for k in ("aoi_boundary", "aoi_buffer", "aoi_dem")}
     rep = ["# Campus AOIs\n", "| campus | source | OSM names (ids) | parts | AOI ha | aoi_dem ha | notes |",
            "|---|---|---|---|---|---|---|"]
-    details = []
+    details, missing = [], []
     for c in cfg["campuses"]:
         p = aoi_path(cfg, c["id"])
         if not p.exists():
+            geo = wd(cfg, "georef", f"{c['id']}_pdf_georef.gpkg").exists()
+            missing.append(f"- {c['id']}: no {p.name} - no {c['id']}_AOI_boundary_manual.gpkg, no OSM polygon matching "
+                           "osm_name_regex, " + ("georef PDF present: re-run step 01" if geo else
+                                                 "no georeferenced PDF (GCPs) for the pdf_hull fallback"))
             continue
         cur = {}
         for k in lay:
@@ -230,6 +240,7 @@ def combine(cfg):
                 x = g.geometry.iloc[i].intersection(g.geometry.iloc[j]).area
                 if x > 0:
                     ov.append(f"- {k}: {g.campus_id.iloc[i]} / {g.campus_id.iloc[j]} overlap {x / 1e4:.2f} ha")
+    rep += ["\n## Campuses without an AOI"] + (missing or ["- none"])
     rep += ["\n## Overlaps between campuses"] + (ov or ["- none"]) + details
     allp = ad / "AU_campuses_AOI_boundary.gpkg"
     allp.unlink(missing_ok=True)
