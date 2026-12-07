@@ -52,3 +52,8 @@ node_modules/
 .claude/settings.local.json
 Thumbs.db
 .DS_Store
+
+# Phase 2b: local build tools (go-pmtiles binary; README records the version)
+tools/
+# Phase 2b: per-campus building files are campus-map derived: blocked like campus_buildings.geojson
+data/campus/*/buildings.geojson

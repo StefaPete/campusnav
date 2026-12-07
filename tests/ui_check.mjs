@@ -31,6 +31,8 @@ const proc = spawn(chrome, ['--headless=new', '--remote-debugging-port=0', `--us
 
 const results = [];
 const errors = [];
+const external = new Set();   // any request not to the local origin (Network domain: page and workers)
+const missingBuildings = []; // 404 for campus buildings files: expected while they are unpublished
 const check = (name, ok, detail = '') => results.push({ name, ok: !!ok, detail });
 let ws;
 
@@ -52,7 +54,14 @@ try {
     if (msg.method === 'Runtime.consoleAPICalled' && ['error', 'warning'].includes(p.type)) {
       errors.push(`console.${p.type}: ${p.args.map((a) => a.value ?? a.description).join(' ')}`);
     }
-    if (msg.method === 'Log.entryAdded' && p.entry.level === 'error') errors.push(`${p.entry.text} ${p.entry.url ?? ''}`);
+    if (msg.method === 'Log.entryAdded' && p.entry.level === 'error') {
+      if (/\/buildings\.geojson$/.test(p.entry.url ?? '') && /404/.test(p.entry.text)) missingBuildings.push(p.entry.url);
+      else errors.push(`${p.entry.text} ${p.entry.url ?? ''}`);
+    }
+    if (msg.method === 'Network.requestWillBeSent') {
+      const u = p.request.url;
+      if (!u.startsWith(ORIGIN) && !/^(data|blob|about|chrome-extension):/.test(u)) external.add(u);
+    }
   });
   const send = (method, params = {}) => new Promise((res, rej) => {
     const id = ++seq;
@@ -79,7 +88,7 @@ try {
   const text = (id) => ev(`document.getElementById('${id}').textContent.trim()`);
   const room = (number) => ev(`(async () => (await (await fetch('data/search.json')).json()).find((r) => r.number === '${number}'))()`);
 
-  await send('Runtime.enable'); await send('Log.enable'); await send('Page.enable');
+  await send('Runtime.enable'); await send('Log.enable'); await send('Page.enable'); await send('Network.enable');
 
   // ---------- desktop 1280 x 800 ----------
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -139,11 +148,39 @@ try {
   await ev(`document.getElementById('tilt').click()`);
   await sleep(900); await idle();
   check('tilt extrudes active-floor walls', await ev(`(() => { const f = campusnav.map.queryRenderedFeatures({layers:['walls-3d']});
-    return campusnav.map.getPitch() > 50 && f.length > 0 && f.every((x) => x.properties.level === campusnav.state.level); })()`));
+    return campusnav.map.getPitch() > 50 && f.length > 0 && f.every((x) => x.properties.level === campusnav.state.level)
+      && campusnav.map.getTerrain()?.source === 'dem3d'; })()`));
   await shot('desktop_tilt');
   await ev(`document.getElementById('tilt').click()`);
   await sleep(900); await idle();
-  check('flat view restored', await ev(`campusnav.map.getPitch() < 1 && campusnav.map.getLayoutProperty('walls-flat', 'visibility') !== 'none'`));
+  check('flat view restored', await ev(`campusnav.map.getPitch() < 1 && campusnav.map.getLayoutProperty('walls-flat', 'visibility') !== 'none'
+    && !campusnav.map.getTerrain()`));
+
+  // ---------- campuses (Phase 2b): basemap, hillshade, contours, 3D terrain ----------
+  const campuses = await ev(`(async () => (await (await fetch('data/campuses.json')).json()).campuses.map((c) => c.id))()`);
+  const tilesReady = () => waitFor(`campusnav.map.loaded() && campusnav.map.areTilesLoaded() && !campusnav.map.isMoving()`);
+  for (const id of campuses) {
+    await open(`?campus=${id}`);
+    await tilesReady();
+    check(`campus ${id}: switcher, basemap, hillshade, contours`, await ev(`(() => { const m = campusnav.map;
+      return campusnav.state.campus === '${id}' && document.getElementById('campus').value === '${id}'
+        && m.queryRenderedFeatures({ layers: ['earth-c', 'earth-o', 'landuse-c', 'roads-c'] }).length > 0
+        && m.isSourceLoaded('dem') && m.querySourceFeatures('contours').length > 0; })()`));
+    check(`campus ${id}: missing building file handled`, await ev(`campusnav.state.campusData?.contours === true
+      && typeof campusnav.state.campusData?.buildings === 'boolean'`), await ev(`JSON.stringify(campusnav.state.campusData)`));
+    await shot(`campus_${id}`);
+  }
+  await ev(`(() => { const s = document.getElementById('campus'); s.value = 'MAWSON_LAKES'; s.dispatchEvent(new Event('change')); })()`);
+  await tilesReady();
+  check('switcher select changes campus and URL', await ev(`campusnav.state.campus === 'MAWSON_LAKES' && !new URLSearchParams(location.search).has('campus')`));
+  await open('?campus=WAITE');
+  await ev(`document.getElementById('tilt').click()`);
+  await sleep(900); await tilesReady();
+  const elev = await ev(`campusnav.map.queryTerrainElevation(campusnav.map.getCenter())`);
+  check('3D toggle: terrain on (WAITE elevation from the DEM)', await ev(`campusnav.map.getTerrain()?.source === 'dem3d' && campusnav.map.getPitch() > 50`)
+    && elev > 80 && elev < 300, `${elev?.toFixed?.(1)} m`);
+  await shot('campus_WAITE_3d');
+  check('no external requests (page and workers)', external.size === 0, [...external].slice(0, 3).join(', '));
 
   const ms = await ev(`(async () => { const { loadGraph, route } = await import('./js/router.js');
     const g = loadGraph(await (await fetch('data/graph.json')).json()); const out = [];
@@ -194,6 +231,8 @@ try {
   check('location permission denied: clear message', /denied/i.test(m), m);
 
   check('no console errors or exceptions', errors.length === 0, errors.slice(0, 3).join(' || '));
+  check('no external requests at the end', external.size === 0, [...external].slice(0, 3).join(', '));
+  if (missingBuildings.length) console.log(`note: ${new Set(missingBuildings).size} campus building files missing (unpublished; handled)`);
 } catch (e) {
   check('ui check ran to completion', false, e.message.split('\n')[0]);
 } finally {

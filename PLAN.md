@@ -242,6 +242,78 @@ project_check.ps1 adds: pymupdf/mercantile imports; campusMap_PDF,
 3dCityModel, gis\footprints\_work, footprint *.gpkg / *.png and (until the
 map-owner OK) data\campus_buildings.geojson not committable.
 
+## Phase 2b - App data (multi-campus base map)
+### Objective
+The app at the repo root (no docs\ move) gets a campus switcher for the six
+metropolitan / Roseworthy campuses (CITY_EAST, CITY_WEST, MAWSON_LAKES,
+MAGILL, WAITE, ROSEWORTHY), a local vector base map, hillshade, contours and
+a 3D terrain toggle. Everything is served from the repo (PMTiles read by
+HTTP range requests); no tile service, CDN or server at runtime. The P
+Building indoor pilot stays unchanged.
+
+### Inputs / outputs
+- Inputs: DEMs in data\DEM\ (read-only, gitignored; read in place via
+  /vsizip/), campus regions = aoi_dem of gis\footprints\AOI\ (plus the dem
+  extent of an unreviewed *_AOI_boundary_manual_DRAFT.gpkg), Protomaps daily
+  build (network at build time only), go-pmtiles CLI in tools\bin\
+  (gitignored).
+- Build: scripts\app\build_app_data.py (+ scripts\app\config.yaml), steps
+  regions, basemap, terrain, contours, campuses. Network at build time:
+  Protomaps extract only.
+- Outputs (published):
+  - data\basemap\overview.pmtiles (Greater Adelaide incl. Roseworthy,
+    z0-10), data\basemap\campus.pmtiles (campus regions + 1.5 km, z11-15),
+    data\basemap\glyphs\ (Noto Sans, OFL), data\basemap\sprites\ (MIT)
+  - data\terrain.pmtiles (Terrarium 512 px, z10-15, ~2 m at z15; tiles
+    touching region ∩ DEM; hillshade) and data\terrain_3d.pmtiles (the same
+    plus a gap-filled skirt; 3D terrain)
+  - data\campus\<ID>\contours.geojson (within region ∩ DEM; ele, index)
+  - data\campuses.json (switcher: name, centre, bbox, DEM coverage, contour
+    interval, file paths; MAWSON_LAKES pilot: ground_m of P and
+    z_offset_m = ground_m(P) - 18, the pilot floor heights stay as they are)
+  - vendor\pmtiles\pmtiles.js (4.5.0, IIFE build)
+- Outputs (local only, gitignored until the map owner agrees):
+  data\campus\<ID>\buildings.geojson (later step, after Phase 2 acceptance):
+  footprints with ground_m = median DEM inside the footprint, ground_src =
+  dem; partly covered: covered part used if >= 50 % of the footprint, else
+  null; outside DEM: ground_m = null, ground_src = none, listed in the QA
+  report.
+- QA: gis\footprints\qa\app_data_report.md (region and campus area without
+  DEM per campus, contour counts, file sizes, P ground).
+
+### Steps
+1. Vendor pmtiles.js; go-pmtiles in tools\bin\; glyphs and sprites.
+2. Base map extracts (overview, campus).
+3. Terrain: GDAL average resampling to 512 px web-mercator tiles; pixels
+   outside region ∩ DEM gap-filled (raster-dem cannot be transparent:
+   MapLibre decodes premultiplied pixels); MBTiles -> `pmtiles convert`.
+4. Contours per campus (DEM averaged to 2 m; MAWSON_LAKES 0.5 m, WAITE 5 m,
+   others 1 m; every 5th an index contour).
+5. campuses.json + QA report.
+6. App: campus switcher (?campus=<ID>), basemap, hillshade, contours,
+   3D toggle (pitch, P walls, campus buildings fill-extrusion, terrain),
+   attribution control. Missing building files are handled (base map,
+   terrain and contours still load, no errors).
+7. Later (after Phase 2 acceptance): buildings.geojson + ground_m.
+
+### Acceptance criteria
+- Terrain covers the DEM ∩ aoi_dem of every app campus; gaps are listed in
+  the QA report.
+- Each *.pmtiles < 50 MB (project_check exemption list); no other file
+  > 5 MB.
+- ui_check: every campus loads with base map, hillshade and contours; 3D
+  toggle shows terrain and the fill-extrusion walls (MapLibre 6.21.0); no
+  request leaves the local origin (page and workers); missing building
+  files cause no errors; one screenshot per campus.
+- Local dev server with Range support: scripts\serve.py (verify.ps1 uses it).
+
+### Publication
+- Base map (© OpenStreetMap contributors, ODbL; Protomaps), terrain and
+  contours (Elevation © Government of South Australia (DEW / Location SA))
+  may be published.
+- Building data derived from the campus maps (footprints, codes, names)
+  stays local until the map owner agrees.
+
 ## Phase 3 - Detailed building plans (draft stub, not started)
 Objective: georeference the detailed building floor plans (CAD, metres;
 arriving after Phase 2) onto the campus footprints and make them the source
@@ -276,8 +348,10 @@ Approach (to be confirmed when the plans arrive):
 - Stack and safety rules as in AGENTS.md. Reuse existing dependencies.
 - No server, database, bundler, CI or new services.
 - Phase 2 publication blocked until map-owner OK: data\campus_buildings.geojson
-  (PDF-traced geometry) is built locally but not committed or pushed until
-  the owner of the campus maps agrees.
+  and data\campus\<ID>\buildings.geojson (PDF-traced geometry, codes, names)
+  are built locally but not committed or pushed until the owner of the
+  campus maps agrees. Phase 2b base map, terrain and contours may be
+  published.
 
 ## Completion report format
 TASK SUMMARY / FILES CHANGED (created, modified, deleted) / VERIFICATION

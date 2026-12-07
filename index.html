@@ -7,6 +7,7 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="vendor/maplibre-gl/maplibre-gl.css">
   <link rel="stylesheet" href="css/app.css">
+  <script src="vendor/pmtiles/pmtiles.js"></script>
   <script type="module" src="js/app.js"></script>
 </head>
 <body>
@@ -57,6 +58,7 @@
     <p class="note">Demo: door and stair topology is approximated, not surveyed.</p>
   </aside>
 
+  <select id="campus" class="campus" aria-label="Campus" title="Switch campus"></select>
   <nav id="rail" class="rail" aria-label="Floors"></nav>
   <button id="tilt" class="tilt" type="button" aria-pressed="false" title="Toggle tilted 3D view">3D</button>
 </body>

@@ -72,15 +72,22 @@ if (-not (Test-Path (Join-Path $root '.git'))) {
     # Phase 2 footprints: inputs, work folder, PDF renders, footprint GeoPackages (except manual AOIs)
     # and the web GeoJSON (blocked until the map owner OKs publication, PLAN.md Constraints)
     $fp = @($files | Where-Object {
-        $_ -match '^data/(campusMap_PDF|3dCityModel|DEM)/|^gis/footprints/_work/|^gis/footprints/.*\.png$|^data/campus_buildings\.geojson$' -or
+        $_ -match '^data/(campusMap_PDF|3dCityModel|DEM)/|^gis/footprints/_work/|^gis/footprints/.*\.png$|^data/campus_buildings\.geojson$|^data/campus/[^/]+/buildings\.geojson$|^tools/' -or
         $_ -match '^gis/footprints/.*\.geojson$' -or
         ($_ -match '^gis/footprints/.*\.gpkg$' -and $_ -notmatch '(_AOI_boundary_manual|_split_manual)\.gpkg$') })
     if ($fp.Count) { Add-Result 'footprint data excluded' 'FAIL' ($fp -join ', ') }
     else { Add-Result 'footprint data excluded' 'PASS' 'no map PDFs/renders, 3D model, work files, footprint gpkg or web GeoJSON committable' }
 
-    $big = @($files | Where-Object { (Get-Item -LiteralPath (Join-Path $root $_)).Length -gt 5MB })
-    if ($big.Count) { Add-Result 'files > 5 MB' 'FAIL' ($big -join ', ') }
-    else { Add-Result 'files > 5 MB' 'PASS' 'none' }
+    # Phase 2b tile archives (published, PLAN.md Phase 2b): explicit exemption list, each < 50 MB
+    $tileExempt = @('data/basemap/overview.pmtiles', 'data/basemap/campus.pmtiles', 'data/terrain.pmtiles', 'data/terrain_3d.pmtiles')
+    $size = { (Get-Item -LiteralPath (Join-Path $root $args[0])).Length }
+    $big = @($files | Where-Object { (& $size $_) -gt 5MB -and $tileExempt -notcontains $_ })
+    $bigTiles = @($files | Where-Object { $tileExempt -contains $_ -and (& $size $_) -gt 50MB })
+    if ($big.Count -or $bigTiles.Count) { Add-Result 'files > 5 MB' 'FAIL' (($big + $bigTiles) -join ', ') }
+    else {
+        $ex = ($files | Where-Object { $tileExempt -contains $_ } | ForEach-Object { '{0} {1:N1} MB' -f $_, ((& $size $_) / 1MB) }) -join ', '
+        Add-Result 'files > 5 MB' 'PASS' $(if ($ex) { "none; exempt (< 50 MB): $ex" } else { 'none' })
+    }
 
     $text = @($files | Where-Object {
         $_ -match '\.(md|txt|csv|ya?ml|json|geojson|js|mjs|html|css|py|ps1)$|^\.gitignore$' -and

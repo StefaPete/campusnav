@@ -1,0 +1,39 @@
+# Phase 2b - app data for the multi-campus app (PLAN.md "Phase 2b - App data").
+# Paths relative to this file. Tracked: no secrets, no absolute paths.
+footprints_config: ../footprints/config.yaml   # AOIs (aoi_dem), DEM zips (paths.dem_dir), footprint outputs
+data_dir: ../../data                            # web data of the static app (repo root data/)
+pmtiles_cli: ../../tools/bin/pmtiles.exe        # go-pmtiles (gitignored; README: version)
+
+# campuses shown in the app (WHYALLA and MOUNT_GAMBIER excluded)
+app_campuses: [CITY_EAST, CITY_WEST, MAWSON_LAKES, MAGILL, WAITE, ROSEWORTHY]
+default_campus: MAWSON_LAKES                    # P Building pilot
+
+basemap:
+  # Protomaps daily build (OSM, ODbL). Extracts read it by HTTP range requests (network only at build time).
+  source: https://build.protomaps.com/{date}.pmtiles
+  date: "20261207"
+  overview_bbox: [138.40, -35.25, 138.95, -34.45]   # Greater Adelaide incl. Roseworthy / Gawler
+  overview_maxzoom: 10
+  campus_buffer_m: 1500        # campus extract region = aoi_dem + this
+  campus_minzoom: 11
+  campus_maxzoom: 15
+
+terrain:
+  minzoom: 10
+  maxzoom: 15                  # 512 px tiles at z15 = ~2 m at -35 deg
+  tile_size: 512
+  encoding: terrarium
+  # outside region ∩ DEM: gap-filled (raster-dem cannot be transparent) without edge artefacts
+  fill_res_m: 50               # gap-fill surface resolution
+  fill_smooth_m: 400           # nearest-extended values smoothed (gaussian) and blended over this distance
+  fill_blend_m: 40             # per tile: edge difference to the coarse fill decays over this distance
+  fill_margin_px: 64           # tiles computed with this margin so the fill matches across tile seams
+  skirt_m: 1500                # terrain_3d.pmtiles: gap-filled tiles this far around region at maxzoom ...
+  skirt_max_m: 30000           # ... doubling per zoom level out, capped here
+
+contours:
+  # interval per campus from the relief inside aoi_dem (Gate report 2026-12-07)
+  interval_m: {MAWSON_LAKES: 0.5, ROSEWORTHY: 1, CITY_WEST: 1, CITY_EAST: 1, MAGILL: 1, WAITE: 5}
+  index_every: 5               # every 5th contour is an index contour (index = true)
+  resolution_m: 2              # DEM resampled (average) before contouring: smoother, smaller
+  simplify_m: 0.5

@@ -1,5 +1,7 @@
-// P Building navigator: map, floors, search, room card, route panel, location.
+// P Building navigator: map, floors, search, room card, route panel, location; campus switcher,
+// basemap, hillshade, contours and 3D terrain (Phase 2b).
 import * as maplibregl from '../vendor/maplibre-gl/maplibre-gl.mjs';
+import { basemapStyle, contourLayers } from './basemap.js';
 import { loadGraph, route } from './router.js';
 import { searchRooms, findRoom } from './search.js';
 
@@ -25,13 +27,18 @@ const dataUrl = (p) => new URL(`data/${p}`, location.href).href;
 
 const [graphJson, rooms, levelsJson] = await Promise.all(
   ['graph.json', 'search.json', 'levels.json'].map((p) => fetch(dataUrl(p)).then((r) => r.json())));
+// optional files: null if missing (campus building files are not published yet)
+const optionalJson = (p) => fetch(dataUrl(p)).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+const campusesJson = await optionalJson('campuses.json');
+const CAMPUSES = new Map((campusesJson?.campuses ?? []).map((c) => [c.id, c]));
 const graph = loadGraph(graphJson);
 const byId = new Map(rooms.map((r) => [r.id, r]));
 const duplicateNumbers = new Set(rooms.map((r) => r.number).filter((n, i, a) => a.indexOf(n) !== i));
 const LEVELS = levelsJson.levels.map((l) => l.level).sort((a, b) => b - a); // top floor first
 
 // from / to: {id, label} for a room or {node, label} for an entrance
-const state = { level: 1, from: null, to: null, selected: null, stepFree: false, result: null, tilt: false };
+const state = { level: 1, from: null, to: null, selected: null, stepFree: false, result: null, tilt: false,
+  campus: campusesJson?.default ?? null };
 
 const metres = ([x0, y0], [x1, y1]) => Math.hypot((x1 - x0) * graph.kx, (y1 - y0) * graph.ky);
 const isMobile = () => matchMedia('(max-width: 700px)').matches;
@@ -41,13 +48,15 @@ const padding = () => (isMobile()
 const roomLabel = (r) => `${r.number}${r.name ? ` ${r.name.toLowerCase()}` : ''}`;
 
 // ---------- map ----------
+const pmProtocol = new pmtiles.Protocol(); // vendor/pmtiles/pmtiles.js (global)
+maplibregl.addProtocol('pmtiles', pmProtocol.tile);
 const map = new maplibregl.Map({
   container: 'map',
-  style: { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#f6f5f1' } }] },
+  style: basemapStyle(dataUrl),
   bounds: levelsJson.bounds,
   fitBoundsOptions: { padding: padding() },
   maxPitch: 60,
-  attributionControl: false,
+  attributionControl: { compact: true },
 });
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
 window.campusnav = { map, state }; // handle for debugging and checks
@@ -62,7 +71,15 @@ map.on('load', () => {
   } });
   map.addSource('rooms', { type: 'geojson', data: dataUrl('rooms.geojson') });
   map.addSource('walls', { type: 'geojson', data: dataUrl('walls.geojson') });
-  for (const id of ['route', 'ends', 'me']) map.addSource(id, { type: 'geojson', data: empty });
+  for (const id of ['route', 'ends', 'me', 'contours', 'campus-bldg']) map.addSource(id, { type: 'geojson', data: empty });
+  for (const l of contourLayers()) map.addLayer(l);
+  // campus buildings (campus-map derived; file may be missing): P is drawn from the indoor data
+  const notP = ['!=', ['get', 'bldg_no'], 'P'];
+  map.addLayer({ id: 'campus-bldg-fill', type: 'fill', source: 'campus-bldg', filter: notP,
+    paint: { 'fill-color': ['case', ['to-boolean', ['get', 'au_building']], '#d9d3e6', '#e3e0da'], 'fill-outline-color': '#b8b2a7' } });
+  map.addLayer({ id: 'campus-bldg-3d', type: 'fill-extrusion', source: 'campus-bldg', filter: notP, layout: { visibility: 'none' },
+    paint: { 'fill-extrusion-color': ['case', ['to-boolean', ['get', 'au_building']], '#cfc8df', '#dcd8d1'],
+      'fill-extrusion-height': ['*', ['coalesce', ['get', 'floors'], 1], 3.5], 'fill-extrusion-opacity': 0.85 } });
 
   const colour = ['match', ['get', 'category'], ...Object.entries(CATEGORY_COLOURS).flat(), '#efece6'];
   map.addLayer({ id: 'outline-fill', type: 'fill', source: 'outline', paint: { 'fill-color': '#ffffff' } });
@@ -96,7 +113,32 @@ map.on('load', () => {
 
   applyLevel();
   initFromUrl();
+  initCampus();
 });
+
+// ---------- campus switcher (Phase 2b) ----------
+function initCampus() {
+  if (!CAMPUSES.size) { $('campus').hidden = true; return; }
+  $('campus').innerHTML = [...CAMPUSES.values()].map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
+  const asked = new URLSearchParams(location.search).get('campus')?.toUpperCase();
+  setCampus(CAMPUSES.has(asked) ? asked : state.campus, { fit: CAMPUSES.has(asked) && asked !== campusesJson.default });
+  $('campus').onchange = (e) => setCampus(e.target.value, { fit: true });
+}
+
+async function setCampus(id, { fit }) {
+  const c = CAMPUSES.get(id);
+  state.campus = id;
+  $('campus').value = id;
+  if (fit) map.fitBounds(c.bbox, { padding: padding(), duration: 0 });
+  const [contours, buildings] = await Promise.all([optionalJson(c.contours), optionalJson(c.buildings)]);
+  if (state.campus !== id) return; // switched again meanwhile
+  map.getSource('contours').setData(contours ?? empty);
+  map.getSource('campus-bldg').setData(buildings ?? empty);
+  state.campusData = { contours: !!contours, buildings: !!buildings };
+  const u = new URL(location.href);
+  if (id === campusesJson.default) u.searchParams.delete('campus'); else u.searchParams.set('campus', id);
+  history.replaceState(null, '', u);
+}
 
 // ---------- floors ----------
 function setLevel(level) {
@@ -406,6 +448,8 @@ $('tilt').onclick = () => {
   $('tilt').textContent = state.tilt ? '2D' : '3D';
   map.setLayoutProperty('walls-3d', 'visibility', state.tilt ? 'visible' : 'none');
   map.setLayoutProperty('walls-flat', 'visibility', state.tilt ? 'none' : 'visible');
+  map.setLayoutProperty('campus-bldg-3d', 'visibility', state.tilt ? 'visible' : 'none');
+  map.setTerrain(state.tilt ? { source: 'dem3d', exaggeration: 1 } : null);
   map.easeTo({ pitch: state.tilt ? 55 : 0, bearing: state.tilt ? -20 : 0, duration: 600 });
 };
 const toggleSheet = () => $('panel').classList.toggle('open');

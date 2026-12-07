@@ -52,9 +52,9 @@ if ($hasNode) {
     $pass = Get-LastLine $out '^\S+ pass \d+'; $fail = Get-LastLine $out '^\S+ fail \d+'
     Add-Result 'node --test' $(if ($LASTEXITCODE -eq 0) { 'passed' } else { 'failed' }) "$($pass -replace '^\S+ ','') $($fail -replace '^\S+ ','')"
 
-    # 5. UI check against a local static server
+    # 5. UI check against a local static server (scripts/serve.py: Range requests for PMTiles)
     if ($hasPython) {
-        $server = Start-Process $Python -ArgumentList '-m', 'http.server', $Port, '--bind', '127.0.0.1', '-d', "`"$root`"" `
+        $server = Start-Process $Python -ArgumentList 'scripts/serve.py', $Port, '--bind', '127.0.0.1', '-d', "`"$root`"" `
             -PassThru -WindowStyle Hidden
         try {
             $up = $false

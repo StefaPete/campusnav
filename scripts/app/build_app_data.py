@@ -1,0 +1,346 @@
+"""Phase 2b - app data for the multi-campus app (PLAN.md "Phase 2b - App data").
+
+Steps (--steps, default all):
+  regions   per app campus: region = aoi_dem (s01), unioned with the dem extent of an unreviewed
+            <ID>_AOI_boundary_manual_DRAFT.gpkg if one exists (so the data still covers it after renaming)
+  basemap   Protomaps extracts with go-pmtiles: overview (bbox, z0-overview_maxzoom) and campus
+            (regions + campus_buffer_m, campus_minzoom-campus_maxzoom) -> data/basemap/*.pmtiles
+  terrain   Terrarium raster-dem from the DEMs only (read in place via /vsizip/), 512 px tiles,
+            z minzoom-maxzoom; pixels outside region ∩ DEM gap-filled (raster-dem cannot be
+            transparent: MapLibre decodes premultiplied pixels) -> MBTiles -> `pmtiles convert` -> data/terrain.pmtiles (tiles
+            touching region ∩ DEM: hillshade) + data/terrain_3d.pmtiles (plus a gap-filled skirt: 3D)
+  contours  per campus within region and DEM -> data/campus/<ID>/contours.geojson
+  campuses  data/campuses.json (switcher: name, centre, bbox, contour interval, DEM coverage, P
+            z_offset_m = ground_m(P) - 18) + QA report gis/footprints/qa/app_data_report.md
+
+Building files (data/campus/<ID>/buildings.geojson, ground_m) are a later step: campus-map derived,
+gitignored until the map owner agrees.
+usage: python build_app_data.py [--steps regions basemap terrain contours campuses]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import math
+import sqlite3
+import subprocess
+import sys
+from io import BytesIO
+from pathlib import Path
+
+import geopandas as gpd
+import numpy as np
+import shapely
+import yaml
+from shapely.geometry import box, mapping
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "footprints"))
+from fpcommon import aoi_path, dem_coverage, dem_tiles, load_cfg  # noqa: E402
+from s01_aoi import dem_extent  # noqa: E402
+
+log = logging.getLogger("app")
+STEPS = ["regions", "basemap", "terrain", "contours", "campuses"]
+WM = 20037508.342789244
+
+
+def load():
+    cfg = yaml.safe_load((HERE / "config.yaml").read_text(encoding="utf-8"))
+    for k in ("footprints_config", "data_dir", "pmtiles_cli"):
+        cfg[k] = (HERE / cfg[k]).resolve()
+    cfg["fp"] = load_cfg(cfg["footprints_config"])
+    cfg["names"] = {c["id"]: c["name"] for c in cfg["fp"]["campuses"]}
+    return cfg
+
+
+def scratch(cfg) -> Path:
+    p = cfg["fp"]["_paths"]["work_dir"] / "app"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+# --------------------------------------------------------------------------- regions
+def regions(cfg) -> gpd.GeoDataFrame:
+    """region (aoi_dem [+ draft dem extent]) and boundary (aoi_boundary or draft) per app campus, EPSG:7854."""
+    fp, rows = cfg["fp"], []
+    for cid in cfg["app_campuses"]:
+        ap = aoi_path(fp, cid)
+        dem = gpd.read_file(ap, layer="aoi_dem").to_crs(7854).geometry.union_all()
+        bnd = gpd.read_file(ap, layer="aoi_boundary").to_crs(7854).geometry.union_all()
+        dp = fp["_paths"]["aoi_dir"] / f"{cid}_AOI_boundary_manual_DRAFT.gpkg"
+        src = "aoi_dem"
+        if dp.exists():
+            dr = gpd.read_file(dp).to_crs(fp["crs_work"]).geometry.union_all()
+            dem = shapely.union_all([dem, gpd.GeoSeries([dem_extent(dr, fp)], crs=fp["crs_work"]).to_crs(7854).iloc[0]])
+            bnd = gpd.GeoSeries([dr], crs=fp["crs_work"]).to_crs(7854).iloc[0]
+            src = "aoi_dem + DRAFT"
+        rows.append({"campus_id": cid, "src": src, "boundary": bnd, "geometry": dem})
+    g = gpd.GeoDataFrame(rows, geometry="geometry", crs=7854)
+    g.to_file(scratch(cfg) / "regions.gpkg", layer="regions", driver="GPKG")
+    for r in g.itertuples():
+        log.info("%s: region %.1f ha (%s)", r.campus_id, r.geometry.area / 1e4, r.src)
+    return g
+
+
+# --------------------------------------------------------------------------- basemap
+def basemap(cfg, R):
+    b, out = cfg["basemap"], cfg["data_dir"] / "basemap"
+    src = b["source"].format(date=b["date"])
+    cli = str(cfg["pmtiles_cli"])
+    bb = ",".join(str(v) for v in b["overview_bbox"])
+    subprocess.run([cli, "extract", src, str(out / "overview.pmtiles"), f"--bbox={bb}",
+                    "--minzoom=0", f"--maxzoom={b['overview_maxzoom']}"], check=True)
+    reg = R.geometry.buffer(b["campus_buffer_m"]).simplify(20).to_crs(4326).union_all()
+    rp = scratch(cfg) / "campus_region.geojson"
+    rp.write_text(json.dumps({"type": "Feature", "properties": {}, "geometry": mapping(reg)}), encoding="utf-8")
+    subprocess.run([cli, "extract", src, str(out / "campus.pmtiles"), f"--region={rp}",
+                    f"--minzoom={b['campus_minzoom']}", f"--maxzoom={b['campus_maxzoom']}"], check=True)
+    for n in ("overview", "campus"):
+        log.info("basemap %s.pmtiles: %.1f MB", n, (out / f"{n}.pmtiles").stat().st_size / 1e6)
+
+
+# --------------------------------------------------------------------------- terrain
+def dem_vrt(cfg):
+    from osgeo import gdal
+    gdal.UseExceptions()
+    p = str(scratch(cfg) / "dem.vrt")
+    gdal.BuildVRT(p, [t for t, _ in dem_tiles(cfg["fp"])], srcNodata=-9999, VRTNodata=-9999)
+    return p
+
+
+def tile_bounds(z, x, y):
+    s = 2 * WM / 2 ** z
+    return -WM + x * s, WM - (y + 1) * s, -WM + (x + 1) * s, WM - y * s
+
+
+def tiles_for(geom3857, z):
+    s = 2 * WM / 2 ** z
+    minx, miny, maxx, maxy = geom3857.bounds
+    for x in range(int((minx + WM) // s), int((maxx + WM) // s) + 1):
+        for y in range(int((WM - maxy) // s), int((WM - miny) // s) + 1):
+            if geom3857.intersects(box(*tile_bounds(z, x, y))):
+                yield x, y
+
+
+def terrarium(h):
+    """Terrarium PNG bytes, RGB: MapLibre decodes raster-dem from premultiplied pixels, so alpha cannot
+    mark no data (alpha 0 destroys RGB); no-data pixels are gap-filled instead."""
+    from PIL import Image
+    v = h.astype(np.float64) + 32768.0
+    r = np.floor(v / 256)
+    g = np.floor(v) - r * 256
+    bl = np.floor((v - np.floor(v)) * 256)
+    img = np.dstack([r, g, bl]).clip(0, 255).astype(np.uint8)
+    buf = BytesIO()
+    Image.fromarray(img, "RGB").save(buf, "PNG", optimize=True)
+    return buf.getvalue()
+
+
+def gap_fill(h, f, valid, px_m, blend_m):
+    """no-data pixels: coarse fill f plus the edge difference (h - f) of the nearest valid pixel, decaying
+    over blend_m: continuous at the data edge, no nearest-neighbour streaks far from it."""
+    from scipy import ndimage
+    if valid.all():
+        return h
+    if not valid.any():
+        return f
+    dist, idx = ndimage.distance_transform_edt(~valid, return_indices=True)
+    corr = (h - f)[tuple(idx)]
+    return np.where(valid, h, f + corr * np.exp(-dist * px_m / blend_m))
+
+
+def fill_surface(vrt, area, extent, t):
+    """coarse gap-fill surface (EPSG:3857, MEM): DEM inside area, outside it nearest-extended and
+    smoothed with distance (no cliffs or steps at the data edge in hillshade and 3D terrain)."""
+    from osgeo import gdal
+    from rasterio import features
+    from rasterio.transform import from_origin
+    from scipy import ndimage
+    res = t["fill_res_m"]
+    ds = gdal.Warp("", vrt, format="MEM", dstSRS="EPSG:3857", outputBounds=extent, xRes=res, yRes=res,
+                   resampleAlg="average", srcNodata=-9999, dstNodata=-9999)
+    h = ds.GetRasterBand(1).ReadAsArray().astype(np.float64)
+    gt = ds.GetGeoTransform()
+    inside = features.geometry_mask([area], h.shape, from_origin(gt[0], gt[3], res, res), invert=True, all_touched=True)
+    valid = inside & (h > -1000)
+    dist, idx = ndimage.distance_transform_edt(~valid, return_indices=True)
+    near = h[tuple(idx)]
+    smooth = ndimage.gaussian_filter(near, sigma=t["fill_smooth_m"] / res)
+    w = np.clip(dist * res / t["fill_smooth_m"], 0, 1)
+    out = np.where(valid, h, (1 - w) * near + w * smooth).astype(np.float32)
+    ds.GetRasterBand(1).WriteArray(out)
+    ds.GetRasterBand(1).SetNoDataValue(-32768)
+    return ds
+
+
+def new_mbtiles(path, meta):
+    path.unlink(missing_ok=True)
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE metadata (name text, value text)")
+    db.execute("CREATE TABLE tiles (zoom_level integer, tile_column integer, tile_row integer, tile_data blob)")
+    db.executemany("INSERT INTO metadata VALUES (?, ?)", [(k, str(v)) for k, v in meta.items()])
+    return db
+
+
+def terrain(cfg, R):
+    """terrain.pmtiles: tiles touching region ∩ DEM (hillshade, data); terrain_3d.pmtiles: the same plus a
+    skirt of gap-filled tiles (buffer skirt_m at maxzoom, doubling per zoom out) for map.setTerrain."""
+    from osgeo import gdal
+    from rasterio import features
+    from rasterio.transform import from_bounds
+    t = cfg["terrain"]
+    n = t["tile_size"]
+    cov = dem_coverage(cfg["fp"], 7854)
+    area = gpd.GeoSeries([R.geometry.union_all().intersection(cov)], crs=7854).to_crs(3857).iloc[0]
+    skirt = {z: area.buffer(min(t["skirt_m"] * 2 ** (t["maxzoom"] - z), t["skirt_max_m"]) / math.cos(math.radians(35)))
+             for z in range(t["minzoom"], t["maxzoom"] + 1)}
+    vrt = gdal.Open(dem_vrt(cfg))
+    fill = fill_surface(vrt, area, skirt[t["minzoom"]].bounds, t)
+    ll = gpd.GeoSeries([area], crs=3857).to_crs(4326).total_bounds
+    meta = {"name": "campusnav terrain", "format": "png", "type": "baselayer", "minzoom": t["minzoom"],
+            "maxzoom": t["maxzoom"], "bounds": ",".join(f"{v:.6f}" for v in ll),
+            "description": "Terrarium DEM (AHD m), SA Government LiDAR DEM; outside the DEM / campus regions gap-filled",
+            "attribution": "Elevation © Government of South Australia (DEW / Location SA)"}
+    dbs = {"terrain": new_mbtiles(scratch(cfg) / "terrain.mbtiles", meta),
+           "terrain_3d": new_mbtiles(scratch(cfg) / "terrain_3d.mbtiles", meta)}
+    cnt = {k: 0 for k in dbs}
+    m = t["fill_margin_px"]                     # tiles computed with a margin: gap fill matches across seams
+    for z in range(t["minzoom"], t["maxzoom"] + 1):
+        for x, y in tiles_for(skirt[z], z):
+            b = tile_bounds(z, x, y)
+            px = (b[2] - b[0]) / n
+            bb = (b[0] - m * px, b[1] - m * px, b[2] + m * px, b[3] + m * px)
+            N = n + 2 * m
+            kw = dict(format="MEM", dstSRS="EPSG:3857", outputBounds=bb, width=N, height=N)
+            h = gdal.Warp("", vrt, resampleAlg="average", srcNodata=-9999, dstNodata=-9999, **kw).ReadAsArray().astype(np.float64)
+            f = gdal.Warp("", fill, resampleAlg="bilinear", **kw).ReadAsArray().astype(np.float64)
+            inside = features.geometry_mask([area], (N, N), from_bounds(*bb, N, N), invert=True, all_touched=True)
+            valid = inside & (h > -1000)
+            out = gap_fill(h, f, valid, px * math.cos(math.radians(35)), t["fill_blend_m"])[m:m + n, m:m + n]
+            png = terrarium(out)
+            for k in ("terrain", "terrain_3d") if valid[m:m + n, m:m + n].any() else ("terrain_3d",):
+                dbs[k].execute("INSERT INTO tiles VALUES (?, ?, ?, ?)", (z, x, 2 ** z - 1 - y, png))
+                cnt[k] += 1
+        log.info("terrain z%d: %s tiles so far", z, cnt)
+    for k, db in dbs.items():
+        db.commit()
+        db.close()
+        out = cfg["data_dir"] / f"{k}.pmtiles"
+        out.unlink(missing_ok=True)
+        subprocess.run([str(cfg["pmtiles_cli"]), "convert", str(scratch(cfg) / f"{k}.mbtiles"), str(out)], check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        log.info("%s.pmtiles: %d tiles, %.1f MB", k, cnt[k], out.stat().st_size / 1e6)
+
+
+# --------------------------------------------------------------------------- contours
+def contours(cfg, R):
+    from osgeo import gdal, ogr, osr
+    c = cfg["contours"]
+    cov = dem_coverage(cfg["fp"], 7854)
+    vrt = dem_vrt(cfg)
+    res = c["resolution_m"]
+    for r in R.itertuples():
+        area = r.geometry.intersection(cov)
+        out = cfg["data_dir"] / "campus" / r.campus_id / "contours.geojson"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        if area.is_empty:
+            log.warning("%s: no DEM coverage, no contours", r.campus_id)
+            out.unlink(missing_ok=True)
+            continue
+        minx, miny, maxx, maxy = area.buffer(2 * res).bounds
+        ds = gdal.Warp("", vrt, format="MEM", outputBounds=(minx, miny, maxx, maxy), xRes=res, yRes=res,
+                       resampleAlg="average", srcNodata=-9999, dstNodata=-9999)
+        iv = float(c["interval_m"][r.campus_id])
+        srs = osr.SpatialReference()
+        srs.ImportFromEPSG(7854)
+        mem = ogr.GetDriverByName("MEM").CreateDataSource("c")
+        lyr = mem.CreateLayer("c", srs, ogr.wkbLineString)
+        lyr.CreateField(ogr.FieldDefn("ele", ogr.OFTReal))
+        gdal.ContourGenerateEx(ds.GetRasterBand(1), lyr, options=[f"LEVEL_INTERVAL={iv}", "ELEV_FIELD=ele", "NODATA=-9999"])
+        lyr.ResetReading()
+        rows = [(f.GetField("ele"), shapely.from_wkb(bytes(f.GetGeometryRef().ExportToWkb()))) for f in lyr]
+        g = gpd.GeoDataFrame({"ele": [e for e, _ in rows]}, geometry=[s for _, s in rows], crs=7854)
+        g["geometry"] = g.geometry.intersection(area).simplify(c["simplify_m"])
+        g = g[~g.geometry.is_empty & (g.length > 2 * res)].explode(index_parts=False)
+        g["ele"] = g["ele"].round(2)
+        g["index"] = (np.round(g["ele"] / iv).astype(int) % c["index_every"]) == 0
+        g.to_crs(4326).to_file(out, driver="GeoJSON", layer_options={"COORDINATE_PRECISION": 6, "RFC7946": "YES"})
+        log.info("%s: %d contours every %g m (%.1f-%.1f m), %.0f kB", r.campus_id, len(g), iv,
+                 g.ele.min(), g.ele.max(), out.stat().st_size / 1e3)
+
+
+# --------------------------------------------------------------------------- campuses + QA
+def p_ground(cfg):
+    """median DEM (AHD) inside the P Building L1 outline (data/levels.json)."""
+    import rasterio
+    from rasterio.mask import mask
+    lv = json.loads((cfg["data_dir"] / "levels.json").read_text(encoding="utf-8"))
+    g = next(l["outline"] for l in lv["levels"] if l["level"] == 1)
+    geom = gpd.GeoSeries([shapely.geometry.shape(g)], crs=4326).to_crs(7854).iloc[0]
+    with rasterio.open(dem_vrt(cfg)) as ds:
+        a, _ = mask(ds, [geom], crop=True, filled=False)
+    v = a.compressed()
+    v = v[v > -1000]
+    return round(float(np.median(v)), 2) if len(v) else None
+
+
+def campuses(cfg, R):
+    cov = dem_coverage(cfg["fp"], 7854)
+    out, L = [], ["# App data (Phase 2b) - QA report\n",
+                  "Terrain and contours cover region (aoi_dem) ∩ DEM. Gaps = region without DEM coverage.\n",
+                  "| campus | region | region ha | without DEM ha | campus (AOI) without DEM ha | contour lines |",
+                  "|---|---|---|---|---|---|"]
+    pg = p_ground(cfg)
+    for r in R.itertuples():
+        gap = r.geometry.difference(cov)
+        bgap = r.boundary.difference(cov)
+        ll = gpd.GeoSeries([r.geometry], crs=7854).to_crs(4326)
+        c = ll.iloc[0].centroid
+        e = {"id": r.campus_id, "name": cfg["names"][r.campus_id],
+             "center": [round(c.x, 6), round(c.y, 6)],
+             "bbox": [round(v, 5) for v in ll.total_bounds],
+             "dem_coverage": round(1 - gap.area / r.geometry.area, 3),
+             "contour_interval_m": cfg["contours"]["interval_m"][r.campus_id],
+             "buildings": f"campus/{r.campus_id}/buildings.geojson",
+             "contours": f"campus/{r.campus_id}/contours.geojson"}
+        if r.campus_id == "MAWSON_LAKES":
+            e["pilot"] = {"building": "P", "ground_m": pg, "z_offset_m": None if pg is None else round(pg - 18, 2),
+                          "note": "pilot floor heights (L1 18 m) are not AHD: add z_offset_m to place them on the DEM"}
+        out.append(e)
+        cp = cfg["data_dir"] / e["contours"]
+        L.append(f"| {r.campus_id} | {r.src} | {r.geometry.area / 1e4:.1f} | {gap.area / 1e4:.2f} | "
+                 f"{bgap.area / 1e4:.2f} | {len(json.loads(cp.read_text(encoding='utf-8'))['features']) if cp.exists() else 'none'} |")
+    doc = {"default": cfg["default_campus"], "campuses": out,
+           "attribution": {"basemap": "© OpenStreetMap contributors, Protomaps",
+                           "terrain": "Elevation © Government of South Australia (DEW / Location SA)"}}
+    (cfg["data_dir"] / "campuses.json").write_text(json.dumps(doc, indent=1, ensure_ascii=False), encoding="utf-8")
+    L += ["", f"- P Building ground (median DEM inside the L1 outline): {pg} m AHD; z_offset_m = {pg} - 18",
+          "- No data cannot be transparent in raster-dem (MapLibre decodes premultiplied pixels: alpha 0"
+          " destroys the elevation). terrain.pmtiles (hillshade) holds only tiles touching region ∩ DEM;"
+          " pixels outside region ∩ DEM in those tiles are gap-filled (coarse smoothed surface + decaying"
+          " edge difference). terrain_3d.pmtiles adds a skirt of gap-filled tiles so the 3D view has no"
+          " cliffs at the data edge. Gap-filled areas are not elevation data.", ""]
+    for n in ("basemap/overview.pmtiles", "basemap/campus.pmtiles", "terrain.pmtiles", "terrain_3d.pmtiles"):
+        p = cfg["data_dir"] / n
+        L.append(f"- data/{n}: {p.stat().st_size / 1e6:.1f} MB" if p.exists() else f"- data/{n}: missing")
+    qa = cfg["fp"]["_paths"]["out_dir"] / "qa" / "app_data_report.md"
+    qa.parent.mkdir(parents=True, exist_ok=True)
+    qa.write_text("\n".join(L) + "\n", encoding="utf-8")
+    log.info("campuses.json: %d campuses; P ground %s m; report %s", len(out), pg, qa.name)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--steps", nargs="*", default=STEPS, choices=STEPS)
+    a = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-7s %(message)s", datefmt="%H:%M:%S")
+    cfg = load()
+    R = regions(cfg)
+    for s in a.steps:
+        if s != "regions":
+            globals()[s](cfg, R)
+
+
+if __name__ == "__main__":
+    main()

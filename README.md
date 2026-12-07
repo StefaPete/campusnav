@@ -79,9 +79,12 @@ mobile, simulated GPS). It prints one passed / failed / not run summary.
 
 ## Serve locally
 ```
-python -m http.server 8000
+python scripts\serve.py 8000
 ```
-Open http://localhost:8000/. To try it on a phone on the same Wi-Fi, add
+Open http://localhost:8000/. `scripts\serve.py` is the standard-library static
+server plus HTTP Range support, which the PMTiles base map and terrain need
+(`python -m http.server` does not support Range). `?campus=WAITE` opens a
+campus directly. To try it on a phone on the same Wi-Fi, add
 `--bind 0.0.0.0` and open `http://<PC address>:8000/`. Browsers only allow
 location on https or localhost, so Use my location works on the published
 site but not over a LAN address.
@@ -102,7 +105,47 @@ corridors; displayed times are real walking seconds.
 
 Map library: MapLibre GL JS 6.21.0 (BSD-3-Clause), vendored unmodified from
 the npm package `dist\` in `vendor\maplibre-gl\` (`maplibre-gl.mjs`,
-`maplibre-gl-worker.mjs`, `maplibre-gl.css`, `LICENSE.txt`).
+`maplibre-gl-worker.mjs`, `maplibre-gl.css`, `LICENSE.txt`). PMTiles reader:
+pmtiles 4.5.0 (BSD-3-Clause), `dist/pmtiles.js` (IIFE build) vendored
+unmodified in `vendor\pmtiles\` (see `VERSION.txt`).
+
+## Base map, terrain and contours (Phase 2b)
+A campus switcher (top left; `?campus=<ID>`) moves between the six campuses
+CITY_EAST, CITY_WEST, MAWSON_LAKES, MAGILL, WAITE and ROSEWORTHY. The map has
+a light-grey vector base map, hillshade and contours; **3D** also turns on
+the terrain. All files are local (`data\`), read by HTTP range requests.
+Built by `scriptsppuild_app_data.py` (settings in
+`scriptspp\config.yaml`; see PLAN.md Phase 2b):
+```
+python scriptsppuild_app_data.py                   # all steps
+python scriptsppuild_app_data.py --steps terrain contours campuses
+```
+QA: `gisootprints\qapp_data_report.md` (DEM gaps per campus, sizes).
+
+| Component | Version / date | Licence | Source |
+|---|---|---|---|
+| Base map tiles (`dataasemap\*.pmtiles`) | Protomaps daily build 2026-12-07 (`20261207.pmtiles`), extracted 2026-12-07 | ODbL 1.0 (OpenStreetMap data) | https://build.protomaps.com/ |
+| Glyphs (`dataasemap\glyphs\`, Noto Sans Regular / Medium / Italic, ranges 0-255, 256-511, 8192-8447) | protomaps/basemaps-assets commit 028c18f (2025-10-31), downloaded 2026-12-07 | SIL OFL 1.1 (`glyphs\OFL.txt`) | https://github.com/protomaps/basemaps-assets |
+| Sprites (`dataasemap\sprites\grayscale*`) | same commit | MIT (derived from tangrams/icons) | same |
+| go-pmtiles CLI (`toolsin\`, build only, gitignored) | v1.31.2 | BSD-3-Clause | https://github.com/protomaps/go-pmtiles |
+| pmtiles.js (`vendor\pmtiles\`) | 4.5.0 | BSD-3-Clause | npm `pmtiles` |
+| Elevation (`data	errain*.pmtiles`, `data\campus\<ID>\contours.geojson`) | DEMs in `data\DEM\` (0.5 m, AHD) | TODO: exact licence name (custodian metadata: AusGOAL, "not yet determined"); publication confirmed | Government of South Australia, DEW / Location SA |
+
+Elevation sources: LiDAR surveys AdelaideMetro2026 and MiddleBeach2021
+(Roseworthy); custodian Department for Environment and Water (DEW) /
+Location SA. Required attribution (also shown in the app's attribution
+control):
+> Elevation © Government of South Australia (DEW / Location SA)
+
+Base map attribution: © OpenStreetMap contributors (ODbL), Protomaps.
+
+Terrain notes: terrain covers each campus region (aoi_dem) ∩ DEM. Raster-dem
+tiles cannot be transparent in MapLibre, so pixels outside the DEM are
+gap-filled (smooth surface, not elevation data); `terrain.pmtiles` (hillshade)
+holds only tiles that touch the DEM, `terrain_3d.pmtiles` adds a gap-filled
+skirt so the 3D view has no cliffs at the data edge. Campus building files
+(`data\campus\<ID>uildings.geojson`) are derived from the campus maps and
+are not published until the map owner agrees; the app works without them.
 
 ## Known issues
 - A dark wedge near P1-11 on L1: dense CAD wall linework renders as solid fill.
@@ -137,4 +180,6 @@ Attribution (applies once `data\campus_buildings.geojson` is published):
 
 ## Licence
 MIT - see [LICENSE](LICENSE). MapLibre GL JS: BSD-3-Clause, see
-`vendor\maplibre-gl\LICENSE.txt`.
+`vendor\maplibre-gl\LICENSE.txt`. pmtiles.js: BSD-3-Clause. Base map data:
+ODbL (© OpenStreetMap contributors); fonts: SIL OFL 1.1; elevation: see
+"Base map, terrain and contours".

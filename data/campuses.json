@@ -1,0 +1,123 @@
+{
+ "default": "MAWSON_LAKES",
+ "campuses": [
+  {
+   "id": "CITY_EAST",
+   "name": "Adelaide City Campus East",
+   "center": [
+    138.604484,
+    -34.919879
+   ],
+   "bbox": [
+    138.59794,
+    -34.92539,
+    138.61166,
+    -34.91426
+   ],
+   "dem_coverage": 1.0,
+   "contour_interval_m": 1,
+   "buildings": "campus/CITY_EAST/buildings.geojson",
+   "contours": "campus/CITY_EAST/contours.geojson"
+  },
+  {
+   "id": "CITY_WEST",
+   "name": "Adelaide City Campus West",
+   "center": [
+    138.592431,
+    -34.923824
+   ],
+   "bbox": [
+    138.58594,
+    -34.92896,
+    138.59939,
+    -34.91857
+   ],
+   "dem_coverage": 1.0,
+   "contour_interval_m": 1,
+   "buildings": "campus/CITY_WEST/buildings.geojson",
+   "contours": "campus/CITY_WEST/contours.geojson"
+  },
+  {
+   "id": "MAWSON_LAKES",
+   "name": "Mawson Lakes Campus",
+   "center": [
+    138.62011,
+    -34.809752
+   ],
+   "bbox": [
+    138.61375,
+    -34.81629,
+    138.62606,
+    -34.80368
+   ],
+   "dem_coverage": 1.0,
+   "contour_interval_m": 0.5,
+   "buildings": "campus/MAWSON_LAKES/buildings.geojson",
+   "contours": "campus/MAWSON_LAKES/contours.geojson",
+   "pilot": {
+    "building": "P",
+    "ground_m": 7.03,
+    "z_offset_m": -10.97,
+    "note": "pilot floor heights (L1 18 m) are not AHD: add z_offset_m to place them on the DEM"
+   }
+  },
+  {
+   "id": "MAGILL",
+   "name": "Magill Campus",
+   "center": [
+    138.674142,
+    -34.91045
+   ],
+   "bbox": [
+    138.66844,
+    -34.91574,
+    138.67922,
+    -34.9055
+   ],
+   "dem_coverage": 0.999,
+   "contour_interval_m": 1,
+   "buildings": "campus/MAGILL/buildings.geojson",
+   "contours": "campus/MAGILL/contours.geojson"
+  },
+  {
+   "id": "WAITE",
+   "name": "Waite Campus",
+   "center": [
+    138.638042,
+    -34.969202
+   ],
+   "bbox": [
+    138.63057,
+    -34.97495,
+    138.64564,
+    -34.96294
+   ],
+   "dem_coverage": 0.98,
+   "contour_interval_m": 5,
+   "buildings": "campus/WAITE/buildings.geojson",
+   "contours": "campus/WAITE/contours.geojson"
+  },
+  {
+   "id": "ROSEWORTHY",
+   "name": "Roseworthy Campus",
+   "center": [
+    138.68405,
+    -34.527281
+   ],
+   "bbox": [
+    138.67012,
+    -34.53616,
+    138.69461,
+    -34.52051
+   ],
+   "dem_coverage": 1.0,
+   "contour_interval_m": 1,
+   "buildings": "campus/ROSEWORTHY/buildings.geojson",
+   "contours": "campus/ROSEWORTHY/contours.geojson"
+  }
+ ],
+ "attribution": {
+  "basemap": "© OpenStreetMap contributors, Protomaps",
+  "terrain": "Elevation © Government of South Australia (DEW / Location SA)"
+ }
+}
