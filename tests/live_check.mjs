@@ -241,6 +241,29 @@ try {
   await shot('live_mobile_p2f_longpress');
   check('mobile long-press: Route from here / to here menu', lmenu === 'Route from here | Route to here', lmenu);
 
+  // ---------- Phase 2h: City East / West point to point on their own walking networks (outdoor only) ----------
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  for (const cid of ['CITY_EAST', 'CITY_WEST']) {
+    await open(`?campus=${cid}`);
+    await waitFor(`campusnav.graph?.n > 0 && !document.getElementById('from-pick').hidden`, 15000).catch(() => {});
+    // walk-edge nodes (not entrance-only) a third in from opposite corners of the campus box, as in ui_check
+    const pts = await ev(`(async () => { const c = (await (await fetch('data/campuses.json')).json()).campuses.find((x) => x.id === '${cid}');
+      const [w, s, e, n] = c.aoi_bbox, g = campusnav.graph;
+      const walk = (i) => { for (let j = g.start[i]; j < g.start[i + 1]; j++) if (g.kind[j] === 'walk') return true; return false; };
+      const near = (x, y) => { let b = 0, d = Infinity; for (let i = 0; i < g.n; i++) { if (!walk(i)) continue; const q = Math.hypot((g.lon[i] - x) * g.kx, (g.lat[i] - y) * g.ky); if (q < d) { d = q; b = i; } } return [g.lon[b], g.lat[b]]; };
+      return [near(w + (e - w) / 3, s + (n - s) / 3), near(e - (e - w) / 3, n - (n - s) / 3)]; })()`);
+    const f6 = (p) => `${p[1].toFixed(6)},${p[0].toFixed(6)}`;
+    await open(`?campus=${cid}&from=${f6(pts[0])}&to=${f6(pts[1])}`);
+    await waitFor('campusnav.state.result?.found === true', 15000).catch(() => {});
+    await tiles();
+    ri = await routeInfo(); pr = await profileState();
+    const apart = Math.hypot((pts[1][0] - pts[0][0]) * 91300, (pts[1][1] - pts[0][1]) * 111195); // m at -35 deg
+    check(`${cid}: point-to-point route (${Math.round(apart)} m apart), outdoors only, outside walk steps, profile`,
+      ri.found && ri.levels === '0' && apart >= 100 && /^Start at /.test(ri.steps[0] ?? '') && ri.steps.some((s) => /^Walk about \d+ m outside/.test(s))
+        && !ri.steps.some((s) => /P Building|Take the/.test(s)) && pr.shown, `${ri.summary}; levels ${ri.levels}; ${pr.segs.join('/')}`);
+    await shot(`live_desktop_p2h_${cid}_route`);
+  }
+
   // ---------- all six campuses (Phase 2d): public data, deep link, min zoom, clamp at four edges ----------
   const live = await ev(`(async () => (await (await fetch('data/campuses.json')).json()).campuses.filter((c) => c.enabled))()`);
   check('six campuses enabled on the site', live.length === 6, live.map((c) => c.id).join(' '));
