@@ -267,6 +267,19 @@ Attribution (applies once `data\campus_buildings.geojson` is published):
 > names from the Adelaide University campus maps. The footprint data file is
 > available under the ODbL; the code in this repo remains MIT.
 
+## Indoor from floor plan PDFs (Phase 3a, in progress, local only)
+`scripts\plans\` converts the City West Building Records plan PDFs (vector,
+1:200 by the scale bar) into rooms, walls, doors, stairs, lifts and a routing
+graph per building, fitted to the building's OpenStreetMap footprint. See
+[PLAN.md](PLAN.md) (Phase 3a). `plan_pdf.py` reads a sheet into line work in
+metres; `kaurna_slice1.py` builds Kaurna (K) levels 02-04:
+```
+python scripts\plans\kaurna_slice1.py
+```
+The plan PDFs (`data\floorplans\`) and all outputs (`gis\plans\`: GeoPackage,
+graph, QA report, label CSV) are not in the repo: plan-derived geometry is
+not published.
+
 ## Licence
 MIT - see [LICENSE](LICENSE). MapLibre GL JS: BSD-3-Clause, see
 `vendor\maplibre-gl\LICENSE.txt`. pmtiles.js: BSD-3-Clause. Base map data:

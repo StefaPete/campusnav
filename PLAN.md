@@ -923,7 +923,7 @@ outdoor route drawing and steps; 4. profile; 5. ui_check, verify, commit.
 
 ## Phase 2h - Point-to-point routing at City East and City West (outdoor only)
 
-### Status (2026-12-08): complete locally (real OSM networks built, verify.ps1 passes); not pushed
+### Status (2026-12-08): complete, pushed (08ec3c3) and checked live (live_check 72/72; it has no City East / West routing checks yet)
 - Built on the Windows machine (Overpass 2026-12-08T06:02 / 06:03Z, 0.5 m
   DEM); no "largest path component only" warning:
   | | CITY_EAST | CITY_WEST |
