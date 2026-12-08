@@ -1165,11 +1165,18 @@ floor covered / overlaps; (e) soft):
 | L Liverpool Street Studios | L01 | 42 | 34 | 16/16 | 100 % | 34/34 | 99.3 % / 0 | published |
 | LS 60 Light Square | L02 | - | - | - | - | - | - | skipped: only level 02 drawn (upper-floor tenancy reached by lifts from an undrawn ground floor): no entrance possible |
 | HC Health and Medical Clinic | L01 | 76 | - | 62/62 | 100 % | 40/47 | 98.7 % / 0 | skipped: the AU footprint covers only part of the plan (784 of 1,237 m2; fit median 3.5 m, IoU 0.63); rehabilitation wing reached by an unlabelled ramp |
+| CC Child Care Centre | L01 | 83 | - | 43/44 | 86 % | 15/19 | 97.5 % / 0 | skipped: the sheet outline holds yards and decks; fit IoU 0.39 (indoor-room fit 0.51, median 2.1 m), doors 86 %, two attempts |
+| LB Lewis O'Brien | L01, L02 | 115 | 92 | 46/46, 50/50 | 95 / 100 % | 50/50, 42/42 | 98.6 / 98.4 % / 0 | published (L00 undercroft and L03 roof plant not used; fit on L02: 0.43 m / 0.90) |
 
 Fit criterion for City West buildings (decided 2026-12-09, unattended run): rigid fit to the AU footprint
 with median residual <= 1.0 m and IoU >= 0.85 (the P criterion median <= 0.5 m / RMS <= 1.0 m / IoU >= 0.95
 assumes a floor-plate footprint; AU footprints are roof / map outlines). K 0.48 m / 0.93, DP 0.37 m / 0.94,
 L 0.73 m / 0.85.
+
+More rules (build_building only, Kaurna unchanged): a stair with one stop (a flight inside the floor, or
+to a level not drawn) is 'steps' (never step-free); a named room < 2 m2 without door or opening (shower,
+alcove) opens to the room it borders; a room named ... ENTRY (FRONT ENTRY) is an entry; when the sheet
+outline fits the footprint with IoU < 0.85 the indoor rooms are fitted instead (kept if better).
 
 Dashed lines drawn stroke by stroke (mezzanine edges, canopies above; 0.06 pt strokes < 0.6 m, collinear,
 5-60 cm gaps) are not room boundaries (L). A stair with one stop in a building whose levels above / below

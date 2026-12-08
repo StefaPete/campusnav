@@ -129,6 +129,8 @@ CORE_R = 5.0          # m; wall line work this close to a core label is used for
 ID_RE = re.compile(r"^K\d-[0-9A-Z]+$")
 EXT_BAND_M = 0.75  # m; a missing label this close inside the outline is in the external wall band
 FACADE_BUF = 0.3  # m; an ENTRY room's edge this close to the outline is its facade (build: 0.8, thick walls)
+FIT_IOU_MIN = 0.85  # City West fit criterion (with median <= 1.0 m)
+ALCOVE_M2 = 2.0  # m2; a named room below this without a door is an alcove / cubicle open to its neighbour
 STEPS_NEAR_M = 3.0  # m; an external door with stair line work within this (outside / across the outline) = steps
 ROLE = "slice1"  # report file name part
 
@@ -1204,6 +1206,17 @@ def process_level(level, paths, texts, split_lines=(), door_pts=()):
         po = [q for q in po if {q["a"], q["b"]} != {a_, b_}]
         po.append({"a": a_, "b": b_, "geometry": pt, "kind": "opening" if kind == "opening" else "door"})
         edit_doors.append((pt, kind, (rooms[a_]["room_id"], rooms[b_]["room_id"])))
+    if ROLE == "build":  # a small named room without door / opening (shower, alcove): open to the room it borders
+        linked0 = {x for q in po for x in (q["a"], q["b"])}
+        for i, r in enumerate(rooms):
+            if i in linked0 or r["area_m2"] >= ALCOVE_M2 or not r["name"]:
+                continue
+            nb = [(r["geometry"].buffer(0.3).intersection(o["geometry"]).area, j) for j, o in enumerate(rooms)
+                  if j != i and o["geometry"].distance(r["geometry"]) < 0.3]
+            if nb:
+                j = max(nb)[1]
+                po.append({"a": min(i, j), "b": max(i, j), "kind": "opening",
+                           "geometry": nearest_points(rooms[j]["geometry"], r["geometry"].centroid)[0]})
     classify_unlabelled(rooms, po, car_boxes(lifts))
     if ROLE == "build" and level in PSCRIPT_LEVELS:
         for rm in rooms:
@@ -1397,6 +1410,14 @@ def build(lv, backgrounds=False):
     # fit L03 to the footprint (rigid, scale from the bar), register L02 / L04 to L03 on the cores
     a3 = fit(lv[FIT_LEVEL]["outline"], ref)
     res = residuals(apply_anchor(lv[FIT_LEVEL]["outline"], a3), ref)
+    if ROLE == "build" and res["iou"] < FIT_IOU_MIN:  # sheet outline holds yards / decks: fit the indoor rooms
+        ind = shapely.union_all([r["geometry"].buffer(0.4, join_style="mitre") for r in lv[FIT_LEVEL]["rooms"]
+                                 if r["category"] != "outdoor"]).buffer(-0.1, join_style="mitre")
+        ind = shapely.Polygon(max(shapely.get_parts(ind), key=lambda g: g.area).exterior)
+        a_i = fit(ind, ref)
+        r_i = residuals(apply_anchor(ind, a_i), ref)
+        if r_i["iou"] > res["iou"]:
+            a3, res = a_i, {**r_i, "note": "fitted on the indoor rooms (the sheet outline holds outdoor spaces)"}
     shift = np.asarray(apply_anchor(lv[FIT_LEVEL]["outline"], a3).centroid.coords[0])  # MGA position of the L03 centroid
     reg = register(lv)
     to_mga = {L: (lambda g, L=L: apply_anchor(apply_anchor(g, reg[L][0]), a3)) for L in lv if reg[L][0] is not None}
@@ -1419,7 +1440,7 @@ def build(lv, backgrounds=False):
     G = GROUND
     rooms2, ol = lv[G]["rooms"], lv[G]["outline"]
     for k, r in enumerate(rooms2):
-        if r["name"].upper() != "ENTRY":
+        if r["name"].upper() != "ENTRY" and not (ROLE == "build" and re.search(r"\bENTRY\b", r["name"].upper())):
             continue
         on = r["geometry"].exterior.intersection(ol.exterior.buffer(FACADE_BUF))
         segs = [s for s in shapely.get_parts(shapely.line_merge(on) if on.geom_type == "MultiLineString" else on)
@@ -1571,6 +1592,13 @@ def build(lv, backgrounds=False):
         acc["ramps"].append({"room_id": row.room_id, "level": Lr, "nodes": ns, "pts": pts, "length_m": round(row.geometry.length, 2),
                              "top_room": rs[k]["room_id"], "top_room_m": round(top_d, 2),
                              "z_foot": round(float(zs([pts[0]])[0]), 2)})
+    if ROLE == "build":  # a stair with one stop (a flight within the floor, or to a level not drawn): steps
+        for cid, st in stops.items():
+            if len(st) == 1 and st[0][3] == "stair":
+                L1_, _, pm1, _ = st[0]
+                for r in lv[L1_]["rooms"]:
+                    if r["geometry_mga"].buffer(0.3).contains(pm1) and r["category"] == "stair":
+                        r["category"] = "steps"
     conn_kinds = {}
     for cid, st in stops.items():
         st.sort(key=lambda t: t[0])
@@ -1752,7 +1780,7 @@ def build(lv, backgrounds=False):
     st_rows = [{"level": L, "conn_id": cid, "kind": kind, "geometry": lv[L]["rooms"][i]["geometry_mga"]}
                for cid, st in stops.items() for (L, n, pm, kind) in st
                for (k2, key, pt, i) in lv[L]["cores"] if to_mga[L](pt).distance(pm) < 1e-6]
-    sdf = gpd.GeoDataFrame(st_rows, crs=7854)
+    sdf = gpd.GeoDataFrame(st_rows, crs=7854) if st_rows else gpd.GeoDataFrame({"level": [], "conn_id": [], "kind": []}, geometry=[], crs=7854)
     sdf[sdf["kind"] == "stair"].to_file(gpkg, layer="stairs", mode="a")
     sdf[sdf["kind"] == "lift"].to_file(gpkg, layer="lifts", mode="a")
     gpd.GeoDataFrame([{"level": L, "geometry": to_mga[L](d["outline"])} for L, d in lv.items()]
