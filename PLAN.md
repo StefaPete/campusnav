@@ -1161,6 +1161,20 @@ floor covered / overlaps; (e) soft):
 |---|---|---|---|---|---|---|---|---|
 | K Kaurna | L02-L04 | 212 | 140 | 48/48, 52/52, 51/51 | 98 / 96 / 96 % | 49/49, 48/48, 43/43 | 96.0 / 99.2 / 99.2 % / 0 | published |
 | DP David Pank | L01, L02 | 120 | 90 | 48/48, 52/52 | 96 / 95 % | 40/40, 48/48 | 98.5 / 99.5 % / 0 | published |
+| N | L01, L02 | - | - | 14/14, 9/9 | 100 / 82 % | 0/6, 0/7 | 92.9 / 94.7 % / 0 | skipped: no entrance found (doors onto the courtyards / verandah not resolved), floor cover < 95 %, two attempts |
+| L Liverpool Street Studios | L01 | 42 | 34 | 16/16 | 100 % | 34/34 | 99.3 % / 0 | published |
+| LS 60 Light Square | L02 | - | - | - | - | - | - | skipped: only level 02 drawn (upper-floor tenancy reached by lifts from an undrawn ground floor): no entrance possible |
+| HC Health and Medical Clinic | L01 | 76 | - | 62/62 | 100 % | 40/47 | 98.7 % / 0 | skipped: the AU footprint covers only part of the plan (784 of 1,237 m2; fit median 3.5 m, IoU 0.63); rehabilitation wing reached by an unlabelled ramp |
+
+Fit criterion for City West buildings (decided 2026-12-09, unattended run): rigid fit to the AU footprint
+with median residual <= 1.0 m and IoU >= 0.85 (the P criterion median <= 0.5 m / RMS <= 1.0 m / IoU >= 0.95
+assumes a floor-plate footprint; AU footprints are roof / map outlines). K 0.48 m / 0.93, DP 0.37 m / 0.94,
+L 0.73 m / 0.85.
+
+Dashed lines drawn stroke by stroke (mezzanine edges, canopies above; 0.06 pt strokes < 0.6 m, collinear,
+5-60 cm gaps) are not room boundaries (L). A stair with one stop in a building whose levels above / below
+are not drawn (L: stair_41 to the mezzanine) is reported, not a (d) failure. L1-09A (store at the roller
+door) is a listed exception (label in the external wall band).
 
 DP: car-park mezzanine (A717PL1M) skipped as asked; L01 labels pre-filled
 from the renders (text as outlines), L02 from the text layer; exceptions

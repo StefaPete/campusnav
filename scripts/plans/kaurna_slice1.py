@@ -209,14 +209,56 @@ def swings(path):
     return out
 
 
+def dashed(p):
+    """A dashed line drawn as separate strokes (PScript): >= 4 straight segments < 0.6 m, all parallel (3 deg),
+    not touching (gaps >= 5 cm): an overhead / hidden line (mezzanine edge, canopy), not a wall."""
+    seg = p["straight"]
+    if len(seg) < 4 or p["arcs"] or len(seg) != len(p["lines"]) or any(sg.length >= 0.6 or sg.length < 0.02 for sg in seg):
+        return False
+    ang = [math.degrees(math.atan2(c[1][1] - c[0][1], c[1][0] - c[0][0])) % 180 for c in (sg.coords for sg in seg)]
+    if max(min(abs(a - ang[0]), 180 - abs(a - ang[0])) for a in ang) > 3:
+        return False
+    return all(a.distance(b) >= 0.05 for a, b in zip(seg, seg[1:]))
+
+
+def dash_strokes(paths):
+    """ids of 0.06 pt one-stroke paths (0.05-0.6 m) that are dashes of a dashed line drawn stroke by stroke: a
+    collinear stroke (3 deg, 3 cm off the line) follows at a gap of 5-60 cm on each side (two neighbours)."""
+    segs = [(id(p), p["straight"][0]) for p in paths if p["color"] is not None and p["width"] == L02_FINE
+            and len(p["lines"]) == 1 and len(p["straight"]) == 1 and not p["arcs"] and 0.05 <= p["straight"][0].length < 0.6]
+    if not segs:
+        return set()
+    tree = shapely.STRtree(np.asarray([sg for _, sg in segs], dtype=object))
+    out = set()
+    for k, (pid, sg) in enumerate(segs):
+        c = np.asarray(sg.coords)
+        v = (c[1] - c[0]) / np.linalg.norm(c[1] - c[0])
+        nb = 0
+        for j in tree.query(sg.buffer(0.6)):
+            if j == k:
+                continue
+            o = np.asarray(segs[j][1].coords)
+            w = (o[1] - o[0]) / np.linalg.norm(o[1] - o[0])
+            off = abs(np.cross(v, (o.mean(0) - c[0])))
+            gap = sg.distance(segs[j][1])
+            if abs(np.cross(v, w)) < 0.05 and off < 0.03 and 0.05 <= gap <= 0.6:
+                nb += 1
+        if nb >= 2:
+            out.add(pid)
+    return out
+
+
 def level_linework(level, paths):
     """(boundary lines, door swings, door line work, stair lines, lift lines, leader lines, wall lines) of one
     sheet; wall lines (structure only: L02 0.54-1.02 pt, L03 / L04 BLDG_WALL + BLDG_COLUMN) register the cores."""
     bounds, doors, door_lines, stairs, lifts, leaders, walls, slides = [], [], [], [], [], [], [], []
+    dash_ids = dash_strokes(paths) if ROLE == "build" and level in PSCRIPT_LEVELS else set()
     for p in paths:
         if p["color"] is None:  # fills: poche / text outlines
             continue
         if level in PSCRIPT_LEVELS:
+            if ROLE == "build" and p["width"] == L02_FINE and (dashed(p) or id(p) in dash_ids):  # overhead line
+                continue
             if p["width"] in L02_WALL_WIDTHS:
                 bounds += p["lines"]
                 walls += p["lines"]
@@ -1900,8 +1942,8 @@ def write_report(lv, a3, res, shift, reg, ext, z_ring, z02, z_floor, links, stop
           + "; ".join(f"L{q['level']:02d} {q['match']} of {q['match_of']} ({100 * q['match'] / max(q['match_of'], 1):.0f} %)"
                       for q in qa_rows)]
     L += ["", "## Step-free reach (labelled indoor rooms; slice 1 target: all of L02-L04 from the step-free entrances)",
-          "| level | " + " | ".join(acc["sf_reach"][2]) + " | any step-free entrance |",
-          "|---|" + "---|" * (len(acc["sf_reach"][2]) + 1)]
+          "| level | " + " | ".join(acc["sf_reach"][GROUND]) + " | any step-free entrance |",
+          "|---|" + "---|" * (len(acc["sf_reach"][GROUND]) + 1)]
     for lvl in sorted(acc["sf_reach"]):
         L.append(f"| L{lvl:02d} | " + " | ".join(f"{a} / {n}" for a, n in acc["sf_reach"][lvl].values())
                  + f" | {acc['sf_any'][lvl][0]} / {acc['sf_any'][lvl][1]} |")

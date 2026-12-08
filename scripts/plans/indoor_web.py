@@ -21,7 +21,8 @@ ROOT = Path(__file__).resolve().parents[2]
 PLANS = ROOT / "gis" / "plans"
 OUT = ROOT / "data" / "campus" / "CITY_WEST" / "indoor"
 # (code, plan folder, name): order = merge order (Kaurna first: its node indices stay as before)
-BUILDINGS = [("K", "kaurna", "Kaurna Building"), ("DP", "DP", "David Pank Building")]
+BUILDINGS = [("K", "kaurna", "Kaurna Building"), ("DP", "DP", "David Pank Building"),
+             ("L", "L", "Liverpool Street Studios")]
 ROUND = 7
 
 
