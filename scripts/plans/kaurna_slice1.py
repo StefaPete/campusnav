@@ -15,17 +15,27 @@ Method
   labels with a ROOM_TXT leader move to the leader's far end).
   L02 (Distiller, no layers, text as outlines): boundaries = strokes of 0.54 / 0.72 / 1.02 pt plus the
   0.06 pt line work outside stair / furniture clusters (see L02_FINE); labels from K_L02_labels.csv.
-- Doors: quarter-circle swings (circle fit on the arc chain); the opening is closed by the line from the
-  hinge to the arc end without a door leaf.
-- Rooms: holes of the union of the boundary lines (buffered 2.5 cm) and the door closures; wall cavities
-  (mean width < 0.25 m) and faces < 0.8 m2 dropped; nested holes (inside furniture) dropped.
+- Doors: quarter-circle swings (circle fit on the arc chain), closed by the line from the hinge to the arc
+  end without a door leaf; L03 / L04 sliding doors = BLDG_DOOR line work without an arc (panel centre line).
+- Lifts: car outlines (lift line work clusters 1.2-4 m) cut out as faces; LIFT labels snap to their car.
+- Rooms: the outline minus the closed ink (lines + closures buffered 4 cm, gaps < 1 m closed); enclosed
+  spaces narrower than that (cubicles, cupboards) restored. A face with several labels is split at its
+  necks (doorless openings), else by Voronoi (split = True). Labels printed < 1 m2 in a larger face with
+  other labels (FHR, FIP) and labels at one point (stacked riser cabinets) are fixtures, not rooms.
+  Unlabelled faces join a labelled neighbour when that brings it closer to its printed area (any size
+  through an opening; cubicles / cupboards < 4 m2 through a door or without a portal); unlabelled
+  slivers (< 1 m2 or < 0.5 m mean width) are dropped; the rest are circulation / void / shaft.
 - Fit: rigid (fit_plan.fit) of the L03 outline to the footprint; L02 and L04 registered to L03 (rigid,
-  least squares) on the lift and stair cores.
-- Heights: L02 floor = median DEM at the external L02 doors; L03 / L04 = L02 + n x storey_height_m.
-- Graph: build_data.py's room_graph per room (doors and connector stops as anchors), stairs / lifts as
-  connectors between levels; external doors linked to the nearest City West walk edge (flag > 30 m).
+  trimmed ICP of the core walls, started from the lift cars).
+- Heights: L02 floor = median DEM at the ENTRY facades; L03 / L04 = L02 + n x storey_height_m.
+- Graph: build_data.py's room_graph per room (portals and connector stops as anchors; a room whose
+  walkable area falls apart joins its parts); stairs / lifts as connectors; a stair labelled on one level
+  is found on the next by its line work. Outdoor spaces on the sheets (walkway, courtyard, K2-E..) are
+  not in the graph. Entrances linked to the nearest City West walk edge (flag > 30 m); entry access
+  (steps / walk) as read from the sheet (ENTRY_ACCESS).
 """
 import argparse
+import collections
 import csv
 import json
 import re
@@ -81,13 +91,17 @@ DOOR_R = (0.45, 1.3)  # m; door leaf radius
 ATTACH = 0.35         # m; rooms this close to a door closure are its sides
 OUTSIDE_DOOR_M = 1.0  # m; L02 doors this close to the outline are external
 LINK_FLAG_M = 30.0
+# entry access read from the L02 sheet (short flights are below the tread detector's MIN_STEPS)
+ENTRY_ACCESS = {"K2-90": ("steps", "three short flights marked UP across the frontage between the street line and "
+                                   "the entry; ramp K2-02A starts on the walkway K2-91 side"),
+                "K2-92": ("walk", "no steps drawn; the vestibule opens to the east; ramp K2-E03 starts at this corner")}
 CORE_FLAG_M = 0.5
 OPEN_STAIRS = {"stair_50"}  # open foyer stair: its surrounding walls differ by level (reported, not fitted)
 CORE_R = 5.0          # m; wall line work this close to a core label is used for the core registration
 ID_RE = re.compile(r"^K\d-[0-9A-Z]+$")
 AREA_RE = re.compile(r"^\d+(\.\d+)?$")
-CATEGORY = [(re.compile(r"CORRIDOR|FOYER|ENTRY|WALKWAY|LOBBY"), "circulation"), (re.compile(r"STAIR"), "stair"),
-            (re.compile(r"^LIFT"), "lift"), (re.compile(r"COURTYARD|^RAMP"), "external")]
+CATEGORY = [(re.compile(r"WALKWAY|COURTYARD"), "outdoor"), (re.compile(r"CORRIDOR|FOYER|ENTRY|LOBBY"), "circulation"),
+            (re.compile(r"STAIR"), "stair"), (re.compile(r"^LIFT"), "lift")]
 
 
 # ---------- extraction ----------
@@ -144,7 +158,7 @@ def swings(path):
 def level_linework(level, paths):
     """(boundary lines, door swings, door line work, stair lines, lift lines, leader lines, wall lines) of one
     sheet; wall lines (structure only: L02 0.54-1.02 pt, L03 / L04 BLDG_WALL + BLDG_COLUMN) register the cores."""
-    bounds, doors, door_lines, stairs, lifts, leaders, walls = [], [], [], [], [], [], []
+    bounds, doors, door_lines, stairs, lifts, leaders, walls, slides = [], [], [], [], [], [], [], []
     for p in paths:
         if p["color"] is None:  # fills: poche / text outlines
             continue
@@ -169,6 +183,8 @@ def level_linework(level, paths):
             elif p["layer"] == "BLDG_DOOR":
                 doors += swings(p)
                 door_lines += p["straight"]
+                if not p["arcs"]:
+                    slides += p["straight"]
             elif p["layer"] == "BLDG_STAIR":
                 stairs += p["lines"]
             elif p["layer"] == "BLDG_LIFT":
@@ -182,7 +198,26 @@ def level_linework(level, paths):
             shapely.union_all([h.buffer(0.75) for h in hulls]).buffer(-0.75))] if hulls else []
         treads = set().union(*runs) if runs else set()
         bounds = [b for i, b in enumerate(bounds) if i not in treads]
+    doors += sliding_doors(slides)
     return bounds, doors, door_lines, stairs, lifts, leaders, walls
+
+
+def sliding_doors(lines):
+    """Sliding doors (L03 / L04): BLDG_DOOR line work without a swing arc; each cluster's oriented
+    rectangle 0.6-3.5 m long and < 0.3 m thick is a door panel; its centre line is the closure."""
+    out = []
+    if not lines:
+        return out
+    for c in shapely.get_parts(shapely.union_all(shapely.buffer(np.asarray(lines, dtype=object), 0.05))):
+        r = np.asarray(c.minimum_rotated_rectangle.exterior.coords)[:4]
+        e = [np.linalg.norm(r[(i + 1) % 4] - r[i]) for i in range(4)]
+        i = int(np.argmax(e[:2]))  # long side: edge i (and i + 2)
+        long_, short = e[i] - 0.1, e[1 - i] - 0.1
+        if 0.6 <= long_ <= 3.5 and short < 0.3:
+            m1, m2 = (r[i] + r[(i + 3) % 4]) / 2, (r[(i + 1) % 4] + r[(i + 2) % 4]) / 2
+            v = (m2 - m1) / np.linalg.norm(m2 - m1)
+            out.append({"sliding": True, "closure": LineString([m1 + 0.05 * v, m2 - 0.05 * v]), "how": "sliding"})
+    return out
 
 
 def tread_lines(lines):
@@ -220,6 +255,9 @@ def close_doors(doors, door_lines, bounds_ink):
     closure goes to the end nearer the boundary ink."""
     out = []
     for d in doors:
+        if d.get("sliding"):
+            out.append(d)
+            continue
         mids = [Point((d["hinge"] + e) / 2) for e in d["ends"]]
         dl = [door_lines.distance(m) for m in mids]
         if min(dl) < 0.08 and max(dl) > 0.15:
@@ -256,6 +294,15 @@ def faces(bounds, closures, fixed=()):
             if g is not None and g.area >= MIN_ROOM_M2:
                 out.append(snap(g))
                 taken = snap(taken.union(out[-1]))
+    # spaces enclosed by the ink but narrower than 2 CLOSE_R (cubicles, cupboards) vanish in the closing:
+    # restore each one the closing filled completely
+    for h in shapely.get_parts(snap(outline.difference(ink))):
+        if h.area < MIN_ROOM_M2 or 2 * h.area / h.length < MIN_MEAN_WIDTH or h.intersection(taken).area > 0.05 * h.area:
+            continue
+        g = largest(snap(h.difference(thin)))
+        if g is not None and g.area >= MIN_ROOM_M2:
+            out.append(g)
+            taken = snap(taken.union(g))
     return out, outline, closed
 
 
@@ -270,22 +317,96 @@ def largest(g, near=None):
     return max(parts, key=lambda p: p.area)
 
 
+FIXTURE_M2 = 1.0       # m2; a label printed below this in a face > FIXTURE_FACE_M2 with other labels is a fixture
+FIXTURE_FACE_M2 = 10.0
+NECK_R = np.round(np.arange(0.3, 0.71, 0.1), 2)  # m; shrink steps when splitting a face at its necks (openings <= 1.4 m)
+
+
+def neck_split(f, pts, idx):
+    """Split face f holding several labels (indices idx into pts) at its narrowest necks (doorless
+    openings): shrink by the smallest r that puts the labels into different parts, grow the parts back
+    inside f, give the left-over strips to the neighbour with the longest shared edge; recurse on parts
+    with several labels. Returns [(polygon, [label indices])]; one part with several labels if f has no
+    neck (open plan)."""
+    for r in NECK_R:
+        comps = [c for c in shapely.get_parts(f.buffer(-r, join_style="mitre")) if c.area > 0]
+        if len(comps) < 2:
+            continue
+        own = {}
+        for i in idx:
+            k = min(range(len(comps)), key=lambda j: comps[j].distance(pts[i]))
+            if comps[k].distance(pts[i]) <= r:
+                own.setdefault(k, []).append(i)
+        if len(own) >= 2 and sum(map(len, own.values())) == len(idx):
+            break
+    else:
+        return [(f, list(idx))]
+    order = sorted(range(len(comps)), key=lambda j: -comps[j].area)
+    pieces, taken = {}, shapely.Polygon()
+    for j in order:
+        g = shapely.make_valid(comps[j].buffer(r + 0.01, join_style="mitre").intersection(f).difference(taken))
+        g = shapely.union_all([q for q in shapely.get_parts(g) if q.geom_type == "Polygon"])
+        if not g.is_empty:
+            pieces[j] = g
+            taken = taken.union(g)
+    for q in shapely.get_parts(shapely.make_valid(f.difference(taken))):
+        if q.geom_type != "Polygon" or q.area == 0:
+            continue
+        nb = max(pieces, key=lambda j: pieces[j].intersection(q.buffer(0.02)).area, default=None)
+        if nb is not None:  # welded: a strip that only nearly touches must not be dropped as a separate part
+            pieces[nb] = pieces[nb].union(q).buffer(0.01, join_style="mitre").buffer(-0.01, join_style="mitre")
+    # pieces without a label and below MIN_ROOM_M2 join their neighbour
+    for j in [j for j in pieces if j not in own and pieces[j].area < MIN_ROOM_M2]:
+        g = pieces.pop(j)
+        nb = max(pieces, key=lambda k: pieces[k].intersection(g.buffer(0.02)).area, default=None)
+        if nb is not None:
+            pieces[nb] = pieces[nb].union(g).buffer(0.01, join_style="mitre").buffer(-0.01, join_style="mitre")
+    out = []
+    for j, g in pieces.items():
+        lab = own.get(j, [])
+        g = largest(shapely.set_precision(g.buffer(0), GRID), pts[lab[0]] if lab else None)
+        if g is None:
+            continue
+        lab = [i for i in lab if g.buffer(0.01).contains(pts[i])]
+        out += neck_split(g, pts, lab) if len(lab) > 1 else [(g, lab)]
+    return out
+
+
 def rooms_from(faces_, labels, level):
     """One room per label: a face with several labels is split between them (Voronoi of the label points,
     clipped to the face; split = True). Faces without a label stay as unnamed rooms."""
     pts = [Point(lb["x"], lb["y"]) for lb in labels]
-    used, rooms, u = set(), [], 0
+    used, rooms, u, fixtures = set(), [], 0, []
     for f in faces_:
         inside = [i for i, p in enumerate(pts) if f.contains(p) and i not in used]
-        if len(inside) <= 1:
-            parts = [(f, inside[0] if inside else None, False)]
-        else:
-            cells = shapely.get_parts(shapely.voronoi_polygons(shapely.MultiPoint([pts[i] for i in inside]),
-                                                               extend_to=f))
-            parts = []
-            for i in inside:
+        if len(inside) > 1 and f.area > FIXTURE_FACE_M2:  # wall cabinets (FHR, FIP) in a larger space: fixtures
+            fx = [i for i in inside if (labels[i]["printed_area"] or 99) < FIXTURE_M2]
+            if len(fx) < len(inside):
+                for i in fx:
+                    fixtures.append({**labels[i], "in_face": f})
+                used.update(fx)
+                inside = [i for i in inside if i not in fx]
+        for i in list(inside):  # labels printed at one point (stacked riser cabinets): the later one is a fixture
+            if any(j < i and pts[j].distance(pts[i]) < 0.1 for j in inside):
+                fixtures.append({**labels[i], "in_face": f})
+                used.add(i)
+                inside.remove(i)
+        groups = neck_split(f, pts, inside) if len(inside) > 1 else [(f, inside)]
+        got = {i for _, gi in groups for i in gi}
+        for i in inside:  # a label trimmed off with a sliver: into the nearest part
+            if i not in got:
+                k = min(range(len(groups)), key=lambda j: groups[j][0].distance(pts[i]))
+                groups[k] = (groups[k][0], groups[k][1] + [i])
+        parts = []
+        for gf, gi in groups:
+            if len(gi) <= 1:
+                parts.append((gf, gi[0] if gi else None, False))
+                continue
+            cells = shapely.get_parts(shapely.voronoi_polygons(shapely.MultiPoint([pts[i] for i in gi]),
+                                                               extend_to=gf))
+            for i in gi:
                 cell = next(c for c in cells if c.contains(pts[i]))
-                g = largest(cell.intersection(f), pts[i])
+                g = largest(cell.intersection(gf), pts[i])
                 if g is not None:
                     parts.append((g, i, True))
         for g, i, split in parts:
@@ -300,7 +421,7 @@ def rooms_from(faces_, labels, level):
                           "printed_area_m2": lb["printed_area"], "label_src": lb.get("src", "text"),
                           "split": split, "geometry": g})
     missing = [labels[i]["room_id"] for i in range(len(labels)) if i not in used]
-    return rooms, missing
+    return rooms, missing, fixtures
 
 
 def text_labels(texts, leaders, level):
@@ -364,8 +485,8 @@ def category(name, rid):
     for rx, c in CATEGORY:
         if rx.search(name or ""):
             return c
-    if re.match(r"^K\d-E", rid or ""):
-        return "external"
+    if re.match(r"^K\d-E", rid or ""):  # E = external (courtyard, ramp, hydrant booster)
+        return "outdoor"
     return "room" if name else "unnamed"
 
 
@@ -399,7 +520,7 @@ def csv_labels():
     return out
 
 
-def update_label_csv(rooms):
+def update_label_csv(rooms, fixtures=None):
     """Write the polygon areas back (poly_area_m2, area_diff_pct, flag > 5 %); other columns untouched."""
     rows = list(csv.DictReader(open(LABELS_CSV, encoding="utf-8")))
     by_id = {r["room_id"]: r for r in rooms}
@@ -412,7 +533,8 @@ def update_label_csv(rooms):
             row["area_diff_pct"] = f"{diff:+.1f}"
             row["flag"] = "area > 5 %" if abs(diff) > AREA_FLAG_PCT else ""
         elif row["room_id"].strip():
-            row["area_diff_pct"], row["flag"] = "", "no polygon" if not r else ""
+            fx = (fixtures or {}).get(row["room_id"].strip())
+            row["area_diff_pct"], row["flag"] = "", ("" if r else f"fixture in {fx}" if fx is not None else "no polygon")
     with open(LABELS_CSV, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=CSV_FIELDS)
         w.writeheader()
@@ -425,7 +547,7 @@ def long_side(g):
     return float(np.linalg.norm(np.diff(c[:3], axis=0), axis=1).max()) if len(c) >= 3 else 0.0
 
 
-def portals(rooms, wall_ink, closures):
+def portals(rooms, wall_ink, closures, closed=None):
     """A portal where two rooms meet without a wall: the passable strip between them (both rooms buffered
     PORTAL_BUF, minus the wall ink) must touch both and be >= MIN_PORTAL_W long. kind door if a swing
     closure is on it, else opening."""
@@ -448,8 +570,21 @@ def portals(rooms, wall_ink, closures):
         p = max(parts, key=lambda q: q.area)
         pt = p.representative_point()
         out.append({"a": a, "b": b, "geometry": pt, "kind": "door" if cl.distance(pt) < 0.2 else "opening"})
-    # swing doors: the first room along the closure normal on each side (<= DOOR_PROBE m), as for P
     pairs = {frozenset((q["a"], q["b"])) for q in out}
+    # doorways the closing filled (openings < 2 CLOSE_R in thick walls, no swing): an opening between the
+    # rooms on both ends of the gap
+    if closed is not None:
+        for gap in shapely.get_parts(shapely.set_precision(closed.difference(wall_ink), GRID)):
+            if gap.geom_type != "Polygon" or gap.area < 0.05 or long_side(gap) < MIN_PORTAL_W:
+                continue
+            hit = sorted({int(k) for k in tree.query(gap.buffer(0.05), predicate="intersects")})
+            for i, a in enumerate(hit):
+                for b in hit[i + 1:]:
+                    if frozenset((a, b)) not in pairs:
+                        pt = gap.representative_point()
+                        out.append({"a": a, "b": b, "geometry": pt, "kind": "door" if cl.distance(pt) < 0.2 else "opening"})
+                        pairs.add(frozenset((a, b)))
+    # swing doors: the first room along the closure normal on each side (<= DOOR_PROBE m), as for P
     for c in closures:
         xy = np.asarray(c.coords)
         m, v = xy.mean(0), (xy[1] - xy[0]) / max(np.linalg.norm(xy[1] - xy[0]), 1e-9)
@@ -558,17 +693,24 @@ def register(lv):
     return out
 
 
+def car_boxes(lifts):
+    """Lift car outlines: bounding boxes of the clusters of lift line work (BLDG_LIFT; L02 0.36 pt) that
+    are 1.2-4 m on each side."""
+    out = []
+    for c in shapely.get_parts(shapely.union_all(shapely.buffer(np.asarray(lifts, dtype=object), 0.3))) if lifts else []:
+        b = c.bounds
+        if 1.2 < b[2] - b[0] - 0.6 < 4 and 1.2 < b[3] - b[1] - 0.6 < 4:
+            out.append(shapely.box(b[0] + 0.3, b[1] + 0.3, b[2] - 0.3, b[3] - 0.3))
+    return out
+
+
 def car_centres(lifts, pts, max_d=8.0):
     """Lift cars: clusters of lift line work 1.2-4 m on each side (bounding-box centre), matched one to one
     to the label points pts, nearest pair first (labels sit beside the shaft on some sheets).
     Returns {index in pts: car centre}."""
     if not lifts or not pts:
         return {}
-    cars = []
-    for c in shapely.get_parts(shapely.union_all(shapely.buffer(np.asarray(lifts, dtype=object), 0.3))):
-        b = c.bounds
-        if 1.2 < b[2] - b[0] - 0.6 < 4 and 1.2 < b[3] - b[1] - 0.6 < 4:
-            cars.append(c.envelope.centroid)
+    cars = [b.centroid for b in car_boxes(lifts)]
     pairs = sorted((p.distance(c), i, j) for i, p in enumerate(pts) for j, c in enumerate(cars) if p.distance(c) <= max_d)
     out, used = {}, set()
     for _, i, j in pairs:
@@ -608,6 +750,85 @@ def room_graph_parts(g, row, anchors, factor):
     return main
 
 
+lab = lambda r: r["label_src"] != "none"  # a room with a label (a label may have no name)
+SLIVER_M2, SLIVER_W = 1.0, 0.5  # unlabelled faces below this area or mean width (2 A / P) are wall slivers: dropped
+
+
+def classify_unlabelled(rooms, po, cars):
+    """category of unlabelled faces: shaft (a lift car, or < 6 m2 without a portal: riser / duct), void
+    (>= 6 m2 without a portal: no way in on this sheet), else circulation."""
+    linked = {q["a"] for q in po} | {q["b"] for q in po}
+    for i, r in enumerate(rooms):
+        if lab(r):
+            continue
+        if any(c.intersection(r["geometry"]).area > 0.5 * r["geometry"].area for c in cars) or (
+                i not in linked and r["area_m2"] < 6):
+            r["category"] = "shaft"
+        elif i not in linked:
+            r["category"] = "void"
+        else:
+            r["category"] = "circulation"
+
+
+MERGE_MAX_M2 = 4.0  # m2; unlabelled dead-end faces up to this (cubicles, cupboards) join their one labelled neighbour
+
+
+def merge_dead_ends(rooms, po):
+    """Unlabelled faces join a labelled neighbour when that brings the neighbour's area closer to its printed
+    area (the sheet's own figure): any size through an opening (corridor pieces cut at a neck), up to
+    MERGE_MAX_M2 through a door or without a portal (cubicles, cupboards; then the labelled room they border
+    most). Without a printed area: a face < MERGE_MAX_M2 whose only neighbour is a larger labelled room.
+    Lifts and stairs take nothing. Greedy, best gain first. Returns (rooms, merged count)."""
+    nb = {i: {} for i in range(len(rooms))}
+    for q in po:
+        for x, y in ((q["a"], q["b"]), (q["b"], q["a"])):
+            if nb[x].get(y) != "opening":
+                nb[x][y] = q["kind"]
+    tree = shapely.STRtree([x["geometry"] for x in rooms])
+    for i, r in enumerate(rooms):
+        if not lab(r) and not nb[i] and r["area_m2"] < MERGE_MAX_M2:  # no portal: what it borders
+            for k in tree.query(r["geometry"].buffer(0.3), predicate="intersects"):
+                if int(k) != i and lab(rooms[int(k)]):
+                    nb[i][int(k)] = "border"
+    ok = lambda j: lab(rooms[j]) and not re.search(r"LIFT|STAIR", rooms[j]["name"].upper())
+    area = {i: r["area_m2"] for i, r in enumerate(rooms)}
+    owner = {i: i for i in range(len(rooms))}  # face -> the labelled room it joined (itself if none)
+    while True:
+        best = None
+        for i, r in enumerate(rooms):
+            if lab(r) or owner[i] != i:
+                continue
+            cand = {owner[j] for j, k in nb[i].items() if k == "opening" or r["area_m2"] < MERGE_MAX_M2}
+            for j in cand:
+                if j == i or not ok(j):
+                    continue
+                pa = rooms[j]["printed_area_m2"]
+                if pa:
+                    gain = abs(area[j] - pa) - abs(area[j] + area[i] - pa)
+                elif len(cand) == 1 and r["area_m2"] < MERGE_MAX_M2 and area[j] > area[i]:
+                    gain = 0.001
+                else:
+                    continue
+                if gain > 0 and (best is None or gain > best[0]):
+                    best = (gain, i, j)
+        if best is None:
+            break
+        _, i, j = best
+        owner[i] = j
+        area[j] += area[i]
+        for k, kind in nb[i].items():  # j inherits i's neighbours
+            if k != j and nb[j].get(k) != "opening":
+                nb[j][k] = kind
+    into = {i: j for i, j in owner.items() if i != j}
+    for j in set(into.values()):
+        parts = [rooms[j]["geometry"]] + [rooms[i]["geometry"] for i, k in into.items() if k == j]
+        g = shapely.union_all(parts).buffer(0.15, join_style="mitre").buffer(-0.15, join_style="mitre")
+        others = shapely.union_all([r["geometry"] for k, r in enumerate(rooms) if k != j and k not in into])
+        g = largest(shapely.set_precision(g.difference(others), GRID), rooms[j]["geometry"].representative_point())
+        rooms[j] = {**rooms[j], "geometry": g, "area_m2": round(g.area, 1), "merged": len(parts) - 1}
+    return [r for i, r in enumerate(rooms) if i not in into], len(into)
+
+
 # ---------- main ----------
 def main():
     ap = argparse.ArgumentParser()
@@ -624,7 +845,8 @@ def main():
         bounds, doors, door_lines, stairs, lifts, leaders, walls = level_linework(level, paths)
         wall_ink = shapely.union_all(shapely.buffer(np.asarray(bounds, dtype=object), GAP, cap_style="flat"))
         doors = close_doors(doors, shapely.union_all(door_lines), wall_ink)
-        fs, outline, ink = faces(bounds, [d["closure"] for d in doors], stairs if level == 2 else ())
+        shafts = car_boxes(lifts)  # lift cars cut out as faces of their own (the lobby stays circulation)
+        fs, outline, ink = faces(bounds, [d["closure"] for d in doors], (stairs if level == 2 else []) + shafts)
         labels = text_labels(texts, leaders, level) if level != 2 else csv_labels()
         if level == 2:  # a STAIR label on the landing: into the nearest stair (tread hull) within 1.5 m
             for lb in labels:
@@ -636,10 +858,18 @@ def main():
         lifts_lb = [lb for lb in labels if re.search(r"LIFT", lb["name"].upper())]
         for k, c in car_centres(lifts, [Point(lb["x"], lb["y"]) for lb in lifts_lb]).items():
             lifts_lb[k]["x"], lifts_lb[k]["y"] = c.x, c.y  # a LIFT label into its car (the shaft face)
-        rooms, missing = rooms_from(fs, labels, level)
+        rooms, missing, fixtures = rooms_from(fs, labels, level)
+        rooms, n_merged = merge_dead_ends(rooms, portals(rooms, wall_ink, [d["closure"] for d in doors]))
+        slivers = [r for r in rooms if not lab(r) and (r["area_m2"] < SLIVER_M2 or
+                                                          2 * r["geometry"].area / r["geometry"].length < SLIVER_W)]
+        rooms = [r for r in rooms if not any(r is x for x in slivers)]
+        po = portals(rooms, wall_ink, [d["closure"] for d in doors], ink)
+        classify_unlabelled(rooms, po, car_boxes(lifts))
         lv[level] = dict(bounds=bounds, walls=walls, doors=doors, stairs=stairs, lifts=lifts, rooms=rooms,
                          outline=outline, wall_ink=wall_ink, labels=labels, missing=missing, cores=cores(rooms),
-                         portals=portals(rooms, wall_ink, [d["closure"] for d in doors]))
+                         portals=po, merged=n_merged, slivers=len(slivers), fixtures=[
+                             {**fx, "room": next((r["room_id"] for r in rooms if r["geometry"].buffer(0.05).contains(
+                                 Point(fx["x"], fx["y"]))), "")} for fx in fixtures])
         cars = lift_cars(lv[level])  # lift stops at the car centre (the shaft is not a face of its own)
         lv[level]["cores"] = [(k, key, cars.get(key, pt) if k == "lift" else pt, i) for k, key, pt, i in lv[level]["cores"]]
         print(f"L{level:02d}: {len(bounds)} boundary lines, {len(doors)} door swings, "
@@ -717,6 +947,12 @@ def build(lv):
     g = Graph()
     anchors = {(L, i): [] for L, d in lv.items() for i in range(len(d["rooms"]))}
     door_rows = []
+    # outdoor spaces drawn on the sheet (walkway, courtyard, K2-E..): not in the indoor graph
+    out_door = []
+    for L, d in lv.items():
+        indoor = [q for q in d["portals"] if "outdoor" not in (d["rooms"][q["a"]]["category"], d["rooms"][q["b"]]["category"])]
+        out_door += [(L, q) for q in d["portals"] if q not in indoor]
+        d["portals"] = indoor
     for L, d in lv.items():
         for q in d["portals"]:
             n = g.node(q["geometry_mga"], L)
@@ -725,8 +961,10 @@ def build(lv):
             anchors[(L, q["b"])].append((n, q["geometry_mga"]))
             door_rows.append({"level": L, "kind": q["kind"], "room_a": d["rooms"][q["a"]]["room_id"],
                               "room_b": d["rooms"][q["b"]]["room_id"], "geometry": q["geometry_mga"]})
-    # external doors: own node, joined to the room on the inside
+    # external doors: own node, joined to the room on the inside; access as read from the sheet
     entrances, links = [], []
+    for e in ext:
+        e["access"], e["access_note"] = ENTRY_ACCESS.get(e["rooms"][0], ("walk", "no steps drawn"))
     for e in ext:
         n = g.node(e["geometry"], 2)
         anchors[(2, e["room"])].append((n, e["geometry"]))
@@ -751,6 +989,24 @@ def build(lv):
             n = g.node(pm, L)
             anchors[(L, i)].append((n, pm))
             stops.setdefault(cid, []).append((L, n, pm, kind))
+    # a stair labelled on one level only: its other end by position on the level above / below (stair line
+    # work >= MIN_STEPS lines within 2 m of the registered point; no label there)
+    for cid, st in list(stops.items()):
+        if len(st) != 1 or st[0][3] != "stair":
+            continue
+        L0, _, pm, _ = st[0]
+        for L2 in (L0 - 1, L0 + 1):
+            if L2 not in lv or L2 == 2:  # L02 stairs are tread hulls, matched above
+                continue
+            lines = [to_mga[L2](ln) for ln in lv[L2]["stairs"] if ln.distance(to_mga[L2](ln).centroid) >= 0]
+            if sum(ln.distance(pm) < 2.0 for ln in lines) < MIN_STEPS:
+                continue
+            k = next((i for i, r in enumerate(lv[L2]["rooms"]) if r["geometry_mga"].buffer(0.3).contains(pm)), None)
+            if k is not None:
+                n = g.node(pm, L2)
+                anchors[(L2, k)].append((n, pm))
+                stops[cid].append((L2, n, pm, "stair"))
+                lv[L2].setdefault("found_stops", []).append((cid, lv[L2]["rooms"][k]["room_id"]))
     conn_kinds = {}
     for cid, st in stops.items():
         st.sort(key=lambda t: t[0])
@@ -761,6 +1017,8 @@ def build(lv):
     centres = {}
     for L, d in lv.items():
         for i, r in enumerate(d["rooms"]):
+            if r["category"] == "outdoor":
+                continue
             row = pd.Series({"level": L, "geometry": r["geometry_mga"]})
             factor = 1.0 if r["category"] in OPEN_CATEGORIES else THROUGH_FACTOR
             centres[r["room_id"]] = room_graph_parts(g, row, anchors[(L, i)], factor)
@@ -776,18 +1034,36 @@ def build(lv):
         q = nearest_points(walk[j], e["geometry"])[0]
         dist = q.distance(e["geometry"])
         lon, lat = back.transform(q.x, q.y)
-        links.append({"node": e["node"], "kind": e["kind"], "rooms": e["rooms"], "z_dem": e["z"],
+        links.append({"node": e["node"], "kind": e["access"], "step_free": e["access"] != "steps", "rooms": e["rooms"],
+                      "z_dem": e["z"], "dz_to_l02_m": round(e["z"] - z02, 2),
                       "walk_lon": round(lon, 7), "walk_lat": round(lat, 7), "length_m": round(dist, 2),
                       "flag": dist > LINK_FLAG_M})
+    # outdoor spaces vs the City West walk network (proposal input, not joined)
+    outdoor_rows = []
+    for L, d in lv.items():
+        for i, r in enumerate(d["rooms"]):
+            if r["category"] != "outdoor":
+                continue
+            gm = r["geometry_mga"]
+            inside = sum(w.intersection(gm).length for w in walk if w.intersects(gm))
+            opens = sorted({d["rooms"][q["b"] if q["a"] == i else q["a"]]["room_id"] + f" ({q['kind']})"
+                            for L2, q in out_door if L2 == L and i in (q["a"], q["b"])})
+            outdoor_rows.append({"level": L, "room_id": r["room_id"], "name": r["name"], "area_m2": r["area_m2"],
+                                 "walk_inside_m": round(inside, 1),
+                                 "walk_dist_m": round(min(w.distance(gm) for w in walk), 1), "opens_to": opens})
     # QA: reachability from the entrances, overlaps, labels
     comp = components(len(g.nodes), g.edges)
     stair_ids = {c for c, k in conn_kinds.items() if k == "stair"}
     comp_sf = components(len(g.nodes), g.edges, skip=stair_ids)
-    ent_c, ent_sf = {comp[n] for n in entrances}, {comp_sf[n] for n in entrances}
+    ent_c = {comp[n] for n in entrances}
+    ent_sf = {comp_sf[e["node"]] for e in ext if e["access"] != "steps"}
     qa_rows = []
     for L, d in lv.items():
-        rs = d["rooms"]
+        rs = [r for r in d["rooms"] if r["category"] != "outdoor"]
         lab = [r for r in rs if r["label_src"] != "none"]
+        cmp_ = [r for r in lab if r["printed_area_m2"] and r["category"] not in ("lift", "stair")]
+        match = sum(abs(r["area_m2"] - r["printed_area_m2"]) <= AREA_FLAG_PCT / 100 * r["printed_area_m2"] for r in cmp_)
+        unl = collections.Counter(r["category"] for r in rs if r["label_src"] == "none")
         reach = sum(comp[centres[r["room_id"]]] in ent_c for r in rs)
         reach_sf = sum(comp_sf[centres[r["room_id"]]] in ent_sf for r in rs)
         geoms = [r["geometry_mga"] for r in rs]
@@ -799,7 +1075,9 @@ def build(lv):
                         "with_printed": sum(1 for r in lab if r["printed_area_m2"]), "overlaps": ov,
                         "doors": sum(q["kind"] == "door" for q in d["portals"]),
                         "openings": sum(q["kind"] == "opening" for q in d["portals"]),
-                        "reach": reach, "reach_sf": reach_sf,
+                        "reach": reach, "reach_sf": reach_sf, "match": match, "match_of": len(cmp_),
+                        "unlabelled": dict(unl), "slivers": d["slivers"], "fixtures": d["fixtures"],
+                        "outdoor": [r for r in d["rooms"] if r["category"] == "outdoor"],
                         "unreached": [f"{r['room_id']} {r['name']}" for r in rs
                                       if r["name"] and comp[centres[r["room_id"]]] not in ent_c],
                         "unreached_unnamed": sum(1 for r in rs if not r["name"] and comp[centres[r["room_id"]]] not in ent_c)})
@@ -835,11 +1113,11 @@ def build(lv):
         "edge_fields": ["source", "target", "cost", "seconds", "kind"], "edges": g.edges,
         "connectors": conn_kinds, "rooms": centres, "entrances": entrances, "entrance_links": links},
         separators=(",", ":")), encoding="utf-8")
-    update_label_csv(lv[2]["rooms"])
-    write_report(lv, a3, res, shift, reg, ext, z_ring, z02, z_floor, links, stops, conn_kinds, qa_rows, g)
+    update_label_csv(lv[2]["rooms"], {f["room_id"]: f["room"] for f in lv[2]["fixtures"]})
+    write_report(lv, a3, res, shift, reg, ext, z_ring, z02, z_floor, links, stops, conn_kinds, qa_rows, g, outdoor_rows)
 
 
-def write_report(lv, a3, res, shift, reg, ext, z_ring, z02, z_floor, links, stops, conn_kinds, qa_rows, g):
+def write_report(lv, a3, res, shift, reg, ext, z_ring, z02, z_floor, links, stops, conn_kinds, qa_rows, g, outdoor_rows):
     L = [f"# Kaurna (CITY_WEST K) slice 1 - L02-L04 from the plan PDFs ({date.today()})", "",
          "Local QA report (gis/plans/kaurna/, gitignored). Plan geometry is derived from the Building Records "
          "PDFs: do not publish.", "",
@@ -867,11 +1145,12 @@ def write_report(lv, a3, res, shift, reg, ext, z_ring, z02, z_floor, links, stop
           "", "External doors: entry = facade of an ENTRY room (sliding doors, no swing drawn; facade m = its edge on "
           "the outline); door = swing door with one side outside the plan outline and a named room inside. DEM "
           "range = min / max within 2 m.", "",
-          "| external door | kind | room | facade m | z DEM | DEM range within 2 m | link to walk edge m | flag |",
-          "|---|---|---|---|---|---|---|---|"]
+          "| external door | kind | room | facade m | z DEM | DEM range within 2 m | DEM - L02 floor m | link kind | step-free | access (sheet) | link to walk edge m | flag |",
+          "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for i, (e, k) in enumerate(zip(ext, links)):
         L.append(f"| E{i + 1:02d} | {e['kind']} | {' / '.join(e['rooms'])} | {e['facade_m'] or ''} | {e['z']} | "
-                 f"{e['z_range'][0]} - {e['z_range'][1]} | {k['length_m']} | {'> 30 m' if k['flag'] else ''} |")
+                 f"{e['z_range'][0]} - {e['z_range'][1]} | {k['dz_to_l02_m']:+.2f} | {k['kind']} | "
+                 f"{'yes' if k['step_free'] else 'no'} | {e['access_note']} | {k['length_m']} | {'> 30 m' if k['flag'] else ''} |")
     L += ["", "## Rooms, portals, graph per level",
           "| level | rooms | labelled | split (Voronoi) | labels not placed | printed area > 5 % off | overlaps | "
           "doors | openings | rooms reachable from an entrance (standard / step-free) |",
@@ -880,9 +1159,28 @@ def write_report(lv, a3, res, shift, reg, ext, z_ring, z02, z_floor, links, stop
         L.append(f"| L{q['level']:02d} | {q['rooms']} | {q['labelled']} | {q['split']} | {len(q['not_placed'])} "
                  f"({', '.join(q['not_placed'])}) | {q['area_flag']} of {q['with_printed']} | {q['overlaps']} | "
                  f"{q['doors']} | {q['openings']} | {q['reach']} / {q['reach_sf']} of {q['rooms']} |")
+    L += ["", "Printed-area match (labelled indoor rooms with a printed area, lifts / stairs aside, within 5 %): "
+          + "; ".join(f"L{q['level']:02d} {q['match']} of {q['match_of']} ({100 * q['match'] / max(q['match_of'], 1):.0f} %)"
+                      for q in qa_rows)]
+    L += ["", "Unlabelled faces (wall slivers < 1 m2 or < 0.5 m mean width dropped):"]
+    for q in qa_rows:
+        L.append(f"- L{q['level']:02d}: " + ", ".join(f"{k} {v}" for k, v in sorted(q["unlabelled"].items()))
+                 + f"; slivers dropped {q['slivers']}")
+    L += ["", "Fixtures (labels of wall cabinets / stacked riser cabinets: a point in a room, not a room):"]
+    for q in qa_rows:
+        L.append(f"- L{q['level']:02d}: " + (", ".join(f"{f['room_id']} {f['name']} in {f['room']}" for f in q["fixtures"]) or "none"))
+    L += ["", "## Outdoor spaces on the sheets (not in the indoor graph)",
+          "| level | room | name | m2 | walk edges inside m | to nearest walk edge m | indoor rooms opening onto it |",
+          "|---|---|---|---|---|---|---|"]
+    for o in outdoor_rows:
+        L.append(f"| L{o['level']:02d} | {o['room_id']} | {o['name']} | {o['area_m2']} | {o['walk_inside_m']} | "
+                 f"{o['walk_dist_m']} | {', '.join(o['opens_to']) or 'none'} |")
     L += ["", "Named rooms not reachable from an entrance (unnamed faces: count only):"]
     for q in qa_rows:
         L.append(f"- L{q['level']:02d}: {', '.join(q['unreached']) or 'none'}; unnamed {q['unreached_unnamed']}")
+    for lvl, d in lv.items():
+        for cid, rid in d.get("found_stops", []):
+            L.append(f"- {cid}: no label on L{lvl:02d}; its end there found by position (stair line work), in {rid}")
     L += ["", "## Connectors", "| conn_id | kind | levels |", "|---|---|---|"]
     for cid, st in stops.items():
         L.append(f"| {cid} | {conn_kinds[cid]} | {', '.join(f'L{t[0]:02d}' for t in st)} |")
@@ -891,13 +1189,21 @@ def write_report(lv, a3, res, shift, reg, ext, z_ring, z02, z_floor, links, stop
         kinds[e[4]] = kinds.get(e[4], 0) + 1
     L += ["", f"Graph: {len(g.nodes)} nodes, {len(g.edges)} edges ({', '.join(f'{k} {v}' for k, v in sorted(kinds.items()))}).",
           "", "## Room areas vs printed (all labelled rooms with a printed area)",
-          "| level | room | name | polygon m2 | printed m2 | diff % | split | flag |", "|---|---|---|---|---|---|---|---|"]
+          "Cause (by rule, for rooms > 5 % off): split = several room IDs in one face, no wall / partition / glazing "
+          "drawn between them (open plan or a doorless opening wider than 1.4 m), Voronoi split; over = the polygon "
+          "takes in a neighbouring space (boundary not on any layer); under = part of the room is another face "
+          "(cubicle, cupboard, joinery; a door closure or neck cut it off) or the label sits in the wrong part; "
+          "lift / stair = shaft or flight only (printed area is the core).", "",
+          "| level | room | name | polygon m2 | printed m2 | diff % | split | flag | cause |", "|---|---|---|---|---|---|---|---|---|"]
     for lvl, d in lv.items():
         for r in sorted(d["rooms"], key=lambda r: r["room_id"]):
             if r["printed_area_m2"]:
                 diff = 100 * (r["area_m2"] - r["printed_area_m2"]) / r["printed_area_m2"]
+                off = abs(diff) > AREA_FLAG_PCT
+                cause = ("" if not off else r["category"] if r["category"] in ("lift", "stair", "outdoor")
+                         else "split" if r["split"] else "over" if diff > 0 else "under")
                 L.append(f"| L{lvl:02d} | {r['room_id']} | {r['name']} | {r['area_m2']} | {r['printed_area_m2']} | "
-                         f"{diff:+.1f} | {'yes' if r['split'] else ''} | {'> 5 %' if abs(diff) > AREA_FLAG_PCT else ''} |")
+                         f"{diff:+.1f} | {'yes' if r['split'] else ''} | {'> 5 %' if off else ''} | {cause} |")
     (OUT / "K_slice1_report.md").write_text("\n".join(L) + "\n", encoding="utf-8")
     print("\n".join(L[:40]))
 
