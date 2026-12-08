@@ -65,6 +65,32 @@
 - Follow PLAN.md steps in order; batch related changes.
 - Smallest maintainable solution; no speculative abstraction or refactoring.
 
+## Iteration and checkpoints (lean auto-continue)
+- Within the agreed PLAN.md scope, keep going through steps and slices
+  without asking when the next step is the plan's next step or your own
+  recommendation and it is reversible. Pick the recommended option
+  yourself; don't ask "shall I?".
+- Fine without asking: fixes within the existing rules and thresholds;
+  test fixes that don't weaken a check; new local checks; PLAN.md status
+  updates; local commits after the safety check passes; a fallback for a
+  failed assumption if it stays in scope and is reversible.
+- Stop at a checkpoint only for:
+  1. input only I can give (facts, files, QGIS edits, contact with other
+     people or organisations);
+  2. scope changes: new features or phases, new dependencies, services or
+     network access beyond this file;
+  3. changes to acceptance criteria, thresholds or design / build rules
+     that alter accepted outputs (P, Mawson Lakes, published data), or
+     that weaken a check;
+  4. data safety: publishing plan-derived or PDF-traced data, raw inputs,
+     anything destructive, push or deploy;
+  5. the same issue failing after two attempts, or a finding that rules
+     out the plan's approach with no in-scope fallback;
+  6. a PLAN.md stop point, or a phase's acceptance criteria met.
+- At a checkpoint: one report (PLAN.md completion format) plus a "Decided
+  without asking" list (decision, why, how to revert). No interim reports
+  between checkpoints.
+
 ## Data and filesystem safety
 - No git stash/pop or other operations that swap working files while a
   build or tile job is running.
@@ -79,9 +105,10 @@
   gitignored. Never publish campus map PDFs or renders of them.
 - data\campus_buildings.geojson is not committed until I confirm the map
   owner's OK for PDF-traced geometry; once published it is ODbL (MS, OSM).
-- Before any commit or push: run the public-repo safety check
-  (credentials, partner data, personal info, files > 5 MB, local paths) and
-  ask me. Ask before creating the GitHub repo or enabling Pages.
+- Public-repo safety check: credentials, partner data, personal info,
+  files > 5 MB, local paths. Local commits: after the public-repo safety
+  check passes, no need to ask. Push / deploy: ask me. Ask before creating
+  the GitHub repo or enabling Pages.
 - No credentials in the repo.
 
 ## Debugging and verification
