@@ -1,0 +1,183 @@
+[
+ {
+  "from": [
+   138.6205,
+   -34.808
+  ],
+  "to": "L2-P2-28",
+  "stepFree": false,
+  "found": true,
+  "seconds": 206.52,
+  "levels": [
+   0,
+   1,
+   2
+  ],
+  "connectors": [
+   "stair_east"
+  ],
+  "steps": false,
+  "length_m": 232.2,
+  "climb_m": 4.47,
+  "descent_m": 0.55
+ },
+ {
+  "from": [
+   138.6205,
+   -34.808
+  ],
+  "to": "L2-P2-28",
+  "stepFree": true,
+  "found": true,
+  "seconds": 322.74,
+  "levels": [
+   0,
+   1,
+   2
+  ],
+  "connectors": [
+   "lift"
+  ],
+  "steps": false,
+  "length_m": 338.8,
+  "climb_m": 4.47,
+  "descent_m": 0.55
+ },
+ {
+  "from": [
+   138.6205,
+   -34.808
+  ],
+  "to": "L3-P3-03",
+  "stepFree": true,
+  "found": false,
+  "message": "No step-free route: the lift serves L1 and L2 only, so L3 can only be reached by stairs."
+ },
+ {
+  "from": "L1-P1-10",
+  "to": [
+   138.6175,
+   -34.807
+  ],
+  "stepFree": false,
+  "found": true,
+  "seconds": 422.03,
+  "levels": [
+   1,
+   0
+  ],
+  "connectors": [],
+  "steps": false,
+  "length_m": 505.8,
+  "climb_m": 1.37,
+  "descent_m": 1.84
+ },
+ {
+  "from": "L3-P3-03",
+  "to": [
+   138.6175,
+   -34.807
+  ],
+  "stepFree": false,
+  "found": true,
+  "seconds": 468.32,
+  "levels": [
+   3,
+   2,
+   1,
+   0
+  ],
+  "connectors": [
+   "stair_central",
+   "stair_east"
+  ],
+  "steps": false,
+  "length_m": 530,
+  "climb_m": 1.37,
+  "descent_m": 9.84
+ },
+ {
+  "from": [
+   138.6175,
+   -34.807
+  ],
+  "to": [
+   138.622,
+   -34.81
+  ],
+  "stepFree": false,
+  "found": true,
+  "seconds": 661.21,
+  "levels": [
+   0
+  ],
+  "connectors": [],
+  "steps": false,
+  "length_m": 791.8,
+  "climb_m": 3.34,
+  "descent_m": 2.17
+ },
+ {
+  "from": [
+   138.6175,
+   -34.807
+  ],
+  "to": [
+   138.622,
+   -34.81
+  ],
+  "stepFree": true,
+  "found": true,
+  "seconds": 661.21,
+  "levels": [
+   0
+  ],
+  "connectors": [],
+  "steps": false,
+  "length_m": 791.8,
+  "climb_m": 3.34,
+  "descent_m": 2.17
+ },
+ {
+  "from": [
+   138.61408,
+   -34.8045
+  ],
+  "to": [
+   138.61403,
+   -34.80466
+  ],
+  "stepFree": false,
+  "found": true,
+  "seconds": 18.5,
+  "levels": [
+   0
+  ],
+  "connectors": [],
+  "steps": true,
+  "length_m": 21.6,
+  "climb_m": 0,
+  "descent_m": 3.11
+ },
+ {
+  "from": [
+   138.61408,
+   -34.8045
+  ],
+  "to": [
+   138.61403,
+   -34.80466
+  ],
+  "stepFree": true,
+  "found": true,
+  "seconds": 138.9,
+  "levels": [
+   0
+  ],
+  "connectors": [],
+  "steps": false,
+  "length_m": 166.5,
+  "climb_m": 1.17,
+  "descent_m": 4.29
+ }
+]

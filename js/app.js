@@ -3,11 +3,14 @@
 // labels and the indoor-available marker; campus view (zoom < 17.5) and building view (>= 17.5: indoor
 // layers and floor rail, other buildings faded), building popups, Enter building, building search; building data
 // full (local) -> public (OSM / MS, published) -> none (Phase 2c). All app campuses with a selector, per-campus
-// map limits (js/limits.js), search and routing within the selected campus only (Phase 2d).
+// map limits (js/limits.js), search and routing within the selected campus only (Phase 2d). Point-to-point
+// routing over P + the outdoor network with an elevation profile at the outdoor_routing campus (Phase 2f).
 import * as maplibregl from '../vendor/maplibre-gl/maplibre-gl.mjs';
 import { basemapStyle, contourLayers } from './basemap.js';
 import { bboxCentre, createLimits, startCampus } from './limits.js';
-import { loadGraph, route } from './router.js';
+import { cutLine, edgeLine, loadGraph, route } from './router.js';
+import { loadMerged, snap, snapFootprint } from './outdoor.js';
+import { PROFILE_KINDS, profileData, renderProfile } from './profile.js';
 import { search, findRoom } from './search.js';
 
 const ROUTE = '#d4007a';
@@ -50,20 +53,38 @@ const campusesJson = await optionalJson('campuses.json');
 const CAMPUSES = new Map((campusesJson?.campuses ?? []).filter((c) => c.enabled !== false).map((c) => [c.id, c]));
 const PILOT = [...CAMPUSES.values()].find((c) => c.pilot)?.id ?? null;
 const TILT_PITCH = 50; // also the max pitch (Phase 2d)
-const graph = loadGraph(graphJson);
+// Phase 2f: the campus with outdoor_routing (Mawson Lakes, with P) routes over graph.json + its outdoor network
+const OUTDOOR = [...CAMPUSES.values()].find((c) => c.outdoor_routing && c.outdoor_graph && c.pilot) ?? null;
+const outdoorJson = OUTDOOR ? await optionalJson(OUTDOOR.outdoor_graph) : null;
+const graph = outdoorJson
+  ? loadMerged(graphJson, outdoorJson, { groundM: OUTDOOR.pilot.ground_m, levels: levelsJson.levels })
+  : loadGraph(graphJson);
+const SNAP_M = 50; // a chosen point farther than this from the network is not used
 const byId = new Map(rooms.map((r) => [r.id, r]));
 const duplicateNumbers = new Set(rooms.map((r) => r.number).filter((n, i, a) => a.indexOf(n) !== i));
 const LEVELS = levelsJson.levels.map((l) => l.level).sort((a, b) => b - a); // top floor first
 
-// from / to: {id, label} for a room or {node, label} for an entrance
+// from / to: {id} a room, {node, label} a graph node (entrance), {at: [lon, lat], label, footprint?, note?} a point
+// (snapped to the outdoor network when routing; footprint: a building without indoor data)
 const state = { level: 1, from: null, to: null, selected: null, stepFree: false, result: null, tilt: false,
   contours: false, buildings: [], campus: CAMPUSES.has(campusesJson?.default) ? campusesJson.default : CAMPUSES.keys().next().value ?? null };
 
 const metres = ([x0, y0], [x1, y1]) => Math.hypot((x1 - x0) * graph.kx, (y1 - y0) * graph.ky);
+const outdoorOn = () => !!outdoorJson && state.campus === OUTDOOR.id;
 const isMobile = () => matchMedia('(max-width: 700px)').matches;
-const padding = () => (isMobile()
-  ? { top: 60, right: 70, left: 20, bottom: $('panel').offsetHeight + 20 }
-  : { top: 60, right: 80, bottom: 60, left: $('panel').offsetWidth + 40 });
+// map padding beside the panel / sheet for fitBounds. MapLibre adds the map's current padding (cur) to it,
+// so clamp the sum to leave >= 80 px of the canvas free (a tall sheet with the profile would otherwise
+// make fitBounds fail on phones)
+const padding = (cur = { top: 0, right: 0, bottom: 0, left: 0 }) => {
+  const p = isMobile()
+    ? { top: 60, right: 70, left: 20, bottom: $('panel').offsetHeight + 20 }
+    : { top: 60, right: 80, bottom: 60, left: $('panel').offsetWidth + 40 };
+  const el = $('map'), h = (el.clientHeight || innerHeight) - cur.top - cur.bottom,
+    w = (el.clientWidth || innerWidth) - cur.left - cur.right;
+  if (p.top + p.bottom > h - 80) { p.top = Math.min(p.top, Math.max(0, (h - 80) / 2)); p.bottom = Math.max(0, h - 80 - p.top); }
+  if (p.left + p.right > w - 80) { p.right = Math.min(p.right, Math.max(0, (w - 80) / 2)); p.left = Math.max(0, w - 80 - p.right); }
+  return p;
+};
 const roomLabel = (r) => `${r.number}${r.name ? ` ${r.name.toLowerCase()}` : ''}`;
 
 // ---------- map ----------
@@ -78,7 +99,7 @@ const map = new maplibregl.Map({
   attributionControl: { compact: true, customAttribution: '<a href="#about" class="about-link">Data &amp; attribution</a>' },
 });
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
-window.campusnav = { map, state }; // handle for debugging and checks
+window.campusnav = { map, state, graph }; // handle for debugging and checks
 
 const empty = { type: 'FeatureCollection', features: [] };
 const onLevel = () => ['==', ['get', 'level'], state.level];
@@ -94,7 +115,7 @@ map.on('load', () => {
   map.addSource('rooms', { type: 'geojson', data: dataUrl('rooms.geojson') });
   // no tile simplification: simplified many-holed wall polygons triangulate wrongly below zoom ~18.5
   map.addSource('walls', { type: 'geojson', data: dataUrl('walls.geojson'), tolerance: 0 });
-  for (const id of ['route', 'ends', 'me', 'contours']) map.addSource(id, { type: 'geojson', data: empty });
+  for (const id of ['route', 'ends', 'me', 'contours', 'walk-net', 'profile-pt']) map.addSource(id, { type: 'geojson', data: empty });
   map.addSource('campus-bldg', { type: 'geojson', data: empty,
     attribution: 'Buildings © OpenStreetMap contributors, Microsoft Building Footprints (ODbL)' });
   for (const l of contourLayers()) add({ ...l, layout: { ...l.layout, visibility: 'none' } });
@@ -123,6 +144,14 @@ map.on('load', () => {
   add({ id: 'walls-3d', minzoom: INDOOR_SWITCH_ZOOM, type: 'fill-extrusion', source: 'walls', layout: { visibility: 'none' },
     paint: { 'fill-extrusion-color': '#8d929b', 'fill-extrusion-height': WALL_HEIGHT_M, 'fill-extrusion-opacity': 0.9 } });
   add({ id: 'room-hl', minzoom: INDOOR_SWITCH_ZOOM, type: 'line', source: 'rooms', paint: { 'line-width': 3, 'line-color': '#222' } });
+  // outdoor walking network (Phase 2f): shown while choosing a point on the map
+  add({ id: 'walk-net', type: 'line', source: 'walk-net', layout: { visibility: 'none', 'line-cap': 'round' },
+    paint: { 'line-color': '#2e7d32', 'line-width': ['match', ['get', 'kind'], 'steps', 3.5, 1.6], 'line-opacity': 0.75 } });
+  if (outdoorJson) {
+    map.getSource('walk-net').setData({ type: 'FeatureCollection', features: outdoorJson.geom.map((g, i) => ({
+      type: 'Feature', properties: { kind: outdoorJson.edges[i][4] },
+      geometry: { type: 'LineString', coordinates: g.map(([x, y]) => [x, y]) } })) });
+  }
   add({ id: 'route-other', type: 'line', source: 'route', layout: { 'line-cap': 'round' },
     paint: { 'line-color': ROUTE, 'line-width': 3, 'line-opacity': 0.35, 'line-dasharray': [1.5, 1.5] } });
   add({ id: 'route-casing', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' },
@@ -145,8 +174,11 @@ map.on('load', () => {
   } });
   map.addLayer({ id: 'me', type: 'circle', source: 'me', paint: {
     'circle-radius': 8, 'circle-color': '#1a73e8', 'circle-stroke-width': 3, 'circle-stroke-color': '#ffffff' } });
+  map.addLayer({ id: 'profile-pt', type: 'circle', source: 'profile-pt', paint: {
+    'circle-radius': 6, 'circle-color': '#222222', 'circle-stroke-width': 2, 'circle-stroke-color': '#ffffff' } });
 
   map.on('click', 'rooms-fill', (e) => {
+    if (state.choosing) return;
     const room = byId.get(e.features[0].properties.room_id);
     if (room) openCard(room, e.lngLat);
   });
@@ -154,6 +186,7 @@ map.on('load', () => {
   map.on('mouseleave', 'rooms-fill', () => { map.getCanvas().style.cursor = ''; });
   for (const id of ['campus-bldg-3d', 'campus-bldg-indoor']) {
     map.on('click', id, (e) => {
+      if (state.choosing) return;
       if (map.queryRenderedFeatures(e.point, { layers: ['rooms-fill'] }).length) return; // rooms first
       openBuilding(e.features[0].properties, e.lngLat);
     });
@@ -161,6 +194,16 @@ map.on('load', () => {
     map.on('mouseleave', id, () => { map.getCanvas().style.cursor = ''; });
   }
   map.on('zoom', updateLabels);
+  // Phase 2f: choose on map (next click), right-click / long-press menu "Route from here / to here"
+  map.on('click', (e) => {
+    if (!state.choosing) return;
+    const which = state.choosing;
+    endChoose();
+    setPoint(which, e.lngLat);
+  });
+  map.on('contextmenu', (e) => openPointMenu(e.lngLat));
+  map.on('click', () => { if (Date.now() - menuAt > 700) pmenu.remove(); });
+  onLongPress(openPointMenu);
   // compact attribution: MapLibre opens it on load; folded on every screen size (the (i) button, a <summary>
   // reachable by keyboard, opens it with the Data & attribution link)
   map.once('idle', () => document.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show'));
@@ -191,6 +234,8 @@ function initCampus() {
 }
 
 function clearTrip() {
+  endChoose();
+  pmenu.remove();
   state.from = null;
   state.to = null;
   state.selected = null;
@@ -218,6 +263,8 @@ async function setCampus(id, { move }) {
   if (state.campus !== id) return; // switched again meanwhile
   map.getSource('contours').setData(contours ?? empty);
   map.getSource('campus-bldg').setData(buildings ?? empty);
+  state.bldgData = buildings;
+  for (const k of ['from', 'to']) $(`${k}-pick`).hidden = !outdoorOn();
   state.campusData = { contours: !!contours, buildings: full ? 'full' : buildings ? 'public' : 'none' };
   const named = (p) => (full ? { code: p.bldg_no ?? '', name: p.bldg_name ?? '' } : { code: '', name: p.osm_name ?? '' });
   state.buildings = (buildings?.features ?? []).map((f) => ({ kind: 'building', ...named(f.properties),
@@ -225,7 +272,7 @@ async function setCampus(id, { move }) {
   applyTerrain();
   const u = new URL(location.href);
   if (id === campusesJson.default) u.searchParams.delete('campus'); else u.searchParams.set('campus', id);
-  history.replaceState(null, '', u);
+  history.replaceState(null, '', u.href.replace(/%2C/gi, ',')); // readable lat,lng (Phase 2f)
 }
 
 // ---------- floors ----------
@@ -237,11 +284,13 @@ function setLevel(level) {
 function applyLevel() {
   if (!map.getLayer('rooms-fill')) return; // before map load
   const f = onLevel();
-  for (const id of ['outline-fill', 'outline-line', 'rooms-fill', 'rooms-line', 'walls-flat', 'walls-3d',
-    'route-casing', 'route-active']) map.setFilter(id, f);
-  map.setFilter('route-other', ['!=', ['get', 'level'], state.level]);
+  for (const id of ['outline-fill', 'outline-line', 'rooms-fill', 'rooms-line', 'walls-flat', 'walls-3d']) map.setFilter(id, f);
+  // route parts on the active floor and outdoors (level 0) are drawn active, other floors dashed
+  const active = ['any', f, ['==', ['get', 'level'], 0]];
+  for (const id of ['route-casing', 'route-active']) map.setFilter(id, active);
+  map.setFilter('route-other', ['!', active]);
   for (const [prop, on, off] of [['circle-opacity', 1, 0.35], ['circle-stroke-opacity', 1, 0.35]]) {
-    map.setPaintProperty('ends', prop, ['case', f, on, off]);
+    map.setPaintProperty('ends', prop, ['case', active, on, off]);
   }
   const ids = [state.from?.id, state.to?.id, state.selected].filter(Boolean);
   map.setFilter('room-hl', ['all', f, ['in', ['get', 'room_id'], ['literal', ids]]]);
@@ -338,7 +387,7 @@ const visibleOffset = () => { const p = padding(); return [(p.left - p.right) / 
 // P fully in the visible map, at most BUILDING_ZOOM (phones: a little less, so P is not cut off)
 function enterBuilding() {
   bpopup?.remove();
-  map.fitBounds(levelsJson.bounds, { padding: padding(), maxZoom: BUILDING_ZOOM, duration: 800 });
+  map.fitBounds(levelsJson.bounds, { padding: padding(map.getPadding()), maxZoom: BUILDING_ZOOM, duration: 800 });
 }
 
 function centre(g) { // bbox centre of a (Multi)Polygon's outer rings
@@ -406,8 +455,9 @@ function setEnd(which, place, { quiet = false } = {}) {
 }
 
 function update() {
-  $('from-label').textContent = state.from ? placeLabel(state.from) : 'Search, tap a room, or use my location';
-  $('to-label').textContent = state.to ? placeLabel(state.to) : 'Search or tap a room';
+  $('from-label').textContent = state.from ? placeLabel(state.from)
+    : outdoorOn() ? 'Search, tap a room, choose on map, or use my location' : 'Search, tap a room, or use my location';
+  $('to-label').textContent = state.to ? placeLabel(state.to) : outdoorOn() ? 'Search, tap a room or choose on map' : 'Search or tap a room';
   $('from-label').classList.toggle('muted', !state.from);
   $('to-label').classList.toggle('muted', !state.to);
   $('from-clear').hidden = !state.from;
@@ -417,15 +467,30 @@ function update() {
   syncUrl();
 }
 
+// route argument of a place: room id, node index, or the point snapped to the outdoor network (null: too far)
+function routeArg(p) {
+  if (p.id) return p.id;
+  if (p.node !== undefined) return p.node;
+  if (!outdoorJson) return null;
+  const opts = { maxM: SNAP_M, stepFree: state.stepFree };
+  return p.footprint ? snapFootprint(graph, p.footprint, opts) : snap(graph, p.at[0], p.at[1], opts);
+}
+
 function computeRoute() {
   state.result = null;
   $('route').hidden = true;
   map.getSource('route')?.setData(empty);
   map.getSource('ends')?.setData(empty);
+  map.getSource('profile-pt')?.setData(empty);
   if (state.from && state.to) {
-    const r = route(graph, state.from.node ?? state.from.id, state.to.id, { stepFree: state.stepFree });
-    state.result = r;
-    if (r.found) drawRoute(r); else showMessage(r.message, 'warn');
+    const a = routeArg(state.from), b = routeArg(state.to);
+    if (a == null || b == null) {
+      showMessage(`No path within ${SNAP_M} m of the chosen point. Choose a point nearer a path.`, 'warn');
+    } else {
+      const r = route(graph, a, b, { stepFree: state.stepFree });
+      state.result = r;
+      if (r.found) drawRoute(r); else showMessage(r.message, 'warn');
+    }
   }
   applyLevel();
 }
@@ -446,32 +511,70 @@ function drawRoute(r) {
     type: 'Feature', properties: { role, level: c[2] }, geometry: { type: 'Point', coordinates: [c[0], c[1]] } })) });
 
   const steps = buildSteps(r);
-  const walk = steps.reduce((sum, s) => sum + (s.metres || 0), 0);
+  const prof = Number.isFinite(r.coords[0][3]) ? profileData(graph, r) : null;
+  const walk = prof?.length ?? steps.reduce((sum, s) => sum + (s.metres || 0), 0);
   $('summary').textContent = `About ${formatTime(r.seconds)} · ${Math.round(walk)} m walking`
     + `${state.stepFree ? ' · step-free' : ''}`;
   $('steps').innerHTML = steps.map((s, i) => `<li data-i="${i}" data-level="${s.level}"
     class="${s.floorChange ? 'floor' : ''}">${esc(s.text)}</li>`).join('');
   $('route').hidden = false;
-  setLevel(first[2]);
+  renderRouteProfile(prof);
+  const firstIn = r.coords.find((c) => c[2] > 0);
+  setLevel(firstIn ? firstIn[2] : state.level);
   const b = new maplibregl.LngLatBounds();
   r.coords.forEach(([x, y]) => b.extend([x, y]));
-  map.fitBounds(b, { padding: padding(), maxZoom: 20, duration: 600 });
+  map.fitBounds(b, { padding: padding(map.getPadding()), maxZoom: 20, duration: 600 });
 }
 
+// steps from the route pieces: walking runs (outside / on a floor), stairs and lift, entering / leaving P
 function buildSteps(r) {
-  const steps = [{ text: `Start at ${placeLabel(state.from)} (L${r.coords[0][2]})`, level: r.coords[0][2] }];
-  let dist = 0, v = 0;
-  for (let i = 1; i < r.coords.length; i++) {
-    const a = r.coords[i - 1], b = r.coords[i];
-    if (a[2] === b[2]) { dist += metres(a, b); continue; }
-    const name = CONNECTOR_NAMES[r.vertical[v++].via] ?? 'stairs';
-    if (dist > 0) steps.push({ text: `Walk about ${roundTo5(dist)} m to the ${name}`, level: a[2], metres: dist });
-    steps.push({ text: `Take the ${name} ${b[2] > a[2] ? 'up' : 'down'} to L${b[2]}`, level: b[2], floorChange: true });
-    dist = 0;
+  const start = r.coords[0][2];
+  const steps = [{ text: `Start at ${placeLabel(state.from)}${start > 0 ? ` (L${start})` : ''}`, level: start }];
+  const runs = [];
+  for (const p of r.pieces) {
+    const cs = cutLine(graph, edgeLine(graph, p.edge), p.a, p.b);
+    const lvA = cs[0][2], lvB = cs[cs.length - 1][2];
+    const type = graph.connectors[p.kind] ? 'conn' : p.kind === 'entrance' ? 'door' : lvA === 0 ? 'out' : 'in';
+    let m = 0;
+    for (let k = 1; k < cs.length; k++) m += metres(cs[k - 1], cs[k]);
+    const last = runs[runs.length - 1];
+    if (last && last.type === type && (type === 'out' || (type === 'in' && last.level === lvA))) {
+      last.m += m;
+      last.steps ||= p.kind === 'steps';
+      continue;
+    }
+    runs.push({ type, m, level: lvA, to: lvB, via: p.kind, steps: p.kind === 'steps' });
   }
-  const end = r.coords[r.coords.length - 1][2];
-  steps.push({ text: `Walk about ${roundTo5(dist)} m to ${placeLabel(state.to)}`, level: end, metres: dist });
+  runs.forEach((run, i) => {
+    const next = runs[i + 1];
+    if (run.type === 'conn') {
+      const name = CONNECTOR_NAMES[run.via] ?? 'stairs';
+      steps.push({ text: `Take the ${name} ${run.to > run.level ? 'up' : 'down'} to L${run.to}`, level: run.to, floorChange: true });
+    } else if (run.type === 'door') {
+      steps.push(run.to > 0 ? { text: `Enter P Building (L${run.to})`, level: run.to, floorChange: true }
+        : { text: 'Leave P Building', level: 0, floorChange: true });
+    } else if (run.m > 0 || !next) {
+      const target = !next ? placeLabel(state.to) : next.type === 'conn' ? `the ${CONNECTOR_NAMES[next.via] ?? 'stairs'}`
+        : next.type === 'door' ? (run.type === 'out' ? 'the P Building entrance' : 'the exit') : '';
+      steps.push({ text: `Walk about ${roundTo5(run.m)} m${run.type === 'out' ? ' outside' : ''}${run.steps ? ' (with steps)' : ''}`
+        + `${target ? ` to ${target}` : ''}`, level: run.level, metres: run.m });
+    }
+  });
+  if (!runs.length || runs[runs.length - 1].type === 'conn' || runs[runs.length - 1].type === 'door') {
+    steps.push({ text: `Arrive at ${placeLabel(state.to)}`, level: r.coords[r.coords.length - 1][2], metres: 0 });
+  }
   return steps;
+}
+
+// elevation profile below the steps (Phase 2f): hover / tap moves a marker on the route
+function renderRouteProfile(prof) {
+  $('profile').hidden = !prof;
+  if (!prof) return;
+  $('profile-totals').textContent = `↑ ${prof.climb.toFixed(1)} m · ↓ ${prof.descent.toFixed(1)} m`;
+  renderProfile($('profile-svg'), prof, { width: 320, height: 120, onHover: (p) => map.getSource('profile-pt').setData(p
+    ? { type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [p.lon, p.lat] } } : empty) });
+  const kinds = [...new Set(prof.pts.map((p) => p.seg))].filter((k) => k !== 'start');
+  $('profile-legend').innerHTML = kinds.map((k) => `<span><i style="background:${PROFILE_KINDS[k]}"></i>${k}</span>`).join('');
 }
 const roundTo5 = (m) => Math.max(5, Math.round(m / 5) * 5);
 const formatTime = (s) => (s < 60 ? `${Math.max(1, Math.round(s))} s` : `${Math.round(s / 60)} min`);
@@ -479,8 +582,8 @@ const formatTime = (s) => (s < 60 ? `${Math.max(1, Math.round(s))} s` : `${Math.
 function renderStrip() {
   const r = state.result;
   if (!r?.found) { $('strip').innerHTML = ''; return; }
-  $('strip').innerHTML = r.levels.map((l) => `<button type="button" data-level="${l}"
-    class="${l === state.level ? 'active' : ''}">L${l}</button>`).join('<span class="arrow">→</span>');
+  $('strip').innerHTML = r.levels.map((l) => (l === 0 ? '<span class="outside">outside</span>' : `<button type="button" data-level="${l}"
+    class="${l === state.level ? 'active' : ''}">L${l}</button>`)).join('<span class="arrow">→</span>');
   for (const li of $('steps').children) li.classList.toggle('current', Number(li.dataset.level) === state.level);
 }
 $('strip').addEventListener('click', (e) => {
@@ -489,19 +592,127 @@ $('strip').addEventListener('click', (e) => {
 });
 $('steps').addEventListener('click', (e) => {
   const li = e.target.closest('li');
-  if (li) setLevel(Number(li.dataset.level));
+  if (li && Number(li.dataset.level) > 0) setLevel(Number(li.dataset.level));
 });
 
 $('from-clear').onclick = () => setEnd('from', null);
 $('to-clear').onclick = () => setEnd('to', null);
 $('swap').onclick = () => {
-  if (state.to && !state.to.id) return;
-  if (state.from && !state.from.id) { showMessage('An entrance from your location can only be a start point.', 'warn'); return; }
   [state.from, state.to] = [state.to, state.from];
   showMessage('');
   update();
 };
 $('stepfree').onchange = (e) => { state.stepFree = e.target.checked; showMessage(''); update(); };
+
+// ---------- any point as From / To (Phase 2f) ----------
+function startChoose(which) {
+  if (!outdoorOn()) return;
+  pmenu.remove();
+  state.choosing = which;
+  map.getCanvas().style.cursor = 'crosshair';
+  map.setLayoutProperty('walk-net', 'visibility', 'visible');
+  for (const k of ['from', 'to']) $(`${k}-pick`).setAttribute('aria-pressed', k === which);
+  showMessage(`${isMobile() ? 'Tap' : 'Click'} the map to set the ${which === 'from' ? 'start' : 'destination'} (paths in green; Esc cancels).`);
+  if (isMobile()) $('panel').classList.remove('open');
+}
+function endChoose() {
+  if (!state.choosing) return;
+  state.choosing = null;
+  map.getCanvas().style.cursor = '';
+  map.setLayoutProperty('walk-net', 'visibility', 'none');
+  for (const k of ['from', 'to']) $(`${k}-pick`).setAttribute('aria-pressed', 'false');
+}
+$('from-pick').onclick = () => (state.choosing === 'from' ? (endChoose(), showMessage('')) : startChoose('from'));
+$('to-pick').onclick = () => (state.choosing === 'to' ? (endChoose(), showMessage('')) : startChoose('to'));
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && state.choosing) { endChoose(); showMessage(''); } });
+
+// closed on map clicks by hand: the click that ends a long-press must not close it
+const pmenu = new maplibregl.Popup({ closeButton: true, closeOnClick: false, maxWidth: '240px', offset: 4 });
+let menuAt = 0;
+function openPointMenu(lngLat) {
+  if (!outdoorOn() || Date.now() - menuAt < 800) return; // long-press may also fire contextmenu
+  menuAt = Date.now();
+  popup.remove();
+  bpopup?.remove();
+  const el = document.createElement('div');
+  el.className = 'card pmenu';
+  el.innerHTML = `<div class="btns"><button class="start" type="button">Route from here</button>
+    <button class="go" type="button">Route to here</button></div>`;
+  el.querySelector('.start').onclick = () => { pmenu.remove(); setPoint('from', lngLat); };
+  el.querySelector('.go').onclick = () => { pmenu.remove(); setPoint('to', lngLat); };
+  pmenu.setLngLat(lngLat).setDOMContent(el).addTo(map);
+}
+// touch long-press (550 ms, finger still): the same menu
+function onLongPress(cb) {
+  const c = map.getCanvasContainer();
+  let timer = null, x0 = 0, y0 = 0;
+  c.addEventListener('touchstart', (e) => {
+    clearTimeout(timer);
+    if (e.touches.length !== 1) return;
+    x0 = e.touches[0].clientX; y0 = e.touches[0].clientY;
+    timer = setTimeout(() => { const r = c.getBoundingClientRect(); cb(map.unproject([x0 - r.left, y0 - r.top])); }, 550);
+  }, { passive: true });
+  c.addEventListener('touchmove', (e) => {
+    if (Math.hypot(e.touches[0].clientX - x0, e.touches[0].clientY - y0) > 10) clearTimeout(timer);
+  }, { passive: true });
+  for (const ev of ['touchend', 'touchcancel']) c.addEventListener(ev, () => clearTimeout(timer));
+}
+
+let roomsGeo = null;
+// place at a map point: inside P the room under it on the active floor (else the nearest point of that floor);
+// inside another building its OSM entrance if mapped, else the network point nearest its footprint; else the point
+async function placeAt({ lng, lat }) {
+  if (insideOutline(lng, lat)) {
+    roomsGeo ??= await fetch(dataUrl('rooms.geojson')).then((r) => r.json());
+    const f = roomsGeo.features.find((x) => x.properties.level === state.level && insidePolygon(x.geometry, lng, lat));
+    if (f && byId.has(f.properties.room_id)) return { id: f.properties.room_id };
+    let best = -1, bd = Infinity;
+    for (let i = 0; i < (graph.outdoor?.node0 ?? graph.n); i++) {
+      const d = graph.level[i] === state.level ? metres([lng, lat], [graph.lon[i], graph.lat[i]]) : Infinity;
+      if (d < bd) { bd = d; best = i; }
+    }
+    return { node: best, label: `P Building, L${state.level}`, at: [lng, lat] };
+  }
+  const bf = state.bldgData?.features.find((f) => !f.properties.has_indoor && insidePolygon(f.geometry, lng, lat));
+  if (bf) {
+    const p = bf.properties, name = (isPublic(p) ? p.osm_name : p.bldg_no || p.bldg_name) || 'Building';
+    const ents = (graph.outdoor?.entrances ?? []).filter((e) => metresToPolygon(bf.geometry, e.lon, e.lat) <= 3)
+      .sort((a, b) => metres([lng, lat], [a.lon, a.lat]) - metres([lng, lat], [b.lon, b.lat]));
+    if (ents.length) {
+      return { node: ents[0].node, label: `${name} (entrance)`, at: [lng, lat],
+        note: `${name}: indoor map not available; the route uses its mapped entrance.` };
+    }
+    return { at: [lng, lat], footprint: bf.geometry, label: name,
+      note: `${name}: indoor map not available; the route uses the nearest path outside it.` };
+  }
+  return { at: [lng, lat], label: 'Point on the map' };
+}
+
+async function setPoint(which, lngLat) {
+  if (!outdoorOn()) return;
+  const place = await placeAt(lngLat);
+  if (!place.id && place.node === undefined && routeArg(place) == null) {
+    showMessage(`No path within ${SNAP_M} m of this point. Choose a point nearer a path.`, 'warn');
+    return;
+  }
+  showMessage(place.note ?? '');
+  setEnd(which, place, { quiet: true });
+}
+
+function metresToPolygon(g, lon, lat) {
+  let best = Infinity;
+  for (const poly of (g.type === 'Polygon' ? [g.coordinates] : g.coordinates)) {
+    for (const ring of poly) {
+      for (let i = 1; i < ring.length; i++) {
+        const ax = (ring[i - 1][0] - lon) * graph.kx, ay = (ring[i - 1][1] - lat) * graph.ky;
+        const dx = (ring[i][0] - ring[i - 1][0]) * graph.kx, dy = (ring[i][1] - ring[i - 1][1]) * graph.ky;
+        const l2 = dx * dx + dy * dy, u = l2 > 0 ? Math.min(1, Math.max(0, -(ax * dx + ay * dy) / l2)) : 0;
+        best = Math.min(best, Math.hypot(ax + u * dx, ay + u * dy));
+      }
+    }
+  }
+  return best;
+}
 
 function showMessage(text, kind = 'info', action = null) {
   const m = $('message');
@@ -518,32 +729,41 @@ function showMessage(text, kind = 'info', action = null) {
   }
 }
 
-// ---------- URL deep links: ?from=P1-70&to=P2-28&stepfree=1 ----------
+// ---------- URL deep links: ?from=P1-70&to=P2-28&stepfree=1; points ?from=lat,lng (Phase 2f) ----------
+const COORD = /^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/;
+function urlPlace(v) {
+  const m = v ? COORD.exec(v) : null;
+  if (m && outdoorJson) return { at: [Number(m[2]), Number(m[1])], label: `Point ${Number(m[1]).toFixed(5)}, ${Number(m[2]).toFixed(5)}` };
+  const r = findRoom(rooms, v);
+  return r ? { id: r.id } : null;
+}
 function initFromUrl() {
   const p = new URLSearchParams(location.search);
-  const from = findRoom(rooms, p.get('from')), to = findRoom(rooms, p.get('to'));
+  const from = urlPlace(p.get('from')), to = urlPlace(p.get('to'));
   state.stepFree = ['1', 'true', 'yes'].includes((p.get('stepfree') || '').toLowerCase());
-  state.from = from ? { id: from.id } : null;
-  state.to = to ? { id: to.id } : null;
-  const unknown = ['from', 'to'].filter((k) => p.get(k) && !findRoom(rooms, p.get(k)));
+  state.from = from;
+  state.to = to;
+  const unknown = ['from', 'to'].filter((k) => p.get(k) && !urlPlace(p.get(k)));
   update();
-  if (unknown.length) showMessage(`Room not found: ${unknown.map((k) => p.get(k)).join(', ')}`, 'warn');
+  if (unknown.length) showMessage(`Room or point not found: ${unknown.map((k) => p.get(k)).join(', ')}`, 'warn');
   const only = from && !to ? from : !from && to ? to : null;
-  if (only) {
-    setLevel(only.level);
-    map.flyTo({ center: [only.lon, only.lat], zoom: 19.3, padding: padding(), duration: 0 });
-  }
+  if (only?.id) {
+    const room = byId.get(only.id);
+    setLevel(room.level);
+    map.flyTo({ center: [room.lon, room.lat], zoom: 19.3, padding: padding(), duration: 0 });
+  } else if (only?.at) map.flyTo({ center: only.at, zoom: 18, padding: padding(), duration: 0 });
 }
 
 function syncUrl() {
   const u = new URL(location.href);
   for (const k of ['from', 'to']) {
-    const id = state[k]?.id;
+    const id = state[k]?.id, at = state[k]?.at;
     if (id) u.searchParams.set(k, duplicateNumbers.has(byId.get(id).number) ? id : byId.get(id).number);
+    else if (at) u.searchParams.set(k, `${at[1].toFixed(6)},${at[0].toFixed(6)}`);
     else u.searchParams.delete(k);
   }
   if (state.stepFree) u.searchParams.set('stepfree', '1'); else u.searchParams.delete('stepfree');
-  history.replaceState(null, '', u);
+  history.replaceState(null, '', u.href.replace(/%2C/gi, ',')); // readable lat,lng
 }
 
 // ---------- use my location (outdoors) ----------
@@ -585,6 +805,13 @@ async function onPosition(pos) {
   }
   if (insideOutline(lon, lat)) {
     showMessage('You seem to be inside the building, where GPS is unreliable. Choose a start point by search or by tapping a room.', 'warn');
+    return;
+  }
+  if (outdoorOn()) { // Phase 2f: start at your position on the walking network
+    const s = snap(graph, lon, lat, { maxM: SNAP_M, stepFree: state.stepFree });
+    if (!s) { showMessage(`No path within ${SNAP_M} m of your location. Choose a start point on the map instead.`, 'warn'); return; }
+    setEnd('from', { at: [lon, lat], label: 'Your location' }, { quiet: true });
+    showMessage(`Starting from your location (±${Math.round(accuracy)} m, ${Math.round(s.dist)} m from the nearest path).`);
     return;
   }
   const entrances = graph.entrances.filter((n) => graph.level[n] === 1);

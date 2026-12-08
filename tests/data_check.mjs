@@ -149,6 +149,29 @@ check('campuses.json: aoi_bbox inside bbox for every campus', cs.every((c) => Ar
 check('campuses.json: terrain_3d only for CITY_EAST and WAITE (Phase 2e)',
   cs.filter((c) => c.terrain_3d === true).map((c) => c.id).sort().join() === 'CITY_EAST,WAITE');
 
+// Phase 2f: outdoor walking network (ODbL) only where outdoor_routing (MAWSON_LAKES); fields, size, z, connectors
+check('campuses.json: outdoor_routing only for MAWSON_LAKES (Phase 2f)',
+  cs.filter((c) => c.outdoor_routing === true).map((c) => c.id).join() === 'MAWSON_LAKES'
+  && cs.every((c) => !!c.outdoor_graph === (c.outdoor_routing === true)));
+for (const c of cs.filter((x) => x.outdoor_routing)) {
+  let og = null, size = 0;
+  try { size = statSync(file(c.outdoor_graph)).size; og = JSON.parse(readFileSync(file(c.outdoor_graph), 'utf8')); } catch { /* below */ }
+  if (!og) { check(`${c.outdoor_graph}: present and parses`, false); continue; }
+  const n = og.nodes.length, [w, s, e, nn] = c.bbox, pad = 0.004;
+  const kinds = new Set(og.edges.map((x) => x[4]));
+  const okEdges = og.edges.every(([a, b, cost, sec, k], i) => a >= 0 && a < n && b >= 0 && b < n && cost > 0 && sec >= 0
+    && og.geom[i]?.length >= 2 && ['walk', 'steps', 'entrance'].includes(k));
+  const vs = og.geom.flat();
+  const okGeom = vs.every(([x, y, z]) => x > w - pad && x < e + pad && y > s - pad && y < nn + pad && Number.isFinite(z) && z > -20 && z < 200);
+  check(`${c.outdoor_graph}: fields, edges (walk / steps / entrance) with geometry, z (m AHD) per vertex, in the bbox, < 2 MB`,
+    og.node_fields.join() === 'lon,lat,z' && og.edge_fields.join() === 'source,target,cost,seconds,kind'
+    && og.geom.length === og.edges.length && okEdges && okGeom && /ODbL/.test(og.source) && size < 2 * 1024 * 1024,
+    `${n} nodes, ${og.edges.length} edges, ${vs.length} vertices, kinds ${[...kinds].join('/')}, ${(size / 1024).toFixed(0)} kB`);
+  const lens = og.connectors.map((x) => x.length_m);
+  check(`${c.outdoor_graph}: ${lens.length} P entrance connectors, each <= 30 m`, lens.length === 5 && lens.every((l) => l <= 30),
+    lens.join(', ') + ' m');
+}
+
 for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}${r.detail ? `  [${r.detail}]` : ''}`);
 const failed = results.filter((r) => !r.ok).length;
 console.log(`data_check: ${results.length - failed}/${results.length} passed`);

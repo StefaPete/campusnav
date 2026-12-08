@@ -1,7 +1,7 @@
 // Live-site check of the published app (GitHub Pages) in headless Chrome via CDP, P Building and all six campuses
 // (Phase 2d: public data, min zoom, clamp). Read-only; run on
 // demand after a push (not part of verify.ps1). Expects the public variant: no full buildings.geojson (404).
-//   node tests/live_check.mjs [site URL, default the Pages URL] [screenshot dir, default gis/footprints/qa/app/p2e_live/ (gitignored)]
+//   node tests/live_check.mjs [site URL, default the Pages URL] [screenshot dir, default gis/footprints/qa/app/live_latest/ (gitignored)]
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,7 +11,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { bboxCentre, minZoomFor } from '../js/limits.js';
 
 const BASE = process.argv[2] ?? 'https://stefapete.github.io/campusnav/';
-const SHOTS = process.argv[3] ?? fileURLToPath(new URL('../gis/footprints/qa/app/p2e_live/', import.meta.url)); // gitignored
+const SHOTS = process.argv[3] ?? fileURLToPath(new URL('../gis/footprints/qa/app/live_latest/', import.meta.url)); // gitignored
 mkdirSync(SHOTS, { recursive: true });
 const ORIGIN = new URL(BASE).origin;
 const chrome = [process.env.CHROME_PATH,

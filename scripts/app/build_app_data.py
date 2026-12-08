@@ -23,6 +23,8 @@ Steps (--steps, default all):
             < overlap_keep_min_share / _m2 remains), each change in the QA report
             Phase 2e (buildings.roof_ahd_campuses): roof_ahd = max DEM inside + displayed height and
             ground_ctr_m = DEM at MapLibre's centroid (the app extrudes roof_ahd - ground_ctr_m on 3D terrain)
+  outdoor   Phase 2f (build_outdoor.py): OSM walking network with DEM z per vertex for campuses with
+            outdoor_routing -> data/campus/<ID>/outdoor_graph.json (ODbL)
   campuses  data/campuses.json (switcher: name, centre, bbox (aoi_dem: centre limit), aoi_bbox (AOI
             outline: min zoom), contour interval, DEM coverage, P
             z_offset_m = ground_m(P) - L1 z_floor, 0 since Phase 2c), data/dem_coverage.geojson (region ∩ DEM per campus: where
@@ -52,11 +54,12 @@ from shapely.geometry import box, mapping
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "footprints"))
+sys.path.insert(0, str(HERE))
 from fpcommon import aoi_path, dem_coverage, dem_tiles, load_cfg  # noqa: E402
 from s01_aoi import dem_extent  # noqa: E402
 
 log = logging.getLogger("app")
-STEPS = ["regions", "basemap", "terrain", "contours", "buildings", "campuses"]
+STEPS = ["regions", "basemap", "terrain", "contours", "buildings", "outdoor", "campuses"]
 WM = 20037508.342789244
 
 
@@ -549,6 +552,23 @@ def buildings(cfg, R):
     (scratch(cfg) / "buildings_ground.json").write_text(json.dumps(summ, indent=1), encoding="utf-8")
 
 
+# --------------------------------------------------------------------------- outdoor network (Phase 2f)
+def outdoor(cfg, R):
+    """build_outdoor.py per campus with outdoor_routing; P entrances (graph.json, level 1) on the pilot campus."""
+    from build_outdoor import build
+    g = json.loads((cfg["data_dir"] / "graph.json").read_text(encoding="utf-8"))
+    ents = [g["nodes"][i][:2] for i in g["entrances"] if g["nodes"][i][2] == 1]
+    summ = {}
+    for r in R.itertuples():
+        if not cfg.get("outdoor_routing", {}).get(r.campus_id):
+            continue
+        bbox = gpd.GeoSeries([r.geometry], crs=7854).to_crs(4326).total_bounds
+        summ[r.campus_id] = {}
+        build(cfg, r.campus_id, bbox, cfg["data_dir"], scratch(cfg), ents if r.campus_id == "MAWSON_LAKES" else [],
+              summ[r.campus_id])
+    (scratch(cfg) / "outdoor_summary.json").write_text(json.dumps(summ, indent=1), encoding="utf-8")
+
+
 # --------------------------------------------------------------------------- campuses + QA
 def p_ground(cfg):
     """median DEM (AHD) inside the P Building L1 outline (data/levels.json)."""
@@ -586,9 +606,12 @@ def campuses(cfg, R):
              "contour_interval_m": cfg["contours"]["interval_m"][r.campus_id],
              "enabled": r.campus_id in cfg["enabled_campuses"],
              "terrain_3d": cfg.get("terrain_3d", {}).get(r.campus_id, False),
+             "outdoor_routing": cfg.get("outdoor_routing", {}).get(r.campus_id, False),
              "buildings": f"campus/{r.campus_id}/buildings.geojson",
              "buildings_public": f"campus/{r.campus_id}/buildings_public.geojson",
              "contours": f"campus/{r.campus_id}/contours.geojson"}
+        if e["outdoor_routing"]:
+            e["outdoor_graph"] = f"campus/{r.campus_id}/outdoor_graph.json"
         if r.campus_id == "MAWSON_LAKES":
             e["pilot"] = {"building": "P", "ground_m": pg, "z_offset_m": None if pg is None else round(pg - z1, 2),
                           "note": "pilot floor heights (levels.json z_floor, L1 = 0) are not AHD: "
@@ -654,6 +677,17 @@ def campuses(cfg, R):
     for n in ("basemap/overview.pmtiles", "basemap/campus.pmtiles", "terrain.pmtiles", "terrain_3d.pmtiles"):
         p = cfg["data_dir"] / n
         L.append(f"- data/{n}: {p.stat().st_size / 1e6:.1f} MB" if p.exists() else f"- data/{n}: missing")
+    so = scratch(cfg) / "outdoor_summary.json"
+    for k, v in (json.loads(so.read_text(encoding="utf-8")) if so.exists() else {}).items():
+        L += ["", f"## Outdoor walking network (Phase 2f): {k}", "",
+              f"OSM {v['osm_timestamp']}: {v['osm_ways']} candidate ways; {v['components']} components before keeping the"
+              f" largest ({v['largest_share']:.0%} of the nodes); {v['joining_ways']} residential / unclassified / tertiary"
+              f" ways joining components. Graph: {v['nodes']} nodes, {v['edges']} edges, {v['vertices']} vertices,"
+              f" {v['km']} km, {v['steps_edges']} steps edges, {v['bridge_edges']} bridge edges; z {v['z_min']} -"
+              f" {v['z_max']} m AHD ({v.get('z_filled_edges', 0)} edges outside the DEM take z from their"
+              f" neighbours); {v['kb']} kB.",
+              f"- P entrance connectors (m): {v['connectors']}; longer than {cfg['outdoor']['connector_flag_m']} m:"
+              f" {v['connectors_flagged'] or 'none'}; OSM entrance nodes connected: {v['osm_entrances']}"]
     qa = cfg["fp"]["_paths"]["out_dir"] / "qa" / "app_data_report.md"
     qa.parent.mkdir(parents=True, exist_ok=True)
     qa.write_text("\n".join(L) + "\n", encoding="utf-8")

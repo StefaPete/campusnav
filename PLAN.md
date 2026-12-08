@@ -764,6 +764,91 @@ building sinks > 3 m). Exaggeration 1.0.
 - Terrain off: plain heights. roof_ahd only at CITY_EAST; no downhill gap
   >= 10 m. verify.ps1 passes.
 
+## Phase 2f - Point-to-point routing and elevation profile (MAWSON_LAKES)
+
+### Status (2026-12-08): implemented, committed locally, not pushed
+- Outdoor graph (OSM 2026-12-08): 1070 nodes, 1384 edges, 52.3 km, 3 steps
+  edges, 37 bridge edges, z 3.3 - 13.0 m AHD (124 edges outside the DEM take
+  z from their neighbours), 460 kB; 6 components before keeping the largest
+  (99 %), 20 joining street ways. P entrance connectors 8.0, 8.8, 13.9, 11.9,
+  11.6 m (none > 30 m); 5 OSM entrance nodes connected.
+- graph.json and tests/route_snapshot.json unchanged; merged graph 2109
+  nodes, one component. Fixtures (tests/route_snapshot_outdoor.json), e.g.
+  outdoor east -> L2-P2-28 232 m via the east stairs, step-free 339 m via the
+  lift (climb 4.5 m); outdoor -> L3 step-free: no route, L3 message; steps
+  pair at the NW 21.6 m, step-free detour 166.5 m.
+- verify.ps1 5/5 (data_check 44/44, node --test 32/32, ui_check 142/142);
+  project_check 12/12. Fix along the way: fitBounds padding clamped
+  including the map's current padding (MapLibre adds both; tall mobile sheet
+  with the profile warned "Map cannot fit within canvas").
+- Known limits: profile y from a 0.5 m DEM (3-vertex median), indoor z from
+  levels.json z_floor (L3 assumed); OSM paths as mapped (no campus-map
+  paths); constant 1.2 m/s, no slope penalty.
+
+### Objective
+Route between any two points at Mawson Lakes, outdoors and into P (current
+re-anchored indoor data), with an elevation profile. campuses.json
+outdoor_routing: true only for MAWSON_LAKES. No navigation between campuses
+(permanent rule). Phase 3 later swaps the indoor graph; the outdoor network,
+connectors (matched to the entrances by position) and profile stay.
+
+### Findings (discovery 2026-12-08)
+- OSM (Overpass, bbox of aoi_dem + 200 m): 1235 highway ways; 621 footway,
+  219 service, 202 residential, 45 cycleway, 30 path, 5 pedestrian, 4 steps,
+  4 living_street. 5 OSM entrance nodes (none on P).
+- Footway / path / pedestrian / steps / service / living_street (+ cycleway
+  unless foot=no): 62 km, 34 components, the largest 94 % of the nodes; with
+  residential streets 97 %, 10 components.
+- P entrances (5, graph.json entrances, anchored) to the nearest edge of the
+  largest component: 8.0, 8.8, 13.9, 11.5, 11.4 m (all < 30 m, no blocker).
+- DEM 0.5 m: along 5 m densified edges |2nd difference| p50 0.03 m, p90
+  0.15 m, p99 0.7 m (kerbs, embankments); nodata outside the DEM.
+
+### Design
+- Build (build_app_data.py --steps outdoor, config outdoor:): ways above,
+  access / foot = no or private dropped; residential / unclassified /
+  tertiary only where they join two components; the largest component kept.
+  Topology nodes at junctions and ends; each edge keeps its geometry
+  densified to <= 5 m with z (DEM, AHD) per vertex, smoothed (moving median,
+  3 vertices), bridges (bridge=yes) linear between their ends, nodata
+  vertices interpolated. -> data/campus/MAWSON_LAKES/outdoor_graph.json
+  (ODbL, published): nodes [lon, lat, z], edges [source, target, cost,
+  seconds, kind] (kind walk | steps; seconds = length / 1.2 m/s, cost =
+  seconds), geometry per edge, connectors (entrance position -> new node on
+  the nearest edge, length; > 30 m flagged in the QA report), OSM entrance
+  nodes (connected the same way).
+- Router: graph.json unchanged (byte-identical, its snapshot unchanged). The
+  app merges indoor + outdoor + connectors at load (outdoor level 0); steps
+  edges are skipped in step-free mode (like stairs). Endpoints may be a room,
+  a node or a point on an edge (virtual start / end nodes).
+- Endpoints: "Choose on map" in From and To; right-click (desktop) /
+  long-press (touch) menu "Route from here / to here"; GPS as before.
+  Outdoors: nearest edge <= 50 m, else a message. Inside P: the room under
+  the point on the active floor. Inside another building: its OSM entrance
+  if mapped, else the network point nearest its footprint, note "indoor map
+  not available". Deep links ?from=lat,lng / ?to=lat,lng next to room ids.
+- Profile below the steps (own SVG): x distance (m), y elevation (m AHD);
+  outdoor from edge z, indoor ground_m(P) + z_floor, stairs a ramp over the
+  stair edge, lift a vertical step; total climb / descent; segments marked
+  indoor / outdoor / stairs / lift; hover / tap moves a marker on the route;
+  y range >= 5 m; hidden without a route. Walking speed constant (1.2 m/s).
+
+### Slices (no stop between them; stop early only for a real blocker)
+1. outdoor step + config flag + data_check; 2. merged router, endpoints,
+fixtures + node tests; 3. app: choose on map, context menu, deep links,
+outdoor route drawing and steps; 4. profile; 5. ui_check, verify, commit.
+
+### Acceptance criteria
+- Merged graph: every P entrance connected; all outdoor nodes in one
+  component; step-free never uses steps or stairs.
+- Fixtures: outdoor -> P room, P room -> outdoor point, outdoor -> outdoor,
+  step-free variants (tests/route_snapshot_outdoor.json); indoor snapshot
+  unchanged.
+- Profile totals = sum of z deltas along the route.
+- ui_check: choose on map, right-click / long-press, coordinate deep links,
+  profile on desktop and 390 px; data_check: outdoor graph fields, size,
+  connector lengths; no external requests. verify.ps1 passes.
+
 ## Phase 3 - Detailed building plans (stub, not started; plans expected mid-December 2026)
 ### Objective
 Georeference the detailed building floor plans onto the campus footprints

@@ -33,11 +33,13 @@
         <span class="tag from">From</span>
         <span id="from-label" class="val"></span>
         <button id="from-clear" class="x" type="button" aria-label="Clear start" hidden>×</button>
+        <button id="from-pick" class="pick" type="button" aria-pressed="false" title="Choose the start on the map" hidden>Choose on map</button>
       </div>
       <div class="end">
         <span class="tag to">To</span>
         <span id="to-label" class="val"></span>
         <button id="to-clear" class="x" type="button" aria-label="Clear destination" hidden>×</button>
+        <button id="to-pick" class="pick" type="button" aria-pressed="false" title="Choose the destination on the map" hidden>Choose on map</button>
       </div>
       <div class="row">
         <button id="locate" type="button">Use my location</button>
@@ -51,6 +53,11 @@
       <p id="summary" class="summary"></p>
       <div id="strip" class="strip" aria-label="Floors used by the route"></div>
       <ol id="steps" class="steps"></ol>
+      <figure id="profile" class="profile" hidden>
+        <figcaption><span>Elevation (m AHD)</span> <span id="profile-totals" class="totals"></span></figcaption>
+        <svg id="profile-svg" role="img" aria-label="Elevation profile of the route: distance and height"></svg>
+        <div id="profile-legend" class="plegend"></div>
+      </figure>
     </section>
 
     <details class="legend">
@@ -75,6 +82,8 @@
       <li>Elevation (hillshade, contours, 3D terrain): ELVIS / Geoscience Australia;
         © Government of South Australia (DEW / Location SA).</li>
       <li>P Building indoor map: demo data; door and stair topology approximated, not surveyed.</li>
+      <li>Walking network outside P (Mawson Lakes): paths © OpenStreetMap contributors (ODbL); path heights from the
+        elevation data above.</li>
     </ul>
     <button id="about-close" type="button">Close</button>
   </dialog>

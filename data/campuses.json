@@ -24,6 +24,7 @@
    "contour_interval_m": 1,
    "enabled": true,
    "terrain_3d": true,
+   "outdoor_routing": false,
    "buildings": "campus/CITY_EAST/buildings.geojson",
    "buildings_public": "campus/CITY_EAST/buildings_public.geojson",
    "contours": "campus/CITY_EAST/contours.geojson"
@@ -51,6 +52,7 @@
    "contour_interval_m": 1,
    "enabled": true,
    "terrain_3d": false,
+   "outdoor_routing": false,
    "buildings": "campus/CITY_WEST/buildings.geojson",
    "buildings_public": "campus/CITY_WEST/buildings_public.geojson",
    "contours": "campus/CITY_WEST/contours.geojson"
@@ -78,9 +80,11 @@
    "contour_interval_m": 0.5,
    "enabled": true,
    "terrain_3d": false,
+   "outdoor_routing": true,
    "buildings": "campus/MAWSON_LAKES/buildings.geojson",
    "buildings_public": "campus/MAWSON_LAKES/buildings_public.geojson",
    "contours": "campus/MAWSON_LAKES/contours.geojson",
+   "outdoor_graph": "campus/MAWSON_LAKES/outdoor_graph.json",
    "pilot": {
     "building": "P",
     "ground_m": 7.03,
@@ -111,6 +115,7 @@
    "contour_interval_m": 1,
    "enabled": true,
    "terrain_3d": false,
+   "outdoor_routing": false,
    "buildings": "campus/MAGILL/buildings.geojson",
    "buildings_public": "campus/MAGILL/buildings_public.geojson",
    "contours": "campus/MAGILL/contours.geojson"
@@ -138,6 +143,7 @@
    "contour_interval_m": 5,
    "enabled": true,
    "terrain_3d": true,
+   "outdoor_routing": false,
    "buildings": "campus/WAITE/buildings.geojson",
    "buildings_public": "campus/WAITE/buildings_public.geojson",
    "contours": "campus/WAITE/contours.geojson"
@@ -165,6 +171,7 @@
    "contour_interval_m": 1,
    "enabled": true,
    "terrain_3d": false,
+   "outdoor_routing": false,
    "buildings": "campus/ROSEWORTHY/buildings.geojson",
    "buildings_public": "campus/ROSEWORTHY/buildings_public.geojson",
    "contours": "campus/ROSEWORTHY/contours.geojson"

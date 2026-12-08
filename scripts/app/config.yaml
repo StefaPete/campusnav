@@ -10,6 +10,14 @@ default_campus: MAWSON_LAKES                    # P Building pilot
 # Phase 2d: all app campuses switched on (selector)
 enabled_campuses: [CITY_EAST, CITY_WEST, MAWSON_LAKES, MAGILL, WAITE, ROSEWORTHY]
 terrain_3d: {WAITE: true, CITY_EAST: true}       # 3D terrain on tilt (default false; Phase 2d: WAITE, Phase 2e: + CITY_EAST)
+outdoor_routing: {MAWSON_LAKES: true}            # Phase 2f: outdoor network + point routing (default false)
+
+outdoor:                       # Phase 2f (build_outdoor.py): OSM walking network per outdoor_routing campus
+  pad_deg: 0.002               # Overpass bbox = campus bbox (aoi_dem) + this (cached in the work dir)
+  clip_buffer_m: 150           # segments kept inside the campus bbox + this
+  densify_m: 5                 # edge geometry vertex spacing (z from the DEM per vertex)
+  walk_speed: 1.2              # m/s, as indoor (no slope penalty)
+  connector_flag_m: 30         # P / OSM entrance -> network connectors longer than this are flagged
 
 basemap:
   # Protomaps daily build (OSM, ODbL). Extracts read it by HTTP range requests (network only at build time).

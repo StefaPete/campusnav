@@ -2,7 +2,7 @@
 // the DevTools protocol. No packages: Node >= 22 (global WebSocket) + installed Chrome.
 //   node tests/ui_check.mjs http://127.0.0.1:8765/ [screenshot folder]
 // Chrome: $CHROME_PATH, else the standard Windows install folders. Profile in the
-// system temp folder; screenshots to gis/footprints/qa/app/p2e_live/ (gitignored) by default. Exit code 0 = all checks passed,
+// system temp folder; screenshots to gis/footprints/qa/app/ui_latest/ (gitignored) by default. Exit code 0 = all checks passed,
 // 1 = a check failed, 2 = could not run (no Chrome / no WebSocket).
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -14,7 +14,7 @@ import { bboxCentre, minZoomFor } from '../js/limits.js';
 
 const BASE = process.argv[2] ?? 'http://127.0.0.1:8000/';
 const ORIGIN = new URL(BASE).origin;
-const SHOTS = process.argv[3] ?? fileURLToPath(new URL('../gis/footprints/qa/app/p2e_live/', import.meta.url));
+const SHOTS = process.argv[3] ?? fileURLToPath(new URL('../gis/footprints/qa/app/ui_latest/', import.meta.url));
 mkdirSync(SHOTS, { recursive: true });
 const chrome = [process.env.CHROME_PATH,
   join(process.env.ProgramFiles ?? '', 'Google/Chrome/Application/chrome.exe'),
@@ -60,7 +60,9 @@ try {
     const p = msg.params;
     if (msg.method === 'Runtime.exceptionThrown') errors.push(p.exceptionDetails.exception?.description ?? p.exceptionDetails.text);
     if (msg.method === 'Runtime.consoleAPICalled' && ['error', 'warning'].includes(p.type)) {
-      errors.push(`console.${p.type}: ${p.args.map((a) => a.value ?? a.description).join(' ')}`);
+      const at = (p.stackTrace?.callFrames ?? []).filter((f) => !/maplibre/.test(f.url)).slice(0, 2)
+        .map((f) => `${f.url.split('/').pop()}:${f.lineNumber + 1}`).join(' < ');
+      errors.push(`console.${p.type}: ${p.args.map((a) => a.value ?? a.description).join(' ')}${at ? ` (at ${at})` : ''}`);
     }
     if (msg.method === 'Log.entryAdded' && p.entry.level === 'error') {
       if (/\/buildings(_public)?\.geojson$/.test(p.entry.url ?? '') && /404/.test(p.entry.text)) missingBuildings.push(p.entry.url);
@@ -159,8 +161,8 @@ try {
   check('map click sets start and route is computed', await ev(`campusnav.state.from?.id === 'L1-P1-10' && campusnav.state.result?.found === true`));
   check('URL carries from/to', await ev(`(() => { const p = new URLSearchParams(location.search); return p.get('from') === 'P1-10' && p.get('to') === 'P2-43'; })()`));
   check('route solid on active floor, dashed elsewhere', await ev(`(() => { const f = campusnav.map.queryRenderedFeatures({layers:['route-active']});
-    return f.length > 0 && f.every((x) => x.properties.level === campusnav.state.level)
-      && JSON.stringify(campusnav.map.getFilter('route-other')).includes('!='); })()`));
+    return f.length > 0 && f.every((x) => x.properties.level === campusnav.state.level || x.properties.level === 0)
+      && JSON.stringify(campusnav.map.getFilter('route-other')).startsWith('["!"'); })()`)); // outdoors (level 0): solid (Phase 2f)
   check('floor strip and rail mark used floors', await ev(`[...document.querySelectorAll('#strip button')].map((b) => b.textContent).join('>') === 'L1>L2'
     && [...document.querySelectorAll('#rail button.used')].map((b) => b.textContent).sort().join() === 'L1,L2'`));
   check('step list shown', await ev(`document.querySelectorAll('#steps li').length >= 3`), await text('summary'));
@@ -586,6 +588,87 @@ try {
     return out; })()`);
   check('fixture routes < 50 ms in the browser', ms.every((t) => t < 50), `${ms.map((t) => t.toFixed(2)).join(', ')} ms`);
 
+  // Phase 2f helpers: screen point of a lng/lat, right click, profile state
+  const screenAt = (lng, lat) => ev(`(() => { const p = campusnav.map.project([${lng}, ${lat}]), r = campusnav.map.getCanvas().getBoundingClientRect();
+    return [r.left + p.x, r.top + p.y]; })()`);
+  const rightClick = async ([x, y]) => {
+    for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x, y, button: 'right', clickCount: 1 });
+    await sleep(400);
+  };
+  const profileState = () => ev(`(() => { const f = document.getElementById('profile'), svg = document.getElementById('profile-svg');
+    const ys = [...svg.querySelectorAll('text')].slice(0, 3).map((t) => Number(t.textContent));
+    return { shown: !f.hidden && svg.getBoundingClientRect().width > 0, segs: [...svg.querySelectorAll('polyline')].map((x) => x.classList[1]),
+      totals: document.getElementById('profile-totals').textContent, range: Math.max(...ys) - Math.min(...ys),
+      width: f.getBoundingClientRect().width, legend: document.getElementById('profile-legend').textContent }; })()`);
+  const OUT_PT = [138.6205, -34.808]; // outdoors, east of P (route fixtures)
+
+  // ---------- Phase 2f (desktop): choose on map, right-click menu, coordinate deep links, profile ----------
+  await open('?to=P1-10');
+  await ev(`void campusnav.map.jumpTo({ center: [138.6195, -34.8092], zoom: 16.8 })`);
+  await tilesReady();
+  await ev(`document.getElementById('from-pick').click()`);
+  const choosing = await ev(`campusnav.state.choosing === 'from' && campusnav.map.getLayoutProperty('walk-net', 'visibility') === 'visible'
+    && /the map to set the start/.test(document.getElementById('message').textContent)`);
+  await shot('p2f_choose_on_map_network');
+  await click(await screenAt(...OUT_PT));
+  await waitFor('campusnav.state.result?.found === true', 5000).catch(() => {});
+  check('choose on map: network shown while choosing, click sets From (point), route to P1-10, URL from=lat,lng', choosing
+    && await ev(`!campusnav.state.choosing && Array.isArray(campusnav.state.from?.at) && campusnav.state.result?.found === true
+      && campusnav.state.result.levels.join() === '0,1' && /from=-34[.]80[0-9]+,138[.]62[0-9]+/.test(location.search)
+      && campusnav.map.getLayoutProperty('walk-net', 'visibility') === 'none'`), await ev('location.search'));
+  await shot('p2f_choose_on_map_route');
+  await open('?to=P2-28');
+  await ev(`document.querySelector('#rail [data-level="1"]').click()`); // the deep link shows L2; the room is on L1
+  await ev(`(async () => { const b = (await (await fetch('data/levels.json')).json()).bounds; campusnav.map.fitBounds(b, { duration: 0, maxZoom: 19 }); })()`);
+  await tilesReady();
+  const room110 = await ev(`(async () => (await (await fetch('data/search.json')).json()).find((x) => x.number === 'P1-10'))()`);
+  await ev(`document.getElementById('from-pick').click()`);
+  await click(await screenAt(room110.lon, room110.lat));
+  await waitFor('campusnav.state.result?.found === true', 5000).catch(() => {});
+  check('choose on map inside P: the room under the point on the active floor (P1-10)', await ev(`campusnav.state.from?.id === 'L1-P1-10'`),
+    await ev(`JSON.stringify(campusnav.state.from)`));
+  await open('?from=P1-10');
+  await ev(`void campusnav.map.jumpTo({ center: [138.6190, -34.8085], zoom: 16.8 })`);
+  await tilesReady();
+  await rightClick(await screenAt(138.6175, -34.807));
+  const menu = await ev(`[...document.querySelectorAll('.pmenu button')].map((b) => b.textContent).join(' | ')`);
+  await shot('p2f_rightclick_menu');
+  await ev(`document.querySelector('.pmenu .go')?.click()`);
+  await waitFor('campusnav.state.result?.found === true', 5000).catch(() => {});
+  check('right-click menu: "Route from here | Route to here"; to here -> route P1-10 -> point (L1 -> outside)',
+    menu === 'Route from here | Route to here' && await ev(`Array.isArray(campusnav.state.to?.at) && campusnav.state.result?.levels.join() === '1,0'`),
+    menu);
+  await open(`?from=${OUT_PT[1]},${OUT_PT[0]}&to=P2-28`);
+  await sleep(500);
+  let pr = await profileState();
+  check('coordinate deep link ?from=lat,lng&to=P2-28: route outside -> L1 -> L2 with steps "Enter P Building"',
+    await ev(`campusnav.state.result?.found === true && campusnav.state.result.levels.join() === '0,1,2'
+      && [...document.querySelectorAll('#steps li')].some((l) => /Enter P Building/.test(l.textContent))`));
+  check('profile: shown with outdoor / indoor / stairs segments, totals ↑ / ↓, y range >= 5 m',
+    pr.shown && ['outdoor', 'indoor', 'stairs'].every((k) => pr.segs.includes(k)) && /↑ [\d.]+ m · ↓ [\d.]+ m/.test(pr.totals) && pr.range >= 4.99,
+    `${pr.segs.join('/')}; ${pr.totals}; range ${pr.range}`);
+  const box = await ev(`(() => { const r = document.getElementById('profile-svg').getBoundingClientRect(); return [r.left + r.width * 0.4, r.top + r.height / 2]; })()`);
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box[0], y: box[1] });
+  await sleep(400);
+  check('profile hover: marker on the route line', await ev(`campusnav.map.querySourceFeatures('profile-pt').length === 1`));
+  await shot('p2f_deeplink_profile');
+  await open(`?from=${OUT_PT[1]},${OUT_PT[0]}&to=P2-28&stepfree=1`);
+  await sleep(500);
+  pr = await profileState();
+  check('step-free coordinate route: lift (vertical step in the profile), no stairs or steps', await ev(`campusnav.state.result?.found === true
+    && campusnav.state.result.vertical.map((v) => v.via).join() === 'lift'
+    && campusnav.state.result.pieces.every((p) => !campusnav.graph.isStair(p.kind))`) && pr.segs.includes('lift') && !pr.segs.includes('stairs'),
+    pr.segs.join('/'));
+  await shot('p2f_stepfree_profile');
+  await open('?from=-34.8300,138.6000&to=P1-10');
+  check('point > 50 m from any path: clear message, no route', await ev(`!campusnav.state.result
+    && /No path within 50 m/.test(document.getElementById('message').textContent)`), await text('message'));
+  await open('?from=P1-10');
+  check('no route: profile hidden', await ev(`document.getElementById('profile').hidden && document.getElementById('route').hidden`));
+  await open('?campus=WAITE');
+  check('other campus (no outdoor routing): no Choose on map buttons', await ev(`document.getElementById('from-pick').hidden
+    && document.getElementById('to-pick').hidden`));
+
   // ---------- mobile 390 x 844 ----------
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   await send('Emulation.setTouchEmulationEnabled', { enabled: true });
@@ -667,8 +750,8 @@ try {
   // wait for the success state (blue dot rendered from its source, start set, route found) instead of
   // checking once: the 'me' source is filled asynchronously by the GeoJSON worker
   const located = `campusnav.map.querySourceFeatures('me').length > 0
-    && campusnav.state.from?.node !== undefined && campusnav.state.result?.found === true`;
-  check('Use my location outdoors: blue dot, start at nearest L1 entrance',
+    && Array.isArray(campusnav.state.from?.at) && campusnav.state.result?.found === true`;
+  check('Use my location outdoors: blue dot, start at your position on the walking network (Phase 2f)',
     await waitFor(located, 10000).then(() => true, () => false), m);
   await shot('mobile_location');
   await send('Emulation.setGeolocationOverride', { ...outside, accuracy: 250 });
@@ -680,6 +763,31 @@ try {
   await send('Browser.setPermission', { origin: ORIGIN, permission: { name: 'geolocation' }, setting: 'denied' });
   m = await locate('/denied/i');
   check('location permission denied: clear message', /denied/i.test(m), m);
+
+  // Phase 2f on 390 px: profile in the bottom sheet, long-press menu
+  await send('Emulation.setGeolocationOverride', {});
+  await open(`?from=${OUT_PT[1]},${OUT_PT[0]}&to=P2-28`);
+  await ev(`document.getElementById('panel').classList.add('open')`);
+  await sleep(400);
+  await ev(`document.getElementById('profile').scrollIntoView({ block: 'end' })`);
+  await sleep(300);
+  const mp = await profileState();
+  check('mobile: profile in the bottom sheet, within 390 px', mp.shown && mp.width <= 390 && mp.width > 250, `${mp.width} px`);
+  await shot('p2f_mobile_profile');
+  await open('?from=P1-10');
+  await ev(`void campusnav.map.jumpTo({ center: [138.6180, -34.8080], zoom: 16.8 })`);
+  await tilesReady();
+  const lp = await screenAt(138.6175, -34.807);
+  await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: lp[0], y: lp[1] }] });
+  await sleep(800);
+  await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await sleep(300);
+  const lmenu = await ev(`[...document.querySelectorAll('.pmenu button')].map((b) => b.textContent).join(' | ')`);
+  await shot('p2f_mobile_longpress');
+  await ev(`document.querySelector('.pmenu .go')?.click()`);
+  await waitFor('campusnav.state.result?.found === true', 5000).catch(() => {});
+  check('mobile long-press: menu, Route to here -> route from P1-10 to the point', lmenu === 'Route from here | Route to here'
+    && await ev(`Array.isArray(campusnav.state.to?.at) && campusnav.state.result?.found === true`), lmenu);
 
   check('no console errors or exceptions', errors.length === 0, errors.slice(0, 3).join(' || '));
   check('no external requests at the end', external.size === 0, [...external].slice(0, 3).join(', '));

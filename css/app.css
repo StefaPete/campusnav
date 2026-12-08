@@ -144,3 +144,16 @@ header .sub { color: var(--muted); font-size: 13px; }
   .tilt.contours { top: 188px; }
   .maplibregl-ctrl-bottom-right { bottom: 46vh; }
 }
+
+/* Phase 2f: choose on map, point menu, elevation profile */
+.pick { border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 3px 8px; font-size: 12px; white-space: nowrap; }
+.pick[aria-pressed="true"] { background: var(--route); color: #fff; border-color: var(--route); }
+.strip .outside { color: var(--muted); font-size: 13px; padding: 2px 4px; }
+.profile { margin: 10px 0 0; }
+.profile figcaption { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 2px; }
+.profile .totals { color: #222; font-weight: 600; }
+.profile svg { width: 100%; height: auto; display: block; touch-action: none; }
+.profile svg text { font-size: 9px; fill: #666; }
+.plegend { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11px; color: var(--muted); }
+.plegend i { display: inline-block; width: 12px; height: 3px; margin-right: 4px; vertical-align: middle; }
+.pmenu .btns { flex-direction: column; }
