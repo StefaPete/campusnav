@@ -132,6 +132,7 @@ export function mergeIndoor(outdoor, indoor, overlay = null) {
   }
   return {
     nodes, edges, geom, step_kinds: ['steps', 'entrance_steps'], connectors: indoor.connectors, rooms: indoor.rooms,
+    edge_rooms: indoor.edge_rooms, // indoor edges keep their indices (first in edges)
     entrances: indoor.entrances, heuristic_speed: speed, l3_step_free: true,
     outdoor: { node0: n0, edge0: e0, edges: outdoor.edges.length, missing,
       entrances: outdoor.entrances.map((e) => ({ ...e, node: e.node + n0 })) },

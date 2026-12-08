@@ -1,6 +1,7 @@
 // Room and building search.
 // Rooms: data/search.json entries ({id, number, name, level, ...}); "P2-43", "p2 43", "2-43" and
-// "243" all match room P2-43; names match by substring.
+// "243" all match room P2-43; names match by substring. Tier-2 rooms ({tier: 2}: staff-only / service) match
+// only their exact room id ("K2-19", "k2 19"), never by name or prefix.
 // Buildings (Phase 2c): entries {kind: 'building', code, name, ...} of the enabled campus (public data:
 // no code, OSM name only); an exact code or name ranks before everything ("P" -> P Building, then rooms); code prefixes rank with room numbers,
 // names with room names, rooms first on equal rank.
@@ -25,6 +26,11 @@ export function search(rooms, buildings, query, limit = 12) {
   }
   for (const r of rooms) {
     const k = key(r.number);
+    // tier 2 (staff-only / service rooms, Phase 3a): only the exact room id finds them; no tier = tier 1 (P)
+    if (r.tier === 2) {
+      if (k === q || key(r.id) === q) hits.push([0, 0, r.number, r]);
+      continue;
+    }
     const rank = k === q || k.slice(1) === q ? 0
       : k.startsWith(q) || k.slice(1).startsWith(q) ? 1
         : r.name.toLowerCase().includes(words) ? 2 : -1;

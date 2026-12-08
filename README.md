@@ -165,8 +165,12 @@ Plain HTML/CSS/ES modules (`index.html`, `css\`, `js\`, `data\`); no build
 step and no external tiles or CDNs at runtime. Routing: own A* in
 `js\router.js` over `data\graph.json`; edges are an edge table
 (source, target, cost, seconds, kind) that can be loaded into pgRouting.
-Walking through offices and labs costs 3x in the search so routes prefer
-corridors; displayed times are real walking seconds.
+Routes avoid walking through rooms: inside a room the search cost is seconds
+x 1 (circulation, stairs, lifts), 2 (tier-1 rooms >= 30 m2), 5 (smaller
+tier-1 rooms) or 10 (tier-2 staff-only / service rooms), set in
+`scripts\app\config.yaml` (routing); the start and end rooms cost their
+seconds (`edge_rooms` in graph.json). Displayed times are real walking
+seconds.
 
 Map library: MapLibre GL JS 6.21.0 (BSD-3-Clause), vendored unmodified from
 the npm package `dist\` in `vendor\maplibre-gl\` (`maplibre-gl.mjs`,
@@ -283,7 +287,9 @@ not published.
 For hand edits, `scripts\plans\kaurna_qgis.py` (run with a QGIS install's
 `python-qgis.bat`) builds the local QGIS project `gis\plans\kaurna\K_edit.qgz`:
 per level the editing background, rooms coloured by area match, walls, doors
-and the edit layers, with snapping on walls and split lines.
+and the edit layers, with snapping on walls and split lines. Rooms are built
+automatically (PLAN.md Phase 3a targets); the edit layers are only for
+future manual overrides.
 
 Slice 2a puts Kaurna into the City West app from local files:
 ```

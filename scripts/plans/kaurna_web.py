@@ -9,7 +9,6 @@ index.json as an optional file and merges the graph into the City West outdoor g
     python -I scripts/plans/kaurna_web.py
 """
 import json
-import re
 import shutil
 from pathlib import Path
 
@@ -20,21 +19,15 @@ ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "gis" / "plans" / "kaurna"
 OUT = ROOT / "data" / "campus" / "CITY_WEST" / "indoor"
 BUILDING = {"id": "CITY_WEST_K", "code": "K", "name": "Kaurna Building"}
-# app room colours (js/app.js CATEGORY_COLOURS) from the printed names; display only
-APP_CATEGORY = [(r"OFFICE", "office"), (r"STUDIO|SEMINAR|TEACHING", "teaching"), (r"MEETING", "meeting"),
-                (r"^(MALE|FEMALE|ACCESS|CHANGE|WC|TOILET)", "toilet"),
-                (r"KITCHEN|DINING|SERVERY|GREEN ROOM|LOUNGE", "amenity"), (r"STORE|ARCHIVE", "storage"),
-                (r"CLNR|COMMS|UTILITY|SPRINKLER|SWITCH|SECURITY|A/L|RISER|ELEC|PLANT", "services")]
 ROUND = 7
 
 
 def app_category(row):
-    if row.category in ("circulation", "stair", "lift", "unnamed"):
-        return row.category
-    if row.category == "shaft":
-        return "services"
-    name = row["name"] or ""
-    return next((c for pat, c in APP_CATEGORY if re.search(pat, name)), "other")
+    """The app colour (js/app.js CATEGORY_COLOURS): the room's app_category (room_partition.room_class) for
+    tier-1 rooms; tier-2 rooms (staff-only / service) in the storage or services colour."""
+    if int(row.tier) == 2:
+        return "storage" if row.app_category == "storage" else "services"
+    return row.app_category
 
 
 def geojson(gdf, props):
@@ -57,8 +50,9 @@ def main():
     # search entries: labelled rooms with a graph node, at their representative point
     lab = rooms[(rooms.label_src != "none") & rooms.room_id.isin(graph["rooms"])]
     pts = lab.geometry.representative_point().to_crs(4326)
+    # tier 2: found only by the exact room id (js/search.js)
     search = [{"id": r.room_id, "number": r.room_id, "name": r.name, "category": r.category, "level": int(r.level),
-               "lon": round(p.x, ROUND), "lat": round(p.y, ROUND), "bldg": BUILDING["code"]}
+               "lon": round(p.x, ROUND), "lat": round(p.y, ROUND), "bldg": BUILDING["code"], "tier": int(r.tier)}
               for r, p in zip(lab.itertuples(), pts)]
     w, s, e, n = outlines.total_bounds
     index = {"note": "plan-derived (Building Records PDFs): local only, never published",
@@ -75,7 +69,8 @@ def main():
     for f in ("K_graph.json", "K_outdoor_overlay.json"):
         shutil.copyfile(SRC / f, OUT / f)
     rooms["level"] = rooms.level.astype(int)
-    (OUT / "K_rooms.geojson").write_text(json.dumps(geojson(rooms, ["room_id", "level", "name", "category"]),
+    rooms["tier"] = rooms.tier.astype(int)
+    (OUT / "K_rooms.geojson").write_text(json.dumps(geojson(rooms, ["room_id", "level", "name", "category", "tier"]),
                                                     separators=(",", ":")))
     walls["level"] = walls.level.astype(int)
     (OUT / "K_walls.geojson").write_text(json.dumps(geojson(walls, ["level"]), separators=(",", ":")))

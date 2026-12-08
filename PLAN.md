@@ -1026,18 +1026,53 @@ from their symbols or labels. Then the Phase 3 rigid fit (scale from the
 plan, rotation + translation to the footprint), floor heights from the plan
 RLs (else storey_height_m), graph like scripts\build_data.py for P.
 
-Status (2026-12-08, Kaurna, local outputs): targets one room ID per polygon
-and all named rooms reachable met; step-free reach met from K2-92 + the
-ramp K2-02A (L02 43/43, L03 52/52, L04 47/47). Ramp and the K2-90 entry
-flights digitised from the L02 sheet into gis\plans\kaurna\K_access.gpkg
-(local, editable); ramp = 'ramp' edges, sloped, foot joined to the walkway
-overlay. Heights: main L02 floor 37.71 m AHD (street DEM + risers x 0.15 m
-at the three K2-90 flights: 37.71 / 37.83 / 37.65; DEM at the ramp top
-37.48 as a check); dining wing (K2-22 ..., reached only from K2-92) 36.81
-(DEM at K2-92), its link to the foyer not drawn; L03 / L04 + 3.8 m. Open:
-printed-area match 29 / 57 / 52 % (target >= 85 %): rooms to fix in
-K_slice1_report.md, edited in QGIS (gis\plans\kaurna\K_edit.qgz from
-scripts\plans\kaurna_qgis.py, backgrounds K_L0n_bg.tif).
+Rooms (decision 2026-12-08): no manual edits. Rooms are a simplified
+representation; what counts is location (each room where its label is) and
+topology (doors, openings, stairs, lifts). Priority: rooms students use
+(tier 1); staff-only / service rooms (tier 2) need location only. Faces from
+the wall ink, split at necks (neck_split); a face with several labels, or one
+label and more than 1.5 x its printed area (not circulation), is cut by its
+doorways (door closures extended along their line to the wall ink, <= 2.5 m
+per end) and each part partitioned by scripts\plans\room_partition.py
+(capacity-constrained geodesic growth from the label points to the printed
+areas); the rest is unnamed circulation (K<l>-C<nn>). Labels no face holds
+get a small room at the label (cupboards, riser cabinets); free floor joins
+the one room it borders (or rooms already sharing a portal). Category and
+tier from room_partition.room_class (the app's CATEGORY_COLOURS).
+K_edits.gpkg: only rows added by hand are read (the old Voronoi split lines
+are ignored; the K4-18 door point is kept).
+
+Targets (per level, scripts\plans\kaurna_slice1.py report "Phase 3a targets"):
+(a) every labelled room has one polygon holding its label point (100 %,
+    fixtures aside; listed exception: K2-E03, external ramp, label outside
+    the building outline);
+(b) >= 95 % of the drawn internal doors join two different rooms;
+(c) every tier-1 room has >= 1 door / opening and is reachable from an
+    entrance, standard and step-free (exceptions listed with a reason);
+(d) stairs / lifts link the right levels; no overlaps; rooms + circulation
+    cover >= 95 % of the floor inside the walls (wall cavities < 0.5 m wide
+    count as wall, as for portals);
+(e) soft, reported only: tier-1 rooms within x0.67-1.5 of the printed area.
+
+Status (2026-12-09, Kaurna, local outputs): (a)-(d) met.
+| level | (a) | (b) | (c) | (d) covered / overlaps | (e) |
+|---|---|---|---|---|---|
+| L02 | 48 / 48 | 98 % of 53 | 49 / 49 | 96.0 % / 0 | 17 / 24 |
+| L03 | 52 / 52 | 96 % of 52 | 48 / 48 | 99.2 % / 0 | 33 / 34 |
+| L04 | 51 / 51 | 96 % of 51 | 43 / 43 | 99.2 % / 0 | 29 / 31 |
+Connectors on consecutive levels (stairs L02-L04, stair_53 L03-L04, two
+lifts L02-L04). Tier-2 rooms without a route (location only): K2-13C, K2-23
+(doors only onto the north facade band, not linked on the sheet).
+Ramp and the K2-90 entry flights digitised from the L02 sheet into
+gis\plans\kaurna\K_access.gpkg (local, editable); ramp = 'ramp' edges,
+sloped, foot joined to the walkway overlay. Heights: main L02 floor 37.71 m
+AHD (street DEM + risers x 0.15 m at the three K2-90 flights: 37.71 / 37.83 /
+37.65; DEM at the ramp top 37.48 as a check); dining wing (K2-22 ...,
+reached only from K2-92) 36.76 (DEM at K2-92), its link to the foyer not
+drawn; L03 / L04 + 3.8 m. Known limitation: the ramp K2-02A rises only
+0.04 m (DEM at its foot 37.67 vs the floor estimate 37.71). QGIS project
+gis\plans\kaurna\K_edit.qgz (scripts\plans\kaurna_qgis.py) for future
+manual overrides only.
 
 ### Slice 2a - Kaurna in the City West app (local data)
 Kaurna (K, slice 1 output) as a has_indoor building in the City West app.
@@ -1064,11 +1099,30 @@ Tests: tests\indoor_merge.test.mjs (synthetic, always; Kaurna, local only),
 ui_check Kaurna block; verify 5/5. Step-free route outside -> L04 through
 the ramp K2-02A and a lift, ramp sloped in the profile (ui_check, tests).
 
+Tier rule in the app (2026-12-09): tier-2 rooms drawn in the services /
+storage colours and found by search only by their exact room id (js/search.js;
+entries without a tier, as P, are tier 1); tier-1 rooms as before.
+
+Routing rule (decision 2026-12-09, P and Kaurna): avoid walking through
+rooms. Search cost only (edge field cost; seconds stay the walking time, so
+times and distances do not change): edges inside a room cost seconds x
+circulation (corridor, foyer, lobby, entry, walkway; stairs, lifts) 1,
+tier-1 rooms >= 30 m2 2, tier-1 rooms < 30 m2 5, tier-2 rooms 10
+(scripts\app\config.yaml routing; P: services / storage tier 2). The router
+uses seconds inside the start and end rooms (graph.json edge_rooms), so only
+passing through a room (in by one door, out by another) costs more; cost >=
+seconds keeps the A* heuristic admissible (tests\router.test.mjs). P: no
+route snapshot changed (13 fixtures, same paths and seconds); over all
+17,020 P room pairs 4,920 routes change their path (median +0.0 s, max
++20.1 s); routes through small tier-1 rooms 2,022 -> 1,371, through tier-2
+rooms 1,905 -> 1,778 (the rest have no other way).
+
 ### Slice 2b - other City West buildings (stop point first)
-Stop point: how room labels are sourced for the sheets with text as
-outlines (most City West sheets: no text layer); options: a label CSV per
-level filled by hand (as K_L02_labels.csv), a render-assisted CSV, or OCR
-(needs a decision). Then per building as Kaurna: rooms / walls / doors /
+Room labels for the sheets with text as outlines (most City West sheets: no
+text layer; decision 2026-12-09): pre-filled automatically from the renders,
+no manual CSV check and no OCR dependency; suspicious labels are flagged by
+the printed area vs the polygon area. Starts once Kaurna is complete. Then
+per building as Kaurna (targets (a)-(e) above): rooms / walls / doors /
 graph, has_indoor switching (Phase 3 step 8), each building's indoor graph
 merged into the City West outdoor graph through its entrances (doors on the
 ground-floor outline within 3 m of the outline -> nearest walk edge, as the
@@ -1076,11 +1130,12 @@ P connectors); search covers City West rooms; the demo note per building
 (topology_src).
 
 ### Acceptance criteria (thresholds after slice 0)
-- Per building and level: rooms closed and non-overlapping, labelled share
-  reported, walls / doors / connectors present; fit residuals within the
-  Phase 3 limits.
-- Graph: every room reachable from an entrance (standard), step-free result or
-  a clear message per level; route_snapshot fixtures for City West.
+- Per building and level: targets (a)-(d) of slice 1 met, (e) reported;
+  walls / doors / connectors present; fit residuals within the Phase 3
+  limits.
+- Graph: every tier-1 room reachable from an entrance, standard and
+  step-free (else a clear message); tier-2 rooms located; the through-room
+  routing rule (slice 2a) applied; route_snapshot fixtures for City West.
 - App: room to room, room to outdoor point and point to room across City West
   with the profile; Mawson Lakes / P unchanged. verify.ps1 passes.
 

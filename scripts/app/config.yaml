@@ -77,3 +77,17 @@ contours:
   index_every: 5               # every 5th contour is an index contour (index = true)
   resolution_m: 2              # DEM resampled (average) before contouring: smoother, smaller
   simplify_m: 0.5
+
+routing:   # avoid walking through rooms (scripts/build_data.py for P, scripts/plans/kaurna_slice1.py for Kaurna)
+  # Edges inside a room get search cost = seconds x factor; seconds stay the real walking time, so reported
+  # times and distances do not change. The router uses seconds (factor 1) inside the start and end rooms, so only
+  # passing through a room (in by one door, out by another) costs more. All factors >= 1: cost >= seconds keeps
+  # the A* heuristic (straight-line seconds at heuristic_speed) admissible.
+  through_factor:
+    circulation: 1     # open_categories below (corridor, foyer, lobby, entry, walkway; stairs and lifts)
+    tier1_large: 2     # tier-1 rooms (students use them) of at least large_m2
+    tier1_small: 5     # tier-1 rooms below large_m2
+    tier2: 10          # tier-2 rooms (staff-only / service)
+  large_m2: 30
+  open_categories: [circulation, stair, lift, external]
+  p_tier2_categories: [services, storage]   # P has no tier field: these categories are tier 2, the rest tier 1

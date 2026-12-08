@@ -61,3 +61,46 @@ test('fixture routes match tests/route_snapshot.json (seconds within 0.01 s)', a
     assert.deepEqual({ ...g, seconds: undefined }, { ...w, seconds: undefined });
   });
 });
+
+// Through-room rule (scripts/app/config.yaml routing): edges inside a room cost seconds x its factor; the start and
+// end rooms cost their seconds. Synthetic graph, all nodes at one point (heuristic 0).
+function synth(edges, rooms) {
+  const n = 1 + Math.max(...edges.flatMap(([s, t]) => [s, t]));
+  return loadGraph({
+    nodes: Array.from({ length: n }, () => [138.6, -34.8, 1]), heuristic_speed: 1.2,
+    edges: edges.map(([s, t, c, sec]) => [s, t, c, sec, 'walk']), edge_rooms: edges.map((e) => e[4] ?? null),
+    connectors: {}, rooms, entrances: [],
+  });
+}
+// RA (node 0) -> door 2 -> {small office OFF via node 4 (5 m, factor 5) | corridor via node 5 (detour m)} -> door 3 -> RB (node 1)
+const officeOrCorridor = (detour) => synth([
+  [0, 2, 5, 1, 'RA'], [2, 4, 12.5, 2.5, 'OFF'], [4, 3, 12.5, 2.5, 'OFF'],
+  [2, 5, detour / 2, detour / 2, 'C'], [5, 3, detour / 2, detour / 2, 'C'], [3, 1, 5, 1, 'RB'],
+], { RA: 0, RB: 1, OFF: 4 });
+const via = (r, node) => r.path.includes(node);
+
+test('a 5 m shortcut through a small office (x5) loses to a 15 m corridor detour', () => {
+  const r = route(officeOrCorridor(15), 'RA', 'RB');
+  assert.ok(r.found && via(r, 5) && !via(r, 4));
+  assert.equal(r.seconds, 17); // seconds stay walking time: 1 + 15 + 1
+});
+
+test('the same shortcut wins against a 60 m detour; reported seconds are walking time', () => {
+  const r = route(officeOrCorridor(60), 'RA', 'RB');
+  assert.ok(r.found && via(r, 4) && !via(r, 5));
+  assert.equal(r.seconds, 7); // 1 + 5 + 1
+});
+
+test('start / end rooms are not penalised (their edges cost seconds)', () => {
+  // inside start room S: to door 2 (10 s, x5) then 1 s to T, or to door 3 (1 s, x5) then 30 s to T
+  const g = synth([[0, 2, 50, 10, 'S'], [2, 1, 1, 1, 'C'], [0, 3, 5, 1, 'S'], [3, 1, 30, 30, 'C']], { S: 0, T: 1 });
+  const r = route(g, 'S', 'T');
+  assert.ok(r.found && via(r, 2), r.path.join(' '));
+  assert.equal(r.seconds, 11);
+});
+
+test('graph.json: cost >= seconds on every edge (A* heuristic in seconds stays admissible)', () => {
+  const json = JSON.parse(readFileSync(new URL('../data/graph.json', import.meta.url), 'utf8'));
+  assert.equal(json.edge_rooms.length, json.edges.length);
+  assert.deepEqual(json.edges.filter(([, , c, sec]) => c < sec), []);
+});

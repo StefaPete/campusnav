@@ -71,10 +71,23 @@ SHRINK = 0.3                  # m; walkable area = room polygon shrunk by this
 STAIR_S = 15                  # s per floor
 LIFT_S, LIFT_FLOOR_S = 30, 10  # s per ride + s per floor
 ATTACH_MAX = 3.0              # m; connector stop without room_id joins the nearest open space within this
-THROUGH_FACTOR = 3.0          # search-cost factor for walking inside non-circulation rooms
 OPEN_CATEGORIES = {"circulation", "stair", "lift", "external", "unnamed"}
 WALL_HALF_WIDTH = 0.04        # m; wall lines become 8 cm wide polygons in walls.geojson
 FIXTURE_ROOMS =["L1-P1-10", "L2-P2-28", "L1-P1-52", "L3-P3-03", "L1-P1-14", "L2-P2-41"]
+
+
+ROUTING = yaml.safe_load((ROOT / "scripts" / "app" / "config.yaml").read_text(encoding="utf-8"))["routing"]
+
+
+def through_factor(category, tier, area_m2):
+    """Search-cost factor for the edges inside a room (scripts/app/config.yaml routing): circulation 1,
+    tier-1 rooms 2 (>= large_m2) or 5, tier-2 rooms 10. Always >= 1, so cost >= seconds."""
+    f = ROUTING["through_factor"]
+    if category in ROUTING["open_categories"]:
+        return float(f["circulation"])
+    if tier == 2:
+        return float(f["tier2"])
+    return float(f["tier1_large"] if area_m2 >= ROUTING["large_m2"] else f["tier1_small"])
 
 
 def load_config():
@@ -239,17 +252,19 @@ def candidates(cfg):
 
 class Graph:
     """Nodes (x, y, level) in EPSG:7854 and an undirected edge table
-    (source, target, cost, seconds, kind); cost is what the router minimises."""
+    (source, target, cost, seconds, kind); cost is what the router minimises. edge_rooms: the room id of
+    each edge inside a room (None elsewhere), for the router's start / end room rule."""
 
     def __init__(self):
-        self.nodes, self.edges = [], []
+        self.nodes, self.edges, self.edge_rooms = [], [], []
 
     def node(self, p, level):
         self.nodes.append((p.x, p.y, int(level)))
         return len(self.nodes) - 1
 
-    def edge(self, a, b, seconds, kind, factor=1.0):
+    def edge(self, a, b, seconds, kind, factor=1.0, room=None):
         self.edges.append((a, b, round(seconds * factor, 2), round(seconds, 2), kind))
+        self.edge_rooms.append(room)
 
 
 def reflex_vertices(area):
@@ -265,17 +280,17 @@ def reflex_vertices(area):
     return pts
 
 
-def room_graph(g, room, anchors, factor):
+def room_graph(g, room, anchors, factor, rid=None):
     """Visibility graph inside one room's walkable area (polygon shrunk by
     SHRINK). anchors are (node, point) pairs (doors, connectors) to join it.
-    Returns the room's centre node, the route start/end for the room."""
+    Returns the room's centre node, the route start/end for the room. rid: the room id on its edges."""
     level = room["level"]
     area = room.geometry.simplify(0.05).buffer(-SHRINK, join_style="mitre")
     if area.is_empty:  # too narrow to shrink: everything meets at one point
         c = room.geometry.point_on_surface()
         centre = g.node(c, level)
         for n, p in anchors:
-            g.edge(n, centre, p.distance(c) / WALK_SPEED, "walk", factor)
+            g.edge(n, centre, p.distance(c) / WALK_SPEED, "walk", factor, rid)
         return centre
     inside = area.buffer(0.01)
     shapely.prepare(inside)
@@ -287,7 +302,7 @@ def room_graph(g, room, anchors, factor):
         else:  # door in the wall gap: step to the nearest walkable point
             q = nearest_points(area, p)[0]
             portal = g.node(q, level)
-            g.edge(n, portal, p.distance(q) / WALK_SPEED, "walk", factor)
+            g.edge(n, portal, p.distance(q) / WALK_SPEED, "walk", factor, rid)
             vis.append((portal, q))
     vis += [(g.node(p, level), p) for p in reflex_vertices(area)]
     if len(vis) > 1:
@@ -296,7 +311,7 @@ def room_graph(g, room, anchors, factor):
         segs = shapely.linestrings(np.stack([xy[i], xy[j]], axis=1))
         ok = shapely.covers(inside, segs)
         for a, b, s in zip(i[ok], j[ok], segs[ok]):
-            g.edge(vis[a][0], vis[b][0], s.length / WALK_SPEED, "walk", factor)
+            g.edge(vis[a][0], vis[b][0], s.length / WALK_SPEED, "walk", factor, rid)
     return vis[0][0]
 
 
@@ -375,8 +390,9 @@ def build(cfg, use_anchor=True):
 
     centres = {}
     for rid, room in rooms.iterrows():
-        factor = 1.0 if room["category"] in OPEN_CATEGORIES else THROUGH_FACTOR
-        centres[rid] = room_graph(g, room, anchors[rid], factor)
+        tier = 2 if room["category"] in ROUTING["p_tier2_categories"] else 1
+        factor = through_factor(room["category"], tier, room.geometry.area)
+        centres[rid] = room_graph(g, room, anchors[rid], factor, rid)
 
     anchor_lines, anchor_summary = anchor_qa(src, anchor_note, fails)
     qa = qa_checks(rooms, doors, conns, n_rejected, g, centres, conn_kinds, stops, attachments, fails)
@@ -603,7 +619,7 @@ def export(cfg, src, rooms, doors, g, centres, entrances, conn_kinds, anchor_not
     write_json(out / "graph.json", {
         "crs": WEB_CRS, "walk_speed": WALK_SPEED, "heuristic_speed": round(speed * 1.01, 3),
         "node_fields": ["lon", "lat", "level"], "nodes": nodes,
-        "edge_fields": ["source", "target", "cost", "seconds", "kind"], "edges": g.edges,
+        "edge_fields": ["source", "target", "cost", "seconds", "kind"], "edges": g.edges, "edge_rooms": g.edge_rooms,
         "connectors": conn_kinds, "rooms": centres, "entrances": entrances,
     })
 

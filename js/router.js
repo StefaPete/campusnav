@@ -1,6 +1,8 @@
 // A* router over data/graph.json (edge table: source, target, cost, seconds, kind), or over the indoor graph
 // merged with an outdoor network (js/outdoor.js, Phase 2f: optional node z, edge geometry, step kinds).
 // Profiles: standard, and stepFree (skips edges of stair connectors and of step kinds, e.g. outdoor steps).
+// Search cost: edges inside a room carry cost = seconds x a through-room factor (scripts/app/config.yaml routing);
+// inside the start and end rooms (edge_rooms) the router uses seconds, so only passing through a room costs more.
 
 const EARTH_M_PER_DEG = 6371008.8 * Math.PI / 180;
 
@@ -31,7 +33,7 @@ export function loadGraph(json) {
   const lat0 = lat.reduce((a, b) => a + b, 0) / n;
   return {
     n, start, to, cost, seconds, kind, stair, lon, lat, level, z, eid, fwd,
-    edges: json.edges, geom: json.geom ?? null, isStair,
+    edges: json.edges, geom: json.geom ?? null, isStair, edgeRooms: json.edge_rooms ?? null,
     rooms: json.rooms, entrances: json.entrances, connectors: json.connectors,
     kx: EARTH_M_PER_DEG * Math.cos(lat0 * Math.PI / 180), ky: EARTH_M_PER_DEG,
     speed: json.heuristic_speed,
@@ -48,6 +50,9 @@ export function route(g, fromId, toId, { stepFree = false } = {}) {
   const pt = (x) => x !== null && typeof x === 'object' && Number.isInteger(x.edge);
   const node = (x) => (typeof x === 'number' && x >= 0 && x < g.n ? x : pt(x) ? undefined : g.rooms[x]);
   const s = pt(fromId) ? S : node(fromId), t = pt(toId) ? T : node(toId);
+  // start / end rooms are never penalised: their own edges cost their seconds
+  const ends = new Set([fromId, toId].filter((x) => typeof x === 'string'));
+  const er = ends.size && g.edgeRooms ? g.edgeRooms : null;
   if (s === undefined || t === undefined) {
     return { found: false, message: `Unknown room: ${s === undefined ? fromId : toId}` };
   }
@@ -88,7 +93,7 @@ export function route(g, fromId, toId, { stepFree = false } = {}) {
     if (u < g.n) {
       for (let i = g.start[u]; i < g.start[u + 1]; i++) {
         if (stepFree && g.stair[i]) continue;
-        const v = g.to[i], d = dist[u] + g.cost[i];
+        const v = g.to[i], d = dist[u] + (er && ends.has(er[g.eid[i]]) ? g.seconds[i] : g.cost[i]);
         if (d < dist[v]) { dist[v] = d; prev[v] = u; via[v] = i; viaX[v] = null; heap.push(d + h(v), v); }
       }
     }

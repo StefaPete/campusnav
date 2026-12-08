@@ -116,11 +116,14 @@ test('Kaurna merge: all entrance links and overlay joins placed, outdoor cost ke
     kg.entrance_links.length + (ov.indoor_links ?? []).length);
 });
 
-test('Kaurna: every searchable room reachable from outside (standard); floors and connectors on the way', { skip }, () => {
+// PLAN.md Phase 3a target (c): every tier-1 room reachable; tier-2 rooms (staff-only / service) need location only,
+// so an unreachable one is reported, not failed
+test('Kaurna: every tier-1 room reachable from outside (standard); floors and connectors on the way', { skip }, (t) => {
   const { b, kg, g } = kaurna();
   const from = snap(g, kg.entrance_links[0].walk_lon, kg.entrance_links[0].walk_lat);
-  const bad = b.search.filter((r) => !route(g, from, r.id).found).map((r) => r.id);
-  assert.deepEqual(bad, []);
+  const bad = b.search.filter((r) => !route(g, from, r.id).found);
+  t.diagnostic(`tier-2 rooms without a route (location only): ${bad.filter((r) => r.tier === 2).map((r) => r.id).join(', ') || 'none'}`);
+  assert.deepEqual(bad.filter((r) => r.tier !== 2).map((r) => r.id), []);
   const top = Math.max(...b.levels.map((l) => l.level));
   const r = route(g, from, b.search.find((x) => x.level === top).id);
   assert.equal(r.levels[0], 0);
@@ -155,12 +158,12 @@ test('Kaurna step-free: from outside to an upper floor through the ramp and a li
   assert.ok(Math.abs(ramp.at(-1).z - ramp[0].z) > 0, 'ramp not flat');
 });
 
-test('Kaurna step-free reach on L02-L04 from the step-free entrances (slice 1 target)', { skip }, (t) => {
+test('Kaurna step-free reach of tier-1 rooms on L02-L04 from the step-free entrances (target c)', { skip }, (t) => {
     const { b, kg, g } = kaurna();
     const sfLink = kg.entrance_links.find((l) => l.step_free);
     const from = snap(g, sfLink.walk_lon, sfLink.walk_lat, { stepFree: true });
     const per = {};
-    for (const r of b.search) {
+    for (const r of b.search.filter((x) => x.tier !== 2)) {
       per[r.level] ??= [0, 0];
       per[r.level][1]++;
       if (route(g, from, r.id, { stepFree: true }).found) per[r.level][0]++;

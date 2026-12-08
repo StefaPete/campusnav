@@ -823,7 +823,49 @@ try {
     await ev(`(() => { const q = document.getElementById('q'); q.value = 'P1-10'; q.dispatchEvent(new Event('input')); })()`);
     check('Kaurna: search covers City West only (no P rooms)', await ev(`!document.querySelector('#results li[data-i]')
       || [...document.querySelectorAll('#results li[data-i]')].every((li) => !/^P1-10/.test(li.textContent.trim()))`));
+    // tier rule: a tier-2 room (staff-only / service) is not found by its name, only by its exact room id; drawn in the
+    // services / storage colour
+    const t2 = await ev(`campusnav.state.indoor.rooms.find((r) => r.tier === 2 && r.name && campusnav.state.indoor.rooms
+      .some((x) => x.tier !== 2 && x.name) )`);
+    const listed = async (q) => ev(`(async () => { const q = document.getElementById('q'); q.value = ${JSON.stringify(q)};
+      q.dispatchEvent(new Event('input')); await new Promise((r) => setTimeout(r, 150));
+      return [...document.querySelectorAll('#results li[data-i]')].map((li) => li.textContent.trim().split(/\\s+/)[0]); })()`);
+    const byName = await listed(t2.name), byId = await listed(t2.id);
+    const t2Colour = await ev(`(async () => { const f = (await (await fetch('data/campus/CITY_WEST/indoor/K_rooms.geojson')).json()).features;
+      return f.filter((x) => x.properties.tier === 2).every((x) => ['services', 'storage'].includes(x.properties.category)); })()`);
+    check('Kaurna tier rule: a tier-2 room is not found by its name, only by its exact id; tier-2 rooms drawn as services / storage',
+      t2 && !byName.includes(t2.id) && byId[0] === t2.id && t2Colour, `${t2?.id} ${t2?.name}: name -> [${byName}], id -> [${byId}]`);
     await ev(`(() => { const q = document.getElementById('q'); q.value = ''; q.dispatchEvent(new Event('input')); })()`);
+    // through-room rule: a tier-1 pair whose shortest walk (seconds only) cuts through a small room (factor >= 5)
+    // routes around it in the app when a corridor exists
+    const thr = await ev(`(async () => { const { route } = await import('./js/router.js');
+      const g = campusnav.graph, er = g.edgeRooms, fac = {};
+      g.edges.forEach(([, , c, s], e) => { const r = er?.[e]; if (r && s > 0) fac[r] = Math.max(fac[r] ?? 1, c / s); });
+      const g0 = { ...g, cost: g.seconds };
+      const ids = campusnav.state.indoor.rooms.filter((r) => r.tier !== 2 && r.id in g.rooms).map((r) => r.id);
+      const small = (r, a, b) => [...new Set(r.pieces.map((p) => er[p.edge]).filter((x) => x && x !== a && x !== b && fac[x] >= 5))];
+      for (const a of ids) for (const b of ids) {
+        if (a >= b) continue;
+        const r0 = route(g0, a, b), via = r0.found ? small(r0, a, b) : [];
+        if (!via.length) continue;
+        const r1 = route(g, a, b);
+        if (r1.found && !small(r1, a, b).length) return { a, b, via, s0: r0.seconds, s1: r1.seconds };
+      }
+      return null; })()`);
+    if (thr) {
+      await open(`?campus=CITY_WEST&from=${thr.a}&to=${thr.b}`);
+      await waitFor('campusnav.state.result !== null', 8000).catch(() => {});
+    }
+    const thrApp = thr && await ev(`(() => { const r = campusnav.state.result, er = campusnav.graph.edgeRooms;
+      return r?.found ? { via: [...new Set(r.pieces.map((p) => er[p.edge]).filter((x) => ${JSON.stringify(thr.via)}.includes(x)))],
+        sec: r.seconds } : null; })()`);
+    check('Kaurna through-room rule: a route whose shortest walk cuts through a small room goes round it by corridor in the app',
+      thr && thrApp && thrApp.via.length === 0 && Math.abs(thrApp.sec - thr.s1) < 0.5 && thr.s1 >= thr.s0,
+      JSON.stringify({ thr, thrApp }));
+    if (thr) {
+      await open('?campus=CITY_WEST');
+      await waitFor(`!document.getElementById('from-pick').hidden && !!campusnav.state.indoor`, 8000).catch(() => {});
+    }
     // a route from outside (the walk point of the entry with steps) to a room on L4: deep link with ?campus=
     const kFrom = await ev(`(async () => { const kg = await (await fetch('data/campus/CITY_WEST/indoor/K_graph.json')).json();
       const l = kg.entrance_links.find((x) => !x.step_free) ?? kg.entrance_links[0]; return [l.walk_lat, l.walk_lon]; })()`);

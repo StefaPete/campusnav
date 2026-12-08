@@ -68,3 +68,17 @@ test('rooms keep their ranking next to buildings', () => {
   assert.equal(search(rooms, buildings, 'P1-10')[0].number, 'P1-10');
   assert.deepEqual(searchRooms(rooms, 'P2-43'), search(rooms, [], 'P2-43'));
 });
+
+test('tier-2 rooms match only their exact room id (Phase 3a)', () => {
+  const rooms = [
+    { id: 'K2-19', number: 'K2-19', name: 'CLNR', level: 2, tier: 2 },
+    { id: 'K2-18', number: 'K2-18', name: 'MEETING', level: 2, tier: 1 },
+    { id: 'L1-P1-10', number: 'P1-10', name: 'CLNR', level: 1 }, // no tier: tier 1
+  ];
+  const ids = (q) => searchRooms(rooms, q).map((r) => r.id);
+  assert.deepEqual(ids('CLNR'), ['L1-P1-10']);    // not by name
+  assert.deepEqual(ids('K2-1'), ['K2-18']);       // not by prefix
+  assert.deepEqual(ids('K2-19'), ['K2-19']);      // exact id
+  assert.deepEqual(ids('k2 19'), ['K2-19']);
+  assert.deepEqual(ids('2-19'), []);              // no building letter: not the exact id
+});
