@@ -22,7 +22,8 @@ PLANS = ROOT / "gis" / "plans"
 OUT = ROOT / "data" / "campus" / "CITY_WEST" / "indoor"
 # (code, plan folder, name): order = merge order (Kaurna first: its node indices stay as before)
 BUILDINGS = [("K", "kaurna", "Kaurna Building"), ("DP", "DP", "David Pank Building"),
-             ("L", "L", "Liverpool Street Studios"), ("LB", "LB", "Lewis O'Brien Building")]
+             ("L", "L", "Liverpool Street Studios"), ("LB", "LB", "Lewis O'Brien Building"),
+             ("JS", "JS", "Jeffrey Smart Building")]
 ROUND = 7
 
 

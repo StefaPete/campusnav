@@ -371,17 +371,21 @@ def close_doors(doors, door_lines, bounds_ink):
     return out
 
 
-def faces(bounds, closures, fixed=()):
+def faces(bounds, closures, fixed=(), extra=None):
     """Room faces: the building outline minus the wall ink (line work + door closures, buffered GAP,
     closed by CLOSE_R: openings < 2 CLOSE_R without a swing shut, passable in the graph); each face opened
     (OPEN) to cut thin cavity channels and grown back to the lines; non-overlapping; furniture islands stay
-    holes. fixed: polygons kept as faces as they are (L02 stairs from their treads).
+    holes. fixed: polygons kept as faces as they are (L02 stairs from their treads). extra: floor area the ink
+    outline misses (build_building floor_from_footprint: the fitted footprint in the plan frame), added to it.
     Returns (faces, outline, closed ink)."""
     lines = np.asarray(bounds + closures, dtype=object)
     snap = lambda g: shapely.set_precision(g, GRID)
     ink = snap(shapely.union_all(shapely.buffer(lines, GAP, cap_style="flat")))
     closed = snap(ink.buffer(CLOSE_R, join_style="mitre").buffer(-CLOSE_R, join_style="mitre").union(ink))
     outline = shapely.Polygon(max(shapely.get_parts(closed), key=lambda g: g.area).exterior)
+    if extra is not None and not extra.is_empty:
+        u = polys(shapely.make_valid(shapely.union_all([outline, snap(extra)])))
+        outline = shapely.Polygon(max(shapely.get_parts(u), key=lambda g: g.area).exterior)
     thin = snap(shapely.union_all(shapely.buffer(lines, 0.005, cap_style="flat")))
     fixed = [snap(f.intersection(outline)) for f in fixed]
     out, taken = list(fixed), snap(shapely.union_all(fixed)) if fixed else shapely.Polygon()
@@ -1172,7 +1176,7 @@ def orient_doors(doors, rooms):
 
 
 # ---------- main ----------
-def process_level(level, paths, texts, split_lines=(), door_pts=()):
+def process_level(level, paths, texts, split_lines=(), door_pts=(), extra_floor=None):
     """Rooms, portals and cores of one sheet (plan frame). split_lines: extra room boundaries (passable,
     from K_edits split_lines); door_pts: (Point, kind) doors / openings added between the two nearest rooms."""
     bounds, doors, door_lines, stairs, lifts, leaders, walls = level_linework(level, paths)
@@ -1180,7 +1184,7 @@ def process_level(level, paths, texts, split_lines=(), door_pts=()):
     doors = close_doors(doors, shapely.union_all(door_lines), wall_ink)
     shafts = car_boxes(lifts)  # lift cars cut out as faces of their own (the lobby stays circulation)
     fs, outline, ink = faces(bounds, [d["closure"] for d in doors] + list(split_lines),
-                             (stairs if level in PSCRIPT_LEVELS else []) + shafts)
+                             (stairs if level in PSCRIPT_LEVELS else []) + shafts, extra=extra_floor)
     labels = text_labels(texts, leaders, level) if level not in PSCRIPT_LEVELS else csv_labels(level)
     if level in PSCRIPT_LEVELS:  # a STAIR label on the landing: into the nearest stair (tread hull) within 1.5 m
         for lb in labels:

@@ -13,6 +13,8 @@ Settings: gis/plans/<code>/config.yaml (local, gitignored), for example
   pscript_levels: [1]          # sheets with text as outlines: labels from <code>_L<nn>_labels.csv
   entry_access: {}             # optional {room id: [steps|walk, note]} read from the sheet
   exceptions: {}               # optional {room id: reason}: listed exceptions to the targets
+  floor_from_footprint: []     # optional levels whose ink outline misses floor area: extend it by the fitted footprint
+  openings: {}                 # optional {level: [[x, y]]} plan-frame openings the sheet does not draw (open stair foot)
 
 Steps (kaurna_slice1.py, configured per building): scale bar, rigid fit to the AU footprint, level registration
 on the lift / stair cores (all walls without a common core), faces, room_partition, doors, stairs / lifts, tiers,
@@ -26,6 +28,7 @@ import sys
 from pathlib import Path
 
 import yaml
+import shapely
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
@@ -50,7 +53,8 @@ def main():
     args = ap.parse_args()
     if args.code == "K":
         sys.exit("Kaurna: python scripts/plans/kaurna_slice1.py (its edits and access layers)")
-    eng.configure(load(args.code))
+    cfg = load(args.code)
+    eng.configure(cfg)
     sheets = {}
     for level, f in eng.SHEETS.items():
         paths, texts, _ = eng.read_page(args.pdf_dir / f, eng.PT_PER_M)
@@ -62,7 +66,23 @@ def main():
         sheets[level] = (paths, texts)
     if args.labels_csv:
         return
-    lv = {L: eng.process_level(L, *pt) for L, pt in sheets.items()}
+    # openings read from the plan where the sheet draws none (an open stair foot): {level: [[x, y(, kind)]]} in
+    # the plan frame, added between the two nearest rooms (as an edits-layer door point would be)
+    op = {int(L): [(shapely.Point(p[0], p[1]), p[2] if len(p) > 2 else "opening") for p in pts]
+          for L, pts in (cfg.get("openings") or {}).items()}
+    lv = {L: eng.process_level(L, *pt, door_pts=op.get(L, ())) for L, pt in sheets.items()}
+    ff = [int(L) for L in cfg.get("floor_from_footprint") or [] if int(L) in lv]
+    if ff:  # the ink outline misses floor area (facade glazing not on a wall layer): second pass with the
+        # fitted AU footprint in the level's plan frame, clipped to the sheet's line work, added to the outline
+        a3, reg, _ = eng.anchors(lv)
+        ref = eng.footprint_ref()
+        for L in ff:
+            if reg[L][0] is None:
+                continue
+            fp = eng.inverse_anchor(eng.inverse_anchor(ref, a3), reg[L][0])
+            lv[L] = eng.process_level(L, *sheets[L], door_pts=op.get(L, ()),
+                                       extra_floor=fp.intersection(shapely.box(*lv[L]["wall_ink"].bounds)))
+            print(f"L{L:02d}: floor outline extended by the fitted footprint ({lv[L]['outline'].area:.0f} m2)")
     eng.build(lv, backgrounds=args.backgrounds)
 
 

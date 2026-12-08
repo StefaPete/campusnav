@@ -354,6 +354,20 @@ try {
         `${ri.summary}; ${ri.steps.length} steps`);
       await shot(`live_CITY_WEST_indoor${sf ? '_sf' : ''}`);
     }
+    // Kaurna -> Jeffrey Smart (once JS is published): standard and step-free
+    const hasJS = await ev(`campusnav.state.indoors.some((b) => b.code === 'JS')`);
+    for (const sf of hasJS ? [false, true] : []) {
+      await open(`?campus=CITY_WEST&from=K2-08&to=JS2-09A${sf ? '&stepfree=1' : ''}`);
+      await waitFor('campusnav.state.result?.found === true', 20000).catch(() => {});
+      await tiles();
+      ri = await routeInfo();
+      const kinds = await ev(`(() => { const r = campusnav.state.result; return r?.found ? r.pieces.map((x) => x.kind) : []; })()`);
+      check(`CITY_WEST route K2-08 -> JS2-09A (Jeffrey Smart)${sf ? ' step-free' : ''}: leave Kaurna, outdoor network, enter Jeffrey Smart`,
+        ri.found && ri.levels.split(',').includes('0') && ri.steps.some((x) => /^Leave Kaurna/.test(x))
+          && ri.steps.some((x) => /^Enter Jeffrey Smart/.test(x))
+          && (!sf || !kinds.some((k) => /^stair|^steps$|^entrance_steps$/.test(k))), `${ri.summary}; ${ri.steps.length} steps`);
+      await shot(`live_CITY_WEST_k_js${sf ? '_sf' : ''}`);
+    }
   }
 
   // ---------- network ----------

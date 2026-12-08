@@ -819,10 +819,20 @@ try {
       const g = f.geometry, ring = (g.type === 'Polygon' ? g.coordinates : g.coordinates[0])[0];
       const c = ring.reduce((a, q) => [a[0] + q[0] / ring.length, a[1] + q[1] / ring.length], [0, 0]);
       m.jumpTo({ center: c, zoom: 17 }); const p = m.project(c); return [p.x, p.y]; })()`);
-    for (const [code, rail, lowest] of [['DP', 'L2,L1', 1], ['L', 'L1', 1], ['LB', 'L2,L1', 1], ['K', 'L4,L3,L2', 2]]) {
+    // a point on the building itself (the vertex mean of a concave footprint can fall outside it): after the tiles
+    const bldgPick = (code) => ev(`(() => { const m = campusnav.map;
+      const f = campusnav.state.bldgData.features.find((x) => x.properties.has_indoor === '${code}'); if (!f) return null;
+      const g = f.geometry, ring = (g.type === 'Polygon' ? g.coordinates : g.coordinates[0])[0];
+      const c = ring.reduce((a, q) => [a[0] + q[0] / ring.length, a[1] + q[1] / ring.length], [0, 0]);
+      for (const k of [c, ...ring.map((q) => [(c[0] + q[0]) / 2, (c[1] + q[1]) / 2])]) {
+        const p = m.project(k);
+        if (m.queryRenderedFeatures([p.x, p.y]).some((x) => x.properties.has_indoor === '${code}')) return [p.x, p.y]; }
+      const p = m.project(c); return [p.x, p.y]; })()`);
+    for (const [code, rail, lowest] of [['DP', 'L2,L1', 1], ['L', 'L1', 1], ['LB', 'L2,L1', 1], ['JS', 'L2,L1', 1], ['K', 'L4,L3,L2', 2]]) {
       await ev(`void campusnav.map.setPadding({ top: 0, right: 0, bottom: 0, left: 0 })`);
-      const pt = await bldgClick(code);
+      await bldgClick(code);
       await tilesReady().catch(() => {});
+      const pt = await bldgPick(code);
       if (pt) await click(pt);
       const pop = await ev(`document.querySelector('.bcard .floors')?.textContent ?? ''`);
       await ev(`document.querySelector('.bcard .enter')?.click()`);
@@ -938,6 +948,24 @@ try {
     check('Kaurna step-free profile: ramp (sloped) and lift', kPr.shown && kPr.segs.includes('ramp') && kPr.segs.includes('lift')
       && /ramp/.test(kPr.legend), `${kPr.segs.join('/')}; ${kPr.legend}`);
     await shot('p3a_kaurna_stepfree');
+    // Kaurna -> Jeffrey Smart: two buildings joined through the City West walking network, standard and step-free
+    await open('?campus=CITY_WEST&from=K2-08&to=JS2-09A');
+    await waitFor('campusnav.state.result !== null', 8000).catch(() => {});
+    const kjs = async () => ev(`(() => { const r = campusnav.state.result; return r?.found
+      ? { found: true, outdoor: r.levels.includes(0), noStairs: r.pieces.every((p) => !campusnav.graph.isStair(p.kind)),
+        steps: [...document.querySelectorAll('#steps li')].map((l) => l.textContent).join(' | ') }
+      : { found: false, msg: document.getElementById('message').textContent }; })()`);
+    const kj = await kjs();
+    check('City West route K2-08 -> JS2-09A (Jeffrey Smart L2): leaves Kaurna, outdoor network, enters Jeffrey Smart',
+      kj.found && kj.outdoor && /Leave Kaurna Building/.test(kj.steps) && /Enter Jeffrey Smart Building/.test(kj.steps)
+      && /JS2-09A/.test(kj.steps), JSON.stringify(kj));
+    await ev(`document.getElementById('stepfree').click()`);
+    await sleep(400);
+    const kjSf = await kjs();
+    check('City West route K2-08 -> JS2-09A step-free: found, no stairs or steps, enters Jeffrey Smart',
+      kjSf.found && kjSf.noStairs && /Enter Jeffrey Smart Building/.test(kjSf.steps), JSON.stringify(kjSf));
+    await shot('p3a_k_to_js');
+    await ev(`document.getElementById('stepfree').click()`);
     // the room links: a Kaurna room link with ?campus= opens City West
     await open('?campus=CITY_WEST&to=K3-01');
     await waitFor('!!campusnav.state.indoor', 8000).catch(() => {});
