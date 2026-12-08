@@ -1160,18 +1160,47 @@ floor covered / overlaps; (e) soft):
 | building | levels | rooms | tier 1 | (a) | (b) | (c) | (d) | status |
 |---|---|---|---|---|---|---|---|---|
 | K Kaurna | L02-L04 | 212 | 140 | 48/48, 52/52, 51/51 | 98 / 96 / 96 % | 49/49, 48/48, 43/43 | 96.0 / 99.2 / 99.2 % / 0 | published |
-| DP David Pank | L01, L02 | 120 | 90 | 48/48, 52/52 | 96 / 95 % | 40/40, 48/48 | 98.5 / 99.5 % / 0 | published |
+| DP David Pank | L01, L02 | 120 | 92 | 48/48, 52/52 | 96 / 97 % | 42/42, 48/48 | 98.5 / 99.5 % / 0 | published |
 | N | L01, L02 | - | - | 14/14, 9/9 | 100 / 82 % | 0/6, 0/7 | 92.9 / 94.7 % / 0 | skipped: no entrance found (doors onto the courtyards / verandah not resolved), floor cover < 95 %, two attempts |
-| L Liverpool Street Studios | L01 | 42 | 34 | 16/16 | 100 % | 34/34 | 99.3 % / 0 | published |
+| L Liverpool Street Studios | L01 | 42 | 35 | 16/16 | 100 % | 35/35 | 99.3 % / 0 | published |
 | LS 60 Light Square | L02 | - | - | - | - | - | - | skipped: only level 02 drawn (upper-floor tenancy reached by lifts from an undrawn ground floor): no entrance possible |
 | HC Health and Medical Clinic | L01 | 76 | - | 62/62 | 100 % | 40/47 | 98.7 % / 0 | skipped: the AU footprint covers only part of the plan (784 of 1,237 m2; fit median 3.5 m, IoU 0.63); rehabilitation wing reached by an unlabelled ramp |
 | CC Child Care Centre | L01 | 83 | - | 43/44 | 86 % | 15/19 | 97.5 % / 0 | skipped: the sheet outline holds yards and decks; fit IoU 0.39 (indoor-room fit 0.51, median 2.1 m), doors 86 %, two attempts |
-| LB Lewis O'Brien | L01, L02 | 115 | 92 | 46/46, 50/50 | 95 / 100 % | 50/50, 42/42 | 98.6 / 98.4 % / 0 | published (L00 undercroft and L03 roof plant not used; fit on L02: 0.43 m / 0.90) |
+| LB Lewis O'Brien | L01, L02 | 115 | 94 | 46/46, 50/50 | 98 / 100 % | 52/52, 42/42 | 98.6 / 98.4 % / 0 | published (L00 undercroft and L03 roof plant not used; fit on L02: 0.43 m / 0.90) |
 | EH Enterprise Hub | L00-L02 | - | - | - | - | - | - | skipped: the AU footprint (1,457 m2, Lloyd Building outline) is larger than the drawn floor plates (1,082-1,104 m2); fit IoU 0.73 < 0.85 on L01 and L00 |
 | PH Pridham Hall | L00-L02 | 215 | - | 41/41, 48/52, 41/41 | - | 0/41, 23/36, 0/33 | - | skipped: fit passes on L01 (0.36 m, IoU 0.97) but L00 registers 17.7 deg rotated on stair PH0-60 (no common core), printed-area match 33-42 %, no lift links L00 / L02 step-free; two attempts (fit level, ground level) |
-| JS Jeffrey Smart | L01, L02 | 198 | 120 | 48/48, 43/43 | 97 / 95 % | 71/71, 46/46 | 98.3 / 97.6 % / 0 | published (L03 plan missing: L04-L08 not yet; fit on L02 0.42 m / IoU 0.93; L01 floor outline extended by the fitted footprint where the glazed open-plan zone has no wall ink (floor_from_footprint), shared between its labels by room_partition; openings read from the plan at the open stair feet (stairs 60, 61); JS2-LIFT1-4 labels added (lift text without id); exceptions JS2-U04 (no way in), JS2-U11 / U17 (landings of the tiered lobby steps); 3 entrances: JS1-E18 entry and two dining doors) |
+| JS Jeffrey Smart | L01, L02 | 198 | 129 | 48/48, 43/43 | 97 / 100 % | 75/75, 51/51 | 98.3 / 97.6 % / 0 | published (L03 plan missing: L04-L08 not yet; fit on L02 0.42 m / IoU 0.93; L01 floor outline extended by the fitted footprint where the glazed open-plan zone has no wall ink (floor_from_footprint), shared between its labels by room_partition; openings read from the plan at the open stair feet (stairs 60, 61); JS2-LIFT1-4 labels added (lift text without id); exceptions JS2-U04 (no way in), JS2-U11 / U17 (landings of the tiered lobby steps); 3 entrances: JS1-E18 entry and two dining doors) |
 
 JS upper floors (L04-L07; L03 plan missing, L08 plant only): tried, not published; JS stays at L01-L02. Registration is good (<= 0.27 m) and the lifts / stairs bridge L02 -> L04, but (b) fails on L04 77 %, L05 93 %, L06 76 %: the female toilet cubicle partitions are drawn at 0.06 pt, the same weight as furniture and hatching, so no wall-width rule separates them (needs split lines in a QGIS edits layer); (c) fails on L04-L07: the glazed project rooms have no door drawn (sliding glass) and the stair feet are open. L05 has a text layer but no CAD layers: its line work is read by width and its labels CSV comes from the text layer. Label CSVs for L04-L07 are kept locally (gis/plans/JS) for that edit pass.
+
+Rules run (2026-12-09, all City West buildings, build role; Kaurna unchanged):
+- Entrances: a room named ENTRY / AIRLOCK / AIR LOCK / FOYER / ENTRANCE / LOBBY whose outer wall lies
+  within 1.5 m of the footprint edge (segments >= 1 m) gets an entrance at its external door (a door
+  closure within 1.5 m of that edge), else at the midpoint of its longest facade segment; steps / walk by
+  the usual rule. Added: DP1-01 FOYER, DP1-24 LOBBY; LB1-32 FOYER; JS1-01 FOYER, JS1-01A AIR LOCK, JS1-90
+  ENTRY (Hindley St, restored). K and L unchanged.
+- Tiers: a named room that matches no pattern is tier 1 ('other', searchable); tier 2 only for the
+  explicit storage / services / staff / outdoor patterns and unnamed rooms. Added patterns: HUB,
+  TECHNOLOGY, LIBRARY DESK (amenity); COLD / COOL ROOM, COMPACTUS (storage); CLNR, UTILITY, SPRINKLER,
+  TRANSFORMER, MOTOR, SERVICE, COMMUNICATION, RACK, A/V, AUDIO VISUAL, DIMMER, BMS, EWIS, MECP, MSB, SVR,
+  VOID, SHAFT (services); BALCONY, TERRACE, VERANDAH, DECK, PORCH, COURTYARD, ROOF (outdoor, tier 2).
+  Tier 2 -> 1: DP1-41A AIR LOCK, DP1-42 TEA ALCOVE; L1-03 SEATING AREA; LB1-09 WAITING, LB1-29 MOOT COURT;
+  JS1-01A AIR LOCK, JS1-05A AIR LOCK, JS1-07 CAREER SHOP, JS1-13A FORUM, JS2-03 SPECIAL COLLECTION,
+  JS2-03A READING, JS2-10 TECHNOLOGY HUB, JS2-11B WAITING, JS2-22 MULTI ACCESS SUITE. One K tier-2 block
+  (K2-22B COLD ROOM) changes category services -> storage only.
+- (b): a door whose two sides land in the same toilet / shower / change room is a cubicle door, not
+  counted (the block stays one room).
+- (c), on the levels in config door_rule_levels only: a doorless named tier-1 room opens on its longest
+  shared edge with circulation (else its largest neighbour); an open stair foot opens onto the
+  circulation face it borders most.
+JS L04-L07 with these rules (attempt 1): (a) 35/35, 42/42, 47/47, 44/44; (b) 91 / 96 / 89 / 100 %;
+(c) 44/45, 48/49, 49/52, 72/77; (d) 97.6 / 97.0 / 98.2 / 95.0 %. (b) still fails on L04 and L06: doors
+into small cupboards whose box has no face of its own (L04 (16.3, -25.2), L06 (59.0, -19.6)) and the
+female toilet lobby door (43.7, -11.3) landing in an unnamed face; (c) fails on unreachable tread
+landings (JSn-U01 / U02), JS6-15 TECHNOLOGY ROOM (door onto a VOID face), JS7-22B SHOWER and the L07
+stairs (not step-free). No in-scope fix without loosening (b) or a further rule: JS stays at L01-L02.
+DP1-52 / DP1-53 RAMP and DP1-91 ENTRY would be joined by the (c) doorless rule; not applied to DP
+(published DP unchanged except tiers and entrances).
 | DB Dorrit Black | L03-L07 | 288 | - | 28/28, 36/36, 35/35, 38/38, 20/20 | 92 / 98 / 100 / 100 / 97 % | 16/16, 28/28, 24/24, 30/30, 19/19 | 98.4 / 98.2 / 99.1 / 97.7 / 97.1 % / 0 | skipped: (b) L03 92 % < 95 %: 4 doors drawn where the partition wall is not (circulation C01, stair 30 lobby, corridor 01), needs a QGIS edit; fit 0.20 m / IoU 0.96 on L07; lift labels cut off on L04-L07 (DBn-LIFT1/2 added at the LIF fragments); two attempts |
 | H Hawke | L02-L06 | 259 | - | 39/39, 26/26, 44/44, 37/37, 23/23 | 91 / 92 / 100 / 91 / 100 % | 25/29, 35/35, 40/41, 22/26, 23/23 | 94.0 / 89.8 / 99.3 / 99.2 / 97.9 % / 0 | skipped: (b) and (d) below target on L02 / L03, (c) on L02 / L05; the L05 sheet (text layer) gives a 130 m2 outline (9 labels outside), L02 registers 7.3 deg rotated; fit 0.28 m / IoU 0.95 on L06; L07 roof plant not used |
 | Y Yungondi | L01-L04 | 351 | - | 63/63, 35/35, 58/58, 73/73 | 97 / 94 / 91 / 87 % | 66/66, 2/52, 1/58, 2/68 | 96.2 / 99.6 / 98.9 / 99.0 % / 0 | skipped: (b) below 95 % on L02-L04 (3-12 doors drawn where no partition is); the one lift is labelled on L01 only, so L02-L04 have no step-free route; fit 0.47 m / IoU 0.90 on L01; L00 (empty) and L05 roof not used |

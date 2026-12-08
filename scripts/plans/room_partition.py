@@ -144,25 +144,29 @@ ROOM_CLASSES = [
     (r"\b(COMPUTER|PC POOL|IT SUITE|LAB|LABORATORY|STUDIO|MAKERSPACE|GALLERY)", "lab", 1),
     (r"\b(MEETING|CONFERENCE|BOARD|INTERVIEW|CONSULT|HUDDLE|POD)", "meeting", 1),
     (r"\b(STUDY|LIBRARY|LOUNGE|COMMON|BREAKOUT|CAFE|DINING|SERVERY|KITCHENETTE|PRAYER|QUIET|FIRST AID|MUSEUM|GREEN ROOM|"
-     r"RECEPTION|ENQUIR|SERVICE DESK|STUDENT|LOCKER|BIKE|WELLBEING|SICK)", "amenity", 1),
+     r"RECEPTION|ENQUIR|SERVICE DESK|STUDENT|LOCKER|BIKE|WELLBEING|SICK|HUB|TECHNOLOGY|LIBRARY DESK)", "amenity", 1),
     (r"\b(OFFICE|ACADEMIC|LECTURER|PROFESSOR|HDR|POSTGRAD|WORKSTATION|OPEN PLAN)", "office", 1),
-    (r"\b(STORE|STORAGE|CUPBOARD|ARCHIVE|FILE|RECORDS)", "storage", 2),
+    (r"\b(STORE|STORAGE|CUPBOARD|ARCHIVE|FILE|RECORDS|COLD ?ROOM|COOL ?ROOM|COMPACTUS)", "storage", 2),
     (r"\b(COMMS|SWITCH|ELECT|ELEC|RISER|DUCT|PLANT|SERVICES|MECH|HYDRANT|FIP|FHR|BOOSTER|DATA|SERVER|UPS|"
-     r"CLEAN|JANITOR|BIN|WASTE|GARBAGE|LOADING|DOCK|MAINT|SUB.?STATION|GAS|PUMP|TANK|LIFT MOTOR)", "services", 2),
+     r"CLEAN|CLNR|JANITOR|BIN|WASTE|GARBAGE|LOADING|DOCK|MAINT|SUB.?STATION|GAS|PUMP|TANK|LIFT MOTOR|VOID|SHAFT|"
+     r"UTILITY|SPRINKLER|TRANSFORMER|MOTOR|SERVICE|COMMUNICATION|RACK|A/?V\b|AUDIO VISUAL|DIMMER|BMS|EWIS|MECP|MSB|SVR)",
+     "services", 2),
     (r"\b(KITCHEN|STAFF|WORKROOM|WORK ROOM|PRINT|COPY|MAIL|POST ROOM|PANTRY|SECURITY)", "other", 2),
+    (r"\b(BALCONY|TERRACE|VERANDAH|DECK|PORCH|COURTYARD|ROOF)", "outdoor", 2),
 ]
 _CLASSES = [(re.compile(p), c, t) for p, c, t in ROOM_CLASSES]
 
 
 def room_class(name: str | None, room_id: str | None = None):
-    """(category, tier) from the room name. Unnamed rooms: ('unnamed', 2); E-prefixed ids are external."""
+    """(category, tier) from the room name. Unnamed rooms: ('unnamed', 2); E-prefixed ids are external; a named
+    room matching no pattern is ('other', 1): searchable (tier 2 only for the storage / services / staff patterns)."""
     n = (name or "").upper()
     for rx, c, t in _CLASSES:
         if rx.search(n):
             return c, t
     if re.match(r"^[A-Z]+\d-E", room_id or ""):
         return "external", 2
-    return ("other", 2) if n else ("unnamed", 2)
+    return ("other", 1) if n else ("unnamed", 2)
 
 
 # ---------- door topology ----------
@@ -187,16 +191,19 @@ def door_sides(chord: LineString, regions: list, probes=(0.25, 0.5, 0.9, 1.4)):
     return tuple(sides)
 
 
-def topology_qa(rooms: list[dict], doors: list[LineString], tier_of=lambda r: r.get("tier", 2)):
+def topology_qa(rooms: list[dict], doors: list[LineString], tier_of=lambda r: r.get("tier", 2), cubicle=lambda r: False):
     """rooms: [{"room_id", "geometry", "tier", "label_xy"}]; doors: closure chords. Returns a dict with:
     doors_resolved (share joining two different rooms), doors_outside (one side outside), label_inside
-    (share of labelled rooms whose polygon holds the label point, tier 1 / all), and the door pairs."""
+    (share of labelled rooms whose polygon holds the label point, tier 1 / all), and the door pairs. cubicle(room):
+    a door with both sides in such a room (toilet / shower / change block) is a cubicle door, not counted."""
     geoms = [r["geometry"] for r in rooms]
-    pairs, same, outside = [], 0, 0
+    pairs, same, outside, cub = [], 0, 0, 0
     for ch in doors:
         a, b = door_sides(ch, geoms)
         if a is None or b is None:
             outside += 1
+        elif a == b and cubicle(rooms[a]):
+            cub += 1
         elif a == b:
             same += 1
         else:
@@ -205,7 +212,7 @@ def topology_qa(rooms: list[dict], doors: list[LineString], tier_of=lambda r: r.
     inside = [r for r in lab if r["geometry"] is not None and r["geometry"].buffer(0.05).contains(Point(*r["label_xy"]))]
     t1 = [r for r in lab if tier_of(r) == 1]
     t1_in = [r for r in inside if tier_of(r) == 1]
-    return {"doors": len(doors), "doors_resolved": len(pairs) / max(1, len(doors) - outside),
+    return {"doors": len(doors), "doors_resolved": len(pairs) / max(1, len(doors) - outside - cub), "doors_cubicle": cub,
             "doors_same_room": same, "doors_outside": outside,
             "label_inside_all": len(inside) / max(1, len(lab)), "label_inside_tier1": len(t1_in) / max(1, len(t1)),
             "pairs": pairs}
