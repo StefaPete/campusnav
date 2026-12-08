@@ -35,6 +35,7 @@ export function loadGraph(json) {
     rooms: json.rooms, entrances: json.entrances, connectors: json.connectors,
     kx: EARTH_M_PER_DEG * Math.cos(lat0 * Math.PI / 180), ky: EARTH_M_PER_DEG,
     speed: json.heuristic_speed,
+    l3StepFree: json.l3_step_free === true, // P: L3 has no lift (NO_STEP_FREE_L3); other buildings' levels differ
   };
 }
 
@@ -97,7 +98,7 @@ export function route(g, fromId, toId, { stepFree = false } = {}) {
     }
   }
   if (dist[t] === Infinity) {
-    const l3 = (s < g.n && g.level[s] === 3) || (t < g.n && g.level[t] === 3);
+    const l3 = !g.l3StepFree && ((s < g.n && g.level[s] === 3) || (t < g.n && g.level[t] === 3));
     return {
       found: false,
       message: stepFree ? (l3 ? NO_STEP_FREE_L3 : 'No step-free route between these places.')

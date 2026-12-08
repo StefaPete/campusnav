@@ -280,6 +280,14 @@ The plan PDFs (`data\floorplans\`) and all outputs (`gis\plans\`: GeoPackage,
 graph, QA report, label CSV) are not in the repo: plan-derived geometry is
 not published.
 
+Slice 2a puts Kaurna into the City West app from local files:
+```
+python scripts\plans\kaurna_web.py
+```
+writes `data\campus\CITY_WEST\indoor\` (gitignored). The app loads it as an
+optional file and merges the indoor graph into the City West walking network
+at load; without it (as on GitHub Pages) City West is outdoor only.
+
 ## Licence
 MIT - see [LICENSE](LICENSE). MapLibre GL JS: BSD-3-Clause, see
 `vendor\maplibre-gl\LICENSE.txt`. pmtiles.js: BSD-3-Clause. Base map data:

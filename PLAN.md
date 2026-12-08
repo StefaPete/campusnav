@@ -1026,11 +1026,41 @@ from their symbols or labels. Then the Phase 3 rigid fit (scale from the
 plan, rotation + translation to the footprint), floor heights from the plan
 RLs (else storey_height_m), graph like scripts\build_data.py for P.
 
-### Slice 2 - all City West buildings with plans; app
-has_indoor switching (Phase 3 step 8) for City West; each building's indoor
-graph merged into the City West outdoor graph through its entrances (doors on
-the ground-floor outline within 3 m of the outline -> nearest walk edge, as
-the P connectors); search covers City West rooms; the demo note per building
+### Slice 2a - Kaurna in the City West app (local data)
+Kaurna (K, slice 1 output) as a has_indoor building in the City West app.
+The Kaurna files are plan-derived: they stay local and gitignored
+(gis\plans\kaurna\, copied by the build to a gitignored web path) and the app
+loads them as optional files, like buildings.geojson: without them (as on
+Pages) City West works as in Phase 2h.
+- Indoor graph merged into the City West outdoor graph at load: entrance
+  connectors (K2-90 by steps, K2-92 step-free) and the walkway overlay
+  (K_outdoor_overlay.json) joined to their walk edges.
+- City West room search (Kaurna rooms), floor rail L02-L04, the profile
+  through the ramp and the lifts, the demo note following topology_src
+  (plans).
+- ui_check and route fixtures for Kaurna (skipped when the local files are
+  absent); verify.ps1 passes; Mawson Lakes / P unchanged.
+
+Status (2026-12-08, local, not pushed): built. scripts\plans\kaurna_web.py
+writes data\campus\CITY_WEST\indoor\ (gitignored); the app fetches
+campus/<ID>/indoor/index.json at City East / West (404 on Pages, accepted by
+ui_check and live_check) and merges with js/outdoor.js mergeIndoor (outdoor
+edges split at the joins, entry with steps = step kind 'entrance_steps').
+Room links with ?campus= keep that campus when the room is not a P room.
+Tests: tests\indoor_merge.test.mjs (synthetic, always; Kaurna, local only),
+ui_check Kaurna block (11 checks); verify 5/5. Open from slice 1: step-free
+reach (L02 5/43, L03 0/52, L04 0/47 from K2-92) needs the ramp K2-02A link
+from K_edits.gpkg (todo test); profile through the ramp follows with it.
+
+### Slice 2b - other City West buildings (stop point first)
+Stop point: how room labels are sourced for the sheets with text as
+outlines (most City West sheets: no text layer); options: a label CSV per
+level filled by hand (as K_L02_labels.csv), a render-assisted CSV, or OCR
+(needs a decision). Then per building as Kaurna: rooms / walls / doors /
+graph, has_indoor switching (Phase 3 step 8), each building's indoor graph
+merged into the City West outdoor graph through its entrances (doors on the
+ground-floor outline within 3 m of the outline -> nearest walk edge, as the
+P connectors); search covers City West rooms; the demo note per building
 (topology_src).
 
 ### Acceptance criteria (thresholds after slice 0)

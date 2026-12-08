@@ -51,14 +51,15 @@ export function clampView(box, [lng, lat], zoom, minZoom, maxZoom = MAX_ZOOM) {
 
 export const bboxCentre = (b) => [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
 
-/** Start campus: a room link (?from / ?to: rooms exist only in P) -> the pilot campus; coordinate links
- * (?from=lat,lng / ?to=lat,lng, Phase 2h) -> ?campus=<ID>, else the pilot campus; else ?campus=<ID>; else the
+/** Start campus: a link to a P room (?from / ?to; isPilotRoom) -> the pilot campus; coordinate links
+ * (?from=lat,lng / ?to=lat,lng, Phase 2h) and links to rooms of another campus's indoor building (Phase 3a slice 2a,
+ * e.g. ?campus=CITY_WEST&from=K2-52) -> ?campus=<ID>, else the pilot campus; else ?campus=<ID>; else the
  * remembered campus; else the default. Unknown or disabled IDs are skipped. */
 const COORD = /^\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*$/;
-export function startCampus({ params, stored, ids, pilot, fallback }) {
+export function startCampus({ params, stored, ids, pilot, fallback, isPilotRoom = () => true }) {
   const ok = (id) => (id && ids.includes(id) ? id : null);
   const ends = ['from', 'to'].map((k) => params.get(k)).filter(Boolean);
-  if (ends.length && ends.every((v) => COORD.test(v)) && ok(params.get('campus')?.toUpperCase())) return ok(params.get('campus').toUpperCase());
+  if (ends.length && ends.every((v) => COORD.test(v) || !isPilotRoom(v)) && ok(params.get('campus')?.toUpperCase())) return ok(params.get('campus').toUpperCase());
   if (ends.length && ok(pilot)) return pilot;
   return ok(params.get('campus')?.toUpperCase()) ?? ok(stored) ?? ok(fallback) ?? ids[0] ?? null;
 }

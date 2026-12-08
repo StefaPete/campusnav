@@ -171,4 +171,11 @@ test('start campus: room link > coordinate link with ?campus= > ?campus= > remem
   assert.equal(s('', 'GONE'), 'MAWSON_LAKES', 'unknown remembered skipped');
   assert.equal(s('?from=P1-10&to=P2-28', 'WAITE'), 'MAWSON_LAKES', 'room link forces Mawson Lakes');
   assert.equal(s('?campus=WAITE&to=P2-28', 'MAGILL'), 'MAWSON_LAKES', 'room link beats ?campus=');
+  // Phase 3a slice 2a: a room that is not a P room keeps ?campus= (Kaurna at City West); P rooms still open the pilot
+  const k = (q) => startCampus({ params: new URLSearchParams(q), stored: null, ids, pilot: 'MAWSON_LAKES', fallback: 'MAWSON_LAKES',
+    isPilotRoom: (v) => /^P\d/i.test(v) });
+  assert.equal(k('?campus=CITY_WEST&from=K2-52&to=K4-19'), 'CITY_WEST', 'Kaurna room link + campus');
+  assert.equal(k('?campus=CITY_WEST&from=-34.9238,138.5924&to=K3-01'), 'CITY_WEST', 'coordinate + Kaurna room');
+  assert.equal(k('?campus=CITY_WEST&from=P1-10'), 'MAWSON_LAKES', 'P room link still opens Mawson Lakes');
+  assert.equal(k('?from=K2-52'), 'MAWSON_LAKES', 'no ?campus=: pilot campus');
 });

@@ -73,3 +73,6 @@ data/campus/*/buildings.geojson
 
 # Phase 3a plan inventory (local only)
 gis/plans/
+
+# Phase 3a slice 2a: plan-derived indoor web files (local only, never published)
+data/campus/*/indoor/

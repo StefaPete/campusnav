@@ -37,7 +37,10 @@ const results = [];
 const notes = []; // reported, never failing (frame rate)
 const errors = [];
 const external = new Set();   // any request not to the local origin (Network domain: page and workers)
-const missingBuildings = []; // 404 for campus buildings files: expected while they are unpublished
+const missingBuildings = []; // 404 for campus buildings / local indoor files: expected while they are unpublished
+// Phase 3a slice 2a: Kaurna (City West) from local plan files, never published; its checks run only where they exist
+const KAURNA = existsSync(fileURLToPath(new URL('../data/campus/CITY_WEST/indoor/index.json', import.meta.url)));
+const KAURNA_INDEX = 'campus/CITY_WEST/indoor/index.json';
 const check = (name, ok, detail = '') => results.push({ name, ok: !!ok, detail });
 // test-only responses (CDP Fetch): URL suffix -> body (200) or a status number; e.g. campuses.json with every
 // campus enabled, or 404 for buildings.geojson to simulate the published site (public building data only)
@@ -65,7 +68,7 @@ try {
       errors.push(`console.${p.type}: ${p.args.map((a) => a.value ?? a.description).join(' ')}${at ? ` (at ${at})` : ''}`);
     }
     if (msg.method === 'Log.entryAdded' && p.entry.level === 'error') {
-      if (/\/buildings(_public)?\.geojson$/.test(p.entry.url ?? '') && /404/.test(p.entry.text)) missingBuildings.push(p.entry.url);
+      if (/\/buildings(_public)?\.geojson$|\/indoor\/index\.json$/.test(p.entry.url ?? '') && /404/.test(p.entry.text)) missingBuildings.push(p.entry.url);
       else errors.push(`${p.entry.text} ${p.entry.url ?? ''}`);
     }
     if (msg.method === 'Fetch.requestPaused') {
@@ -710,6 +713,12 @@ try {
     && document.getElementById('to-pick').hidden`));
 
   // ---------- Phase 2h (desktop): City East / West, point to point on their own walking networks (outdoor only) ----------
+  // as on Pages: no local Kaurna files (404 for the indoor index)
+  const noKaurna = async (on) => {
+    if (on) { overrides.set(KAURNA_INDEX, 404); await send('Fetch.enable', { patterns: [{ urlPattern: '*indoor/index.json*', requestStage: 'Request' }] }); }
+    else { overrides.delete(KAURNA_INDEX); await send('Fetch.disable'); }
+  };
+  await noKaurna(true);
   for (const cid of ['CITY_EAST', 'CITY_WEST']) {
     await open(`?campus=${cid}`);
     await waitFor(`!document.getElementById('from-pick').hidden`, 8000).catch(() => {});
@@ -773,6 +782,87 @@ try {
       && /Starting from your location/.test(document.getElementById('message').textContent)`), await text('message'));
     await send('Emulation.clearGeolocationOverride');
   }
+  await noKaurna(false);
+
+  // ---------- Phase 3a slice 2a (desktop): Kaurna in the City West app, from local plan files (skipped without them) ----------
+  if (KAURNA) {
+    await open('?campus=CITY_WEST');
+    await waitFor(`!document.getElementById('from-pick').hidden && !!campusnav.state.indoor`, 8000).catch(() => {});
+    const k = await ev(`(() => { const s = campusnav.state, g = campusnav.graph;
+      return { indoor: s.indoor?.code, node0: g.outdoor?.node0, rooms: Object.keys(g.rooms).length, levels: s.indoor?.levels.join(),
+        level: s.level, note: document.getElementById('note').textContent, noteShown: !document.getElementById('note').hidden,
+        to: document.getElementById('to-label').textContent,
+        marked: (s.bldgData?.features ?? []).filter((f) => f.properties.has_indoor === 'K').length }; })()`);
+    check('Kaurna: City West has its indoor building (local files) merged into the walking network, floors L4-L2, lowest shown',
+      k.indoor === 'K' && k.node0 > 0 && k.rooms > 100 && k.levels === '4,3,2' && k.level === 2 && k.marked === 1, JSON.stringify(k));
+    check('Kaurna: demo note from its topology source (floor plan PDFs); room hints', k.noteShown && /floor plan PDFs/.test(k.note)
+      && /tap a room/.test(k.to), `${k.note} | ${k.to}`);
+    // building popup and Enter building
+    await ev(`(() => { const f = campusnav.state.bldgData.features.find((x) => x.properties.has_indoor === 'K');
+      const b = campusnav.state.buildings.find((x) => x.props === f.properties); document.getElementById('q').value = b.code;
+      document.getElementById('q').dispatchEvent(new Event('input')); })()`);
+    const kSearchB = await ev(`[...(document.querySelector('#results li')?.children ?? [])].map((c) => c.textContent.trim()).join(' ')`);
+    await ev(`document.querySelector('#results li[data-i="0"]').click()`);
+    await sleep(1200);
+    await tilesReady().catch(() => {});
+    const kv = await ev(`(() => { const rail = [...document.querySelectorAll('#rail button')].map((b) => b.textContent).join();
+      return { zoom: campusnav.map.getZoom(), rail, railShown: !document.getElementById('rail').hidden,
+        rooms: campusnav.map.queryRenderedFeatures({ layers: ['rooms-fill'] }).length,
+        walls: campusnav.map.queryRenderedFeatures({ layers: ['walls-flat'] }).length }; })()`);
+    check('Kaurna: building search "K" -> Enter building: building view, floor rail L4 L3 L2, its rooms and walls drawn',
+      /^K /.test(kSearchB) && kv.zoom >= 17.5 && kv.railShown && kv.rail === 'L4,L3,L2' && kv.rooms > 10 && kv.walls > 0,
+      `${kSearchB}; ${JSON.stringify(kv)}`);
+    await shot('p3a_kaurna_building_view');
+    // room search (City West only) and floor change
+    await ev(`(() => { const q = document.getElementById('q'); q.value = 'K4-19'; q.dispatchEvent(new Event('input')); })()`);
+    const kHit = await ev(`[...(document.querySelector('#results li')?.children ?? [])].map((c) => c.textContent.trim()).join(' ')`);
+    await ev(`document.querySelector('#results li[data-i="0"]').click()`);
+    await sleep(1500);
+    check('Kaurna: room search K4-19 -> L4 shown, its card', /^K4-19 .*L4$/.test(kHit) && await ev(`campusnav.state.level === 4
+      && campusnav.state.selected === 'K4-19' && /K4-19/.test(document.querySelector('.maplibregl-popup .card h3')?.textContent ?? '')`), kHit);
+    await ev(`(() => { const q = document.getElementById('q'); q.value = 'P1-10'; q.dispatchEvent(new Event('input')); })()`);
+    check('Kaurna: search covers City West only (no P rooms)', await ev(`!document.querySelector('#results li[data-i]')
+      || [...document.querySelectorAll('#results li[data-i]')].every((li) => !/^P1-10/.test(li.textContent.trim()))`));
+    await ev(`(() => { const q = document.getElementById('q'); q.value = ''; q.dispatchEvent(new Event('input')); })()`);
+    // a route from outside (the walk point of the entry with steps) to a room on L4: deep link with ?campus=
+    const kFrom = await ev(`(async () => { const kg = await (await fetch('data/campus/CITY_WEST/indoor/K_graph.json')).json();
+      const l = kg.entrance_links.find((x) => !x.step_free) ?? kg.entrance_links[0]; return [l.walk_lat, l.walk_lon]; })()`);
+    const kUrl = `?campus=CITY_WEST&from=${kFrom[0].toFixed(6)},${kFrom[1].toFixed(6)}&to=K4-19`;
+    await open(kUrl);
+    await waitFor('campusnav.state.result !== null', 8000).catch(() => {});
+    const kSteps = await ev(`[...document.querySelectorAll('#steps li')].map((l) => l.textContent).join(' | ')`);
+    pr = await profileState();
+    check('Kaurna route (point outside -> K4-19): outside, L2 .. L4, enter Kaurna Building, stairs or lift, URL keeps campus and room',
+      await ev(`campusnav.state.campus === 'CITY_WEST' && campusnav.state.result?.found === true
+        && campusnav.state.result.levels[0] === 0 && campusnav.state.result.levels.at(-1) === 4
+        && /campus=CITY_WEST/.test(location.search) && /to=K4-19/.test(location.search)`)
+      && /Enter Kaurna Building \(L2/.test(kSteps) && /Take the (stairs|lift) up to L4/.test(kSteps) && /Arrive at K4-19|to K4-19/.test(kSteps),
+      kSteps);
+    check('Kaurna profile: outdoor, indoor and stairs / lift, totals ↑ / ↓', pr.shown && pr.segs.includes('outdoor') && pr.segs.includes('indoor')
+      && (pr.segs.includes('stairs') || pr.segs.includes('lift')) && /↑ [\d.]+ m · ↓ [\d.]+ m/.test(pr.totals), `${pr.segs.join('/')}; ${pr.totals}`);
+    await shot('p3a_kaurna_route');
+    await ev(`document.getElementById('stepfree').click()`);
+    await sleep(400);
+    const kSf = await ev(`(() => { const r = campusnav.state.result; return r?.found
+      ? { found: true, ok: r.pieces.every((p) => !campusnav.graph.isStair(p.kind)) }
+      : { found: false, msg: document.getElementById('message').textContent }; })()`);
+    check('Kaurna step-free: route without steps or stairs, or a clear message (not P\'s L3 lift message)',
+      kSf.found ? kSf.ok : /No step-free route between these places/.test(kSf.msg) && !/lift serves L1 and L2/.test(kSf.msg), JSON.stringify(kSf));
+    // the room links: a Kaurna room link with ?campus= opens City West
+    await open('?campus=CITY_WEST&to=K3-01');
+    await waitFor('!!campusnav.state.indoor', 8000).catch(() => {});
+    check('Kaurna room link ?campus=CITY_WEST&to=<room> opens City West with that room', await ev(`campusnav.state.campus === 'CITY_WEST'
+      && campusnav.state.to?.id === 'K3-01' && campusnav.state.level === 3`));
+    // Pages variant (no local files): City West outdoor only, no note, no rooms
+    await noKaurna(true);
+    await open('?campus=CITY_WEST');
+    await waitFor(`!document.getElementById('from-pick').hidden`, 8000).catch(() => {});
+    check('Kaurna files missing (as on Pages): City West outdoor only, no indoor note, footprint without has_indoor', await ev(`!campusnav.state.indoor
+      && campusnav.graph.outdoor?.node0 === 0 && document.getElementById('note').hidden
+      && !(campusnav.state.bldgData?.features ?? []).some((f) => f.properties.has_indoor)`));
+    await noKaurna(false);
+  } else notes.push('note: Kaurna checks skipped (no local data/campus/CITY_WEST/indoor/: unpublished)');
+
   await ev(`(() => { const s = document.getElementById('campus'); s.value = 'MAWSON_LAKES'; s.dispatchEvent(new Event('change')); })()`);
   await waitFor(`campusnav.graph.outdoor?.node0 > 0`, 8000).catch(() => {});
   check('switch CITY_WEST -> MAWSON_LAKES: trip cleared, P + Mawson Lakes graph back, rooms in the hints', await ev(`!campusnav.state.from

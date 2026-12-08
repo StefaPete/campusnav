@@ -6,7 +6,7 @@ import { cutLine, edgeLine } from './router.js';
 const piece = (g, p) => cutLine(g, edgeLine(g, p.edge), p.a, p.b);
 
 const SEG_KIND = (g, kind, level) => (g.connectors[kind] === 'lift' ? 'lift'
-  : g.connectors[kind] === 'stair' || kind === 'steps' ? 'stairs' : level > 0 ? 'indoor' : 'outdoor');
+  : g.isStair(kind) ? 'stairs' : level > 0 ? 'indoor' : 'outdoor');
 
 // [{d, z, lon, lat, seg}] along the route pieces (seg of the stretch ending at the point), climb / descent
 // (sums of the positive / negative z deltas), length

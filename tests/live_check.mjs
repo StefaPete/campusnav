@@ -338,12 +338,14 @@ try {
   check('pmtiles served with HTTP Range (206)', pm.length >= 3 && pm.every(([, s]) => s.has(206) && [...s].every((x) => x === 206 || x === 200)),
     pm.map(([u, s]) => `${u.replace(/.*\/data\//, '')}: ${[...s].join('/')}`).join(', '));
   const bad = [...statuses].filter(([u, s]) => [...s].some((x) => x >= 400));
-  const expected404 = ([u, s]) => /\/data\/campus\/[A-Z_]+\/buildings\.geojson$/.test(u) && [...s].every((x) => x === 404);
-  check('only the expected 404s (full buildings.geojson per campus)', bad.every(expected404) && bad.filter(expected404).length === 6,
+  // full buildings.geojson per campus; Phase 3a slice 2a: local indoor files (campus/<ID>/indoor/index.json, never published)
+  const expected404 = ([u, s]) => /\/data\/campus\/[A-Z_]+\/(buildings\.geojson|indoor\/index\.json)$/.test(u) && [...s].every((x) => x === 404);
+  check('only the expected 404s (full buildings.geojson per campus, local indoor index)', bad.every(expected404)
+    && bad.filter(([u]) => /buildings\.geojson$/.test(u)).length === 6,
     bad.map(([u, s]) => `${u} ${[...s].join('/')}`).join(', '));
   check('no requests outside the github.io origin', external.size === 0, [...external].slice(0, 5).join(', '));
   check('no failed requests', failed.length === 0, failed.slice(0, 3).join(' || '));
-  const unexpected = errors.filter((e) => !/404/.test(e) || !/buildings\.geojson/.test(e));
+  const unexpected = errors.filter((e) => !/404/.test(e) || !/buildings\.geojson|indoor\/index\.json/.test(e));
   check('no console errors / exceptions except the expected 404', unexpected.length === 0, unexpected.slice(0, 3).join(' || '));
   console.log(`requests: ${statuses.size} URLs; status counts: ${JSON.stringify([...statuses.values()].flatMap((s) => [...s]).reduce((a, x) => ((a[x] = (a[x] || 0) + 1), a), {}))}`);
 } catch (e) {

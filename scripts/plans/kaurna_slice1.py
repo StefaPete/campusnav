@@ -70,6 +70,8 @@ OUTDOOR = ROOT / "data" / "campus" / "CITY_WEST" / "outdoor_graph.json"
 DEM = ROOT / "gis" / "footprints" / "_work" / "app" / "dem.vrt"
 OUT = ROOT / "gis" / "plans" / "kaurna"
 LABELS_CSV = OUT / "K_L02_labels.csv"
+EDITS = OUT / "K_edits.gpkg"  # hand-edited in QGIS: created once (--edits), afterwards only read
+OVERLAY = OUT / "K_outdoor_overlay.json"  # plan-derived outdoor lines joined to the City West graph at load
 STOREY_HEIGHT_M = 3.8  # scripts/app/config.yaml buildings.storey_height_m (no RL / FFL on the sheets)
 
 BOUND_LAYERS = {"BLDG_WALL", "BLDG_PARTITION", "BLDG_WINDOW", "BLDG_COLUMN"}
@@ -830,52 +832,163 @@ def merge_dead_ends(rooms, po):
 
 
 # ---------- main ----------
+def process_level(level, paths, texts, split_lines=(), door_pts=()):
+    """Rooms, portals and cores of one sheet (plan frame). split_lines: extra room boundaries (passable,
+    from K_edits split_lines); door_pts: (Point, kind) doors / openings added between the two nearest rooms."""
+    bounds, doors, door_lines, stairs, lifts, leaders, walls = level_linework(level, paths)
+    wall_ink = shapely.union_all(shapely.buffer(np.asarray(bounds, dtype=object), GAP, cap_style="flat"))
+    doors = close_doors(doors, shapely.union_all(door_lines), wall_ink)
+    shafts = car_boxes(lifts)  # lift cars cut out as faces of their own (the lobby stays circulation)
+    fs, outline, ink = faces(bounds, [d["closure"] for d in doors] + list(split_lines),
+                             (stairs if level == 2 else []) + shafts)
+    labels = text_labels(texts, leaders, level) if level != 2 else csv_labels()
+    if level == 2:  # a STAIR label on the landing: into the nearest stair (tread hull) within 1.5 m
+        for lb in labels:
+            q = Point(lb["x"], lb["y"])
+            near = min(stairs, key=lambda h: h.distance(q), default=None)
+            if "STAIR" in lb["name"].upper() and near is not None and 0 < near.distance(q) <= 1.5:
+                r = near.representative_point()
+                lb["x"], lb["y"] = r.x, r.y
+    lifts_lb = [lb for lb in labels if re.search(r"LIFT", lb["name"].upper())]
+    for k, c in car_centres(lifts, [Point(lb["x"], lb["y"]) for lb in lifts_lb]).items():
+        lifts_lb[k]["x"], lifts_lb[k]["y"] = c.x, c.y  # a LIFT label into its car (the shaft face)
+    rooms, missing, fixtures = rooms_from(fs, labels, level)
+    rooms, n_merged = merge_dead_ends(rooms, portals(rooms, wall_ink, [d["closure"] for d in doors]))
+    slivers = [r for r in rooms if not lab(r) and (r["area_m2"] < SLIVER_M2 or
+                                                      2 * r["geometry"].area / r["geometry"].length < SLIVER_W)]
+    rooms = [r for r in rooms if not any(r is x for x in slivers)]
+    po = portals(rooms, wall_ink, [d["closure"] for d in doors], ink)
+    edit_doors = []
+    for pt, kind in door_pts:  # edit doors: between the two nearest rooms within 1.2 m of the point
+        near = sorted((r["geometry"].distance(pt), i) for i, r in enumerate(rooms) if r["geometry"].distance(pt) < 1.2)
+        if len(near) < 2:
+            edit_doors.append((pt, kind, None))
+            continue
+        a_, b_ = sorted((near[0][1], near[1][1]))
+        po = [q for q in po if {q["a"], q["b"]} != {a_, b_}]
+        po.append({"a": a_, "b": b_, "geometry": pt, "kind": "opening" if kind == "opening" else "door"})
+        edit_doors.append((pt, kind, (rooms[a_]["room_id"], rooms[b_]["room_id"])))
+    classify_unlabelled(rooms, po, car_boxes(lifts))
+    d = dict(bounds=bounds, walls=walls, doors=doors, stairs=stairs, lifts=lifts, rooms=rooms,
+             outline=outline, wall_ink=wall_ink, labels=labels, missing=missing, cores=cores(rooms),
+             portals=po, merged=n_merged, slivers=len(slivers), edit_doors=edit_doors, n_split_lines=len(split_lines),
+             fixtures=[{**fx, "room": next((r["room_id"] for r in rooms if r["geometry"].buffer(0.05).contains(
+                 Point(fx["x"], fx["y"]))), "")} for fx in fixtures])
+    cars = lift_cars(d)  # lift stops at the car centre
+    d["cores"] = [(k, key, cars.get(key, pt) if k == "lift" else pt, i) for k, key, pt, i in d["cores"]]
+    print(f"L{level:02d}: {len(bounds)} boundary lines, {len(doors)} doors, {len(split_lines)} split lines, "
+          f"{len(fs)} faces -> {len(rooms)} rooms ({sum(r['split'] for r in rooms)} split), "
+          f"{len(labels)} labels ({len(missing)} not placed), {len(po)} portals, cores {[c[1] for c in d['cores']]}")
+    return d
+
+
+def footprint_ref():
+    fp = gpd.read_file(FOOTPRINT, layer="buildings")
+    return max(shapely.get_parts(fp[fp["bldg_no"] == BLDG_NO].geometry.iloc[0]), key=lambda g: g.area)
+
+
+def anchors(lv):
+    """(L03 -> MGA fit, {level: (registration to L03, rows)}, {level: plan -> MGA function})."""
+    a3 = fit(lv[3]["outline"], footprint_ref())
+    reg = register(lv)
+    to_mga = {L: (lambda g, L=L: apply_anchor(apply_anchor(g, reg[L][0]), a3)) for L in lv if reg[L][0] is not None}
+    return a3, reg, to_mga
+
+
+def inverse_anchor(g, a):
+    """Inverse of fit_plan.apply_anchor (rigid, scale 1)."""
+    t = np.radians(a["rotation_deg"])
+    R = np.array([[np.cos(t), -np.sin(t)], [np.sin(t), np.cos(t)]])
+    o = np.asarray(a["origin"], float)
+    return shapely.transform(g, lambda c: (np.asarray(c, float) - o - (a["dx"], a["dy"])) @ R + o)
+
+
+def write_edits(lv):
+    """Create K_edits.gpkg (EPSG:7854) once from a pass without edits: split_lines = the Voronoi split
+    boundaries (candidate 1), door_points = a candidate door for K4-18 MEETING (no door drawn),
+    outdoor_lines = WALKWAY K2-91 centre line."""
+    _, _, to_mga = anchors(lv)
+    rows = []
+    for L, d in lv.items():
+        rs = d["rooms"]
+        for i, A in enumerate(rs):
+            for B in rs[i + 1:]:
+                if not (A["split"] and B["split"]) or A["geometry"].distance(B["geometry"]) > 0.05:
+                    continue
+                sh = A["geometry"].boundary.intersection(B["geometry"].buffer(0.05))
+                sh = shapely.line_merge(shapely.union_all([x for x in shapely.get_parts(sh) if x.length > 0])) \
+                    if not sh.is_empty else sh
+                for ln in shapely.get_parts(sh):
+                    if ln.geom_type == "LineString" and ln.length >= 0.3:
+                        rows.append({"level": L, "room_a": A["room_id"], "room_b": B["room_id"], "candidate": 1,
+                                     "note": "Voronoi split", "geometry": to_mga[L](shapely.simplify(ln, 0.05))})
+    split = gpd.GeoDataFrame(rows, geometry="geometry", crs=7854)
+    dp = []
+    r4 = {r["room_id"]: r["geometry"] for r in lv[4]["rooms"]}
+    if "K4-18" in r4:
+        nb = min((k for k in r4 if k != "K4-18" and lv[4]["rooms"][[r["room_id"] for r in lv[4]["rooms"]].index(k)]["name"]),
+                 key=lambda k: r4[k].distance(r4["K4-18"]))
+        a_, b_ = nearest_points(r4["K4-18"], r4[nb])
+        dp.append({"level": 4, "kind": "door", "candidate": 1, "note": f"K4-18 MEETING <-> {nb}: no door drawn",
+                   "geometry": to_mga[4](Point((a_.x + b_.x) / 2, (a_.y + b_.y) / 2))})
+    doors = gpd.GeoDataFrame(dp, geometry="geometry", crs=7854)
+    ol = []
+    w = next((r for r in lv[2]["rooms"] if r["room_id"] == "K2-91"), None)
+    if w is not None:
+        c = np.asarray(w["geometry"].minimum_rotated_rectangle.exterior.coords)[:4]
+        e = [np.linalg.norm(c[(k + 1) % 4] - c[k]) for k in range(4)]
+        k = 0 if e[0] < e[1] else 1  # short edges k, k + 2: the centre line joins their mid points
+        ln = LineString([(c[k] + c[k + 1]) / 2, (c[k + 2] + c[(k + 3) % 4]) / 2])
+        ol.append({"kind": "footway", "room_id": "K2-91", "candidate": 1, "note": "WALKWAY K2-91 centre line",
+                   "geometry": to_mga[2](ln)})
+    outl = gpd.GeoDataFrame(ol, geometry="geometry", crs=7854)
+    split.to_file(EDITS, layer="split_lines")
+    doors.to_file(EDITS, layer="door_points", mode="a")
+    outl.to_file(EDITS, layer="outdoor_lines", mode="a")
+    print(f"wrote {EDITS}: split_lines {len(split)}, door_points {len(doors)}, outdoor_lines {len(outl)}")
+
+
+def read_edits(a3, reg):
+    """K_edits.gpkg (read only) -> {level: (split lines, [(door point, kind)])} in each plan frame; rows with
+    candidate 0 are ignored (switched off in QGIS)."""
+    out = {}
+    split = gpd.read_file(EDITS, layer="split_lines")
+    doors = gpd.read_file(EDITS, layer="door_points")
+    to_plan = lambda g, L: inverse_anchor(inverse_anchor(g, a3), reg[L][0])
+    for L in reg:
+        sl = [to_plan(g, L) for g, lvl, c in zip(split.geometry, split["level"], split["candidate"])
+              if int(lvl) == L and int(c) == 1 and g is not None]
+        dp = [(to_plan(g, L), k) for g, lvl, k, c in zip(doors.geometry, doors["level"], doors["kind"], doors["candidate"])
+              if int(lvl) == L and int(c) == 1 and g is not None]
+        out[L] = ([x for g in sl for x in shapely.get_parts(g)], dp)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--pdf-dir", type=Path, default=PDF_DIR)
     ap.add_argument("--labels-csv", action="store_true", help="write the L02 labels CSV skeleton and stop")
+    ap.add_argument("--edits", action="store_true", help="create K_edits.gpkg once (never overwritten) and stop")
     args = ap.parse_args()
-    lv = {}
+    sheets = {}
     for level, f in SHEETS.items():
         paths, texts, _ = read_page(args.pdf_dir / f, PT_PER_M)
         if level == 2 and args.labels_csv:
             rows = write_label_csv(glyph_blocks(paths))
             print(f"wrote {LABELS_CSV} ({len(rows)} label blocks)")
             return
-        bounds, doors, door_lines, stairs, lifts, leaders, walls = level_linework(level, paths)
-        wall_ink = shapely.union_all(shapely.buffer(np.asarray(bounds, dtype=object), GAP, cap_style="flat"))
-        doors = close_doors(doors, shapely.union_all(door_lines), wall_ink)
-        shafts = car_boxes(lifts)  # lift cars cut out as faces of their own (the lobby stays circulation)
-        fs, outline, ink = faces(bounds, [d["closure"] for d in doors], (stairs if level == 2 else []) + shafts)
-        labels = text_labels(texts, leaders, level) if level != 2 else csv_labels()
-        if level == 2:  # a STAIR label on the landing: into the nearest stair (tread hull) within 1.5 m
-            for lb in labels:
-                q = Point(lb["x"], lb["y"])
-                near = min(stairs, key=lambda h: h.distance(q), default=None)
-                if "STAIR" in lb["name"].upper() and near is not None and 0 < near.distance(q) <= 1.5:
-                    r = near.representative_point()
-                    lb["x"], lb["y"] = r.x, r.y
-        lifts_lb = [lb for lb in labels if re.search(r"LIFT", lb["name"].upper())]
-        for k, c in car_centres(lifts, [Point(lb["x"], lb["y"]) for lb in lifts_lb]).items():
-            lifts_lb[k]["x"], lifts_lb[k]["y"] = c.x, c.y  # a LIFT label into its car (the shaft face)
-        rooms, missing, fixtures = rooms_from(fs, labels, level)
-        rooms, n_merged = merge_dead_ends(rooms, portals(rooms, wall_ink, [d["closure"] for d in doors]))
-        slivers = [r for r in rooms if not lab(r) and (r["area_m2"] < SLIVER_M2 or
-                                                          2 * r["geometry"].area / r["geometry"].length < SLIVER_W)]
-        rooms = [r for r in rooms if not any(r is x for x in slivers)]
-        po = portals(rooms, wall_ink, [d["closure"] for d in doors], ink)
-        classify_unlabelled(rooms, po, car_boxes(lifts))
-        lv[level] = dict(bounds=bounds, walls=walls, doors=doors, stairs=stairs, lifts=lifts, rooms=rooms,
-                         outline=outline, wall_ink=wall_ink, labels=labels, missing=missing, cores=cores(rooms),
-                         portals=po, merged=n_merged, slivers=len(slivers), fixtures=[
-                             {**fx, "room": next((r["room_id"] for r in rooms if r["geometry"].buffer(0.05).contains(
-                                 Point(fx["x"], fx["y"]))), "")} for fx in fixtures])
-        cars = lift_cars(lv[level])  # lift stops at the car centre (the shaft is not a face of its own)
-        lv[level]["cores"] = [(k, key, cars.get(key, pt) if k == "lift" else pt, i) for k, key, pt, i in lv[level]["cores"]]
-        print(f"L{level:02d}: {len(bounds)} boundary lines, {len(doors)} door swings, "
-              f"{len(fs)} faces -> {len(rooms)} rooms ({sum(r['split'] for r in rooms)} split), "
-              f"{len(labels)} labels ({len(missing)} not placed), {len(lv[level]['portals'])} portals, "
-              f"cores {[c[1] for c in lv[level]['cores']]}")
+        sheets[level] = (paths, texts)
+    if args.edits and EDITS.exists():
+        sys.exit(f"{EDITS} exists: edited by hand, never overwritten (move it away to start again)")
+    lv = {L: process_level(L, *pt) for L, pt in sheets.items()}
+    if args.edits:
+        write_edits(lv)
+        return
+    if EDITS.exists():  # second pass with the edits, in each plan frame (registration from the first pass)
+        a3, reg, _ = anchors(lv)
+        ed = read_edits(a3, reg)
+        print(f"edits: {EDITS.name}")
+        lv = {L: process_level(L, *sheets[L], *ed.get(L, ((), ()))) for L in sheets}
     build(lv)
 
 
@@ -1025,8 +1138,9 @@ def build(lv):
     # entrance links: external door -> nearest City West walk edge (flag > LINK_FLAG_M)
     og = json.loads(OUTDOOR.read_text(encoding="utf-8"))
     tr = Transformer.from_crs(4326, 7854, always_xy=True)
-    walk = [LineString(np.c_[tr.transform([v[0] for v in gm], [v[1] for v in gm])])
-            for gm, ed in zip(og["geom"], og["edges"]) if ed[4] == "walk"]
+    walk_idx = [k for k, ed in enumerate(og["edges"]) if ed[4] == "walk"]
+    walk = [LineString(np.c_[tr.transform([v[0] for v in og["geom"][k]], [v[1] for v in og["geom"][k]])])
+            for k in walk_idx]
     wt = shapely.STRtree(np.asarray(walk, dtype=object))
     back = Transformer.from_crs(7854, 4326, always_xy=True)
     for e in ext:
@@ -1051,6 +1165,37 @@ def build(lv):
             outdoor_rows.append({"level": L, "room_id": r["room_id"], "name": r["name"], "area_m2": r["area_m2"],
                                  "walk_inside_m": round(inside, 1),
                                  "walk_dist_m": round(min(w.distance(gm) for w in walk), 1), "opens_to": opens})
+    # outdoor overlay (plan-derived, local only): K_edits outdoor_lines joined to the City West walk network at
+    # both ends (nearest walk edge, split there at load); never written into the published outdoor_graph.json
+    overlay = None
+    if EDITS.exists():
+        ol = gpd.read_file(EDITS, layer="outdoor_lines")
+        ol = ol[ol["candidate"].astype(int) == 1]
+        nodes, edges, geom, joins = [], [], [], []
+        for _, row in ol.iterrows():
+            ln = row.geometry
+            ends = []
+            for pt in (Point(ln.coords[0]), Point(ln.coords[-1])):
+                lon, lat = back.transform(pt.x, pt.y)
+                z = float(next(dem.sample([(pt.x, pt.y)]))[0])
+                nodes.append([round(lon, 7), round(lat, 7), round(z, 2)])
+                ends.append(len(nodes) - 1)
+                j = int(wt.nearest(pt))
+                q = nearest_points(walk[j], pt)[0]
+                qlon, qlat = back.transform(q.x, q.y)
+                joins.append({"node": ends[-1], "walk_edge": walk_idx[j], "lon": round(qlon, 7), "lat": round(qlat, 7),
+                              "length_m": round(q.distance(pt), 2), "flag": q.distance(pt) > LINK_FLAG_M})
+            sec = round(ln.length / WALK_SPEED, 2)
+            edges.append([ends[0], ends[1], sec, sec, "walk"])
+            geom.append([[round(c, 7) for c in back.transform(x, y)] for x, y in ln.coords])
+        overlay = {"crs": "EPSG:4326", "campus": "CITY_WEST", "building": "CITY_WEST_K",
+                   "source": "plan-derived (Building Records PDFs): local only, never published",
+                   "join": "each join: overlay node -> point on outdoor_graph edge walk_edge (split the edge there at load)",
+                   "node_fields": ["lon", "lat", "z"], "nodes": nodes,
+                   "edge_fields": ["source", "target", "cost", "seconds", "kind"], "edges": edges, "geom": geom,
+                   "joins": joins, "lines": [{"room_id": r, "kind": k, "length_m": round(gm.length, 1)}
+                                             for r, k, gm in zip(ol["room_id"], ol["kind"], ol.geometry)]}
+        OVERLAY.write_text(json.dumps(overlay), encoding="utf-8")
     # QA: reachability from the entrances, overlaps, labels
     comp = components(len(g.nodes), g.edges)
     stair_ids = {c for c, k in conn_kinds.items() if k == "stair"}
@@ -1114,10 +1259,12 @@ def build(lv):
         "connectors": conn_kinds, "rooms": centres, "entrances": entrances, "entrance_links": links},
         separators=(",", ":")), encoding="utf-8")
     update_label_csv(lv[2]["rooms"], {f["room_id"]: f["room"] for f in lv[2]["fixtures"]})
-    write_report(lv, a3, res, shift, reg, ext, z_ring, z02, z_floor, links, stops, conn_kinds, qa_rows, g, outdoor_rows)
+    write_report(lv, a3, res, shift, reg, ext, z_ring, z02, z_floor, links, stops, conn_kinds, qa_rows, g, outdoor_rows,
+                 overlay)
 
 
-def write_report(lv, a3, res, shift, reg, ext, z_ring, z02, z_floor, links, stops, conn_kinds, qa_rows, g, outdoor_rows):
+def write_report(lv, a3, res, shift, reg, ext, z_ring, z02, z_floor, links, stops, conn_kinds, qa_rows, g, outdoor_rows,
+                 overlay=None):
     L = [f"# Kaurna (CITY_WEST K) slice 1 - L02-L04 from the plan PDFs ({date.today()})", "",
          "Local QA report (gis/plans/kaurna/, gitignored). Plan geometry is derived from the Building Records "
          "PDFs: do not publish.", "",
@@ -1175,6 +1322,15 @@ def write_report(lv, a3, res, shift, reg, ext, z_ring, z02, z_floor, links, stop
     for o in outdoor_rows:
         L.append(f"| L{o['level']:02d} | {o['room_id']} | {o['name']} | {o['area_m2']} | {o['walk_inside_m']} | "
                  f"{o['walk_dist_m']} | {', '.join(o['opens_to']) or 'none'} |")
+    L += ["", f"## Edits ({EDITS.name if EDITS.exists() else 'none'})"]
+    for lvl, d in lv.items():
+        L.append(f"- L{lvl:02d}: split lines used {d['n_split_lines']}; door points: "
+                 + (", ".join(f"{k} {'-> ' + ' / '.join(r) if r else 'NOT APPLIED (fewer than 2 rooms within 1.2 m)'}"
+                              for _, k, r in d["edit_doors"]) or "none"))
+    if overlay:
+        L.append(f"- outdoor overlay {OVERLAY.name}: " + "; ".join(
+            f"{x['room_id']} {x['kind']} {x['length_m']} m" for x in overlay["lines"]) + "; joins "
+            + ", ".join(f"{j['length_m']} m{' (> 30 m)' if j['flag'] else ''}" for j in overlay["joins"]))
     L += ["", "Named rooms not reachable from an entrance (unnamed faces: count only):"]
     for q in qa_rows:
         L.append(f"- L{q['level']:02d}: {', '.join(q['unreached']) or 'none'}; unnamed {q['unreached_unnamed']}")

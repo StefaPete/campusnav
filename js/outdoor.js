@@ -47,6 +47,103 @@ export function outdoorGraph(outdoor) {
   return g;
 }
 
+// Phase 3a slice 2a: a building's indoor graph from floor plans (K_graph.json: nodes [lon, lat, level], z per level
+// from levels[].z_floor_m_ahd) merged into a campus outdoor network at load. Indoor nodes first (node0 = their
+// count), then the outdoor nodes (level 0). Each entrance link joins its entrance node to a point on the nearest
+// outdoor edge (split there): kind 'entrance', or 'entrance_steps' (a step kind, skipped step-free) for an entry
+// with steps. The local overlay (plan-derived outdoor paths, e.g. a walkway) joins its nodes to points on the given
+// outdoor edges. Returns the graph JSON for loadGraph (with outdoor: {node0, edge0, edges, missing, entrances}).
+export function mergeIndoor(outdoor, indoor, overlay = null) {
+  const zf = new Map(indoor.levels.map((l) => [l.level, l.z_floor_m_ahd]));
+  const n0 = indoor.nodes.length, e0 = indoor.edges.length, speed = outdoor.walk_speed;
+  const nodes = indoor.nodes.map(([x, y, l]) => [x, y, l, zf.get(l)]).concat(outdoor.nodes.map(([x, y, z]) => [x, y, 0, z]));
+  const edges = indoor.edges.concat(outdoor.edges.map(([s, t, c, sec, k]) => [s + n0, t + n0, c, sec, k]));
+  const geom = new Array(e0).fill(null).concat(outdoor.geom);
+  const kx = 6371008.8 * Math.PI / 180 * Math.cos(outdoor.nodes[0][1] * Math.PI / 180), ky = 6371008.8 * Math.PI / 180;
+  const len = (a, b) => Math.hypot((b[0] - a[0]) * kx, (b[1] - a[1]) * ky);
+  const parts = new Map(); // outdoor edge (merged index) -> the edges it was split into
+  // nearest point on one of the given edges (default: all outdoor walk / steps edges) -> {e, i, u, d, at}
+  const nearest = (lon, lat, cands) => {
+    let best = null;
+    for (const e of cands) {
+      const geo = geom[e];
+      for (let i = 1; i < geo.length; i++) {
+        const ax = (geo[i - 1][0] - lon) * kx, ay = (geo[i - 1][1] - lat) * ky, dx = (geo[i][0] - geo[i - 1][0]) * kx,
+          dy = (geo[i][1] - geo[i - 1][1]) * ky, l2 = dx * dx + dy * dy;
+        const u = l2 > 0 ? Math.min(1, Math.max(0, -(ax * dx + ay * dy) / l2)) : 0, d = Math.hypot(ax + u * dx, ay + u * dy);
+        if (!best || d < best.d) best = { e, i, u, d };
+      }
+    }
+    return best;
+  };
+  const outdoorEdges = () => { const r = []; for (let e = e0; e < edges.length; e++) if (geom[e] && edges[e][4] !== 'entrance') r.push(e); return r; };
+  // node at the point of edge e nearest (lon, lat): an end node, or a new node splitting the edge
+  const splitAt = (lon, lat, e = null) => {
+    const p = nearest(lon, lat, e === null ? outdoorEdges() : parts.get(e) ?? [e]);
+    if (!p) return null;
+    const geo = geom[p.e], a = geo[p.i - 1], b = geo[p.i];
+    const at = [a[0] + p.u * (b[0] - a[0]), a[1] + p.u * (b[1] - a[1]), a[2] + p.u * (b[2] - a[2])];
+    const A = [...geo.slice(0, p.i), at], B = [at, ...geo.slice(p.i)];
+    let la = 0, lb = 0;
+    for (let k = 1; k < A.length; k++) la += len(A[k - 1], A[k]);
+    for (let k = 1; k < B.length; k++) lb += len(B[k - 1], B[k]);
+    const [s, t, c, sec, kind] = edges[p.e];
+    if (la < 0.01) return { node: s, d: p.d };
+    if (lb < 0.01) return { node: t, d: p.d };
+    const v = nodes.length, f = la / (la + lb);
+    nodes.push([at[0], at[1], 0, at[2]]);
+    edges[p.e] = [s, v, c * f, sec * f, kind];
+    geom[p.e] = A;
+    edges.push([v, t, c * (1 - f), sec * (1 - f), kind]);
+    geom.push(B);
+    const root = [...parts].find(([, l]) => l.includes(p.e))?.[0] ?? p.e;
+    parts.set(root, [...(parts.get(root) ?? [root]), edges.length - 1]);
+    return { node: v, d: p.d };
+  };
+  const link = (a, b, m, kind, g = null) => {
+    const sec = Math.round((m / speed) * 100) / 100;
+    edges.push([a, b, sec, sec, kind]);
+    geom.push(g);
+  };
+  const missing = [];
+  for (const l of indoor.entrance_links ?? []) {
+    const j = splitAt(l.walk_lon, l.walk_lat);
+    if (!j || j.d > 1) { missing.push(l.rooms?.[0] ?? l.node); continue; }
+    link(j.node, l.node, l.length_m, l.step_free ? 'entrance' : 'entrance_steps');
+  }
+  if (overlay) {
+    const o0 = nodes.length;
+    for (const [x, y, z] of overlay.nodes) nodes.push([x, y, 0, z]);
+    const zAt = (n) => nodes[n][3];
+    overlay.edges.forEach(([s, t, c, sec, k], i) => {
+      const g = overlay.geom[i], L = g.reduce((m, p, k2) => m + (k2 ? len(g[k2 - 1], p) : 0), 0);
+      let run = 0;
+      edges.push([s + o0, t + o0, c, sec, k]);
+      geom.push(g.map((p, k2) => { run += k2 ? len(g[k2 - 1], p) : 0; const f = L > 0 ? run / L : 0;
+        return [p[0], p[1], zAt(s + o0) + f * (zAt(t + o0) - zAt(s + o0))]; }));
+    });
+    for (const j of overlay.joins) {
+      const at = splitAt(j.lon, j.lat, e0 + j.walk_edge);
+      if (!at || at.d > 1) { missing.push(`overlay ${j.node}`); continue; }
+      const a = nodes[j.node + o0], b = nodes[at.node];
+      link(j.node + o0, at.node, j.length_m, 'walk', [[a[0], a[1], a[3]], [b[0], b[1], b[3]]]);
+    }
+  }
+  return {
+    nodes, edges, geom, step_kinds: ['steps', 'entrance_steps'], connectors: indoor.connectors, rooms: indoor.rooms,
+    entrances: indoor.entrances, heuristic_speed: speed, l3_step_free: true,
+    outdoor: { node0: n0, edge0: e0, edges: outdoor.edges.length, missing,
+      entrances: outdoor.entrances.map((e) => ({ ...e, node: e.node + n0 })) },
+  };
+}
+
+export const loadIndoor = (outdoor, indoor, overlay) => {
+  const json = mergeIndoor(outdoor, indoor, overlay);
+  const g = loadGraph(json);
+  g.outdoor = json.outdoor;
+  return g;
+};
+
 // cumulative lengths (m) per outdoor edge geometry, cached per graph
 const cache = new WeakMap();
 function lengths(g) {
