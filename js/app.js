@@ -141,10 +141,22 @@ const map = new maplibregl.Map({
   attributionControl: { compact: true, customAttribution: '<a href="#about" class="about-link">Data &amp; attribution</a>' },
 });
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
-window.campusnav = { map, state, get graph() { return graph; } }; // handle for debugging and checks
+window.campusnav = { map, state, get graph() { return graph; }, visibleCentre: () => visibleCentre() }; // handle for debugging and checks
 
 const empty = { type: 'FeatureCollection', features: [] };
-const onLevel = () => ['==', ['get', 'level'], state.level];
+// floor shown per building: the entered building (state.indoor) its selected floor; every other indoor building of
+// the campus the same floor if it has it, else its lowest (ground) floor. Features without bldg (P): state.level.
+const levelFor = (code) => {
+  const ind = state.indoors?.find((i) => i.code === code);
+  if (!ind || ind === state.indoor || ind.levels.includes(state.level)) return state.level;
+  return Math.min(...ind.levels);
+};
+const onLevel = () => {
+  const others = (state.indoors ?? []).filter((i) => i !== state.indoor && i.code && !i.levels.includes(state.level));
+  if (!others.length) return ['==', ['get', 'level'], state.level];
+  return ['==', ['get', 'level'], ['match', ['coalesce', ['get', 'bldg'], ''],
+    ...others.flatMap((i) => [i.code, Math.min(...i.levels)]), state.level]];
+};
 
 map.on('load', () => {
   // app layers go under the basemap labels; building labels, route ends and the blue dot above them
@@ -313,7 +325,7 @@ async function setCampus(id, { move }) {
   if (buildings) for (const ind of indoors) if (ind !== INDOOR_P) markIndoor(buildings, ind);
   if (indoors !== state.indoors) {
     state.indoors = indoors;
-    const d = indoors.length > 1 ? await campusIndoorData(indoors) : { rooms: indoors[0]?.roomsUrl ?? empty, walls: indoors[0]?.wallsUrl ?? empty };
+    const d = await campusIndoorData(indoors);
     if (state.campus !== id) return;
     map.getSource('rooms').setData(d.rooms);
     map.getSource('walls').setData(d.walls);
@@ -339,19 +351,21 @@ async function setCampus(id, { move }) {
   history.replaceState(null, '', u.href.replace(/%2C/gi, ',')); // readable lat,lng (Phase 2f)
 }
 
-// rooms and walls of all the campus's indoor buildings (one building: its files as URLs)
+// rooms and walls of all the campus's plan-derived indoor buildings, each feature tagged with its building code
+// (bldg) for the per-building floor filter; P alone: its files as URLs
 async function campusIndoorData(list) {
-  if (list.length <= 1) return { rooms: list[0]?.roomsUrl ?? empty, walls: list[0]?.wallsUrl ?? empty };
-  const fc = async (urls) => ({ type: 'FeatureCollection',
-    features: (await Promise.all(urls.map((u) => fetch(u).then((r) => r.json())))).flatMap((x) => x.features) });
-  const [rooms, walls] = await Promise.all([fc(list.map((i) => i.roomsUrl)), fc(list.map((i) => i.wallsUrl))]);
+  if (!list.length || (list.length === 1 && list[0] === INDOOR_P)) return { rooms: list[0]?.roomsUrl ?? empty, walls: list[0]?.wallsUrl ?? empty };
+  const fc = async (key) => ({ type: 'FeatureCollection', features: (await Promise.all(list.map((i) => fetch(i[key])
+    .then((r) => r.json()).then((x) => x.features.map((f) => ({ ...f, properties: { ...f.properties, bldg: i.code } }))))))
+    .flat() });
+  const [rooms, walls] = await Promise.all([fc('roomsUrl'), fc('wallsUrl')]);
   return { rooms, walls };
 }
 // the indoor building entered (state.indoor): its floors in the rail, its name in the steps; the lowest floor shown
 function setIndoor(ind) {
   if (ind !== state.indoor) {
     state.indoor = ind;
-    if (ind) state.level = Math.min(...ind.levels);
+    if (ind && !ind.levels.includes(state.level)) state.level = Math.min(...ind.levels);
   }
   applyLevel();
 }
@@ -365,7 +379,7 @@ const indoorAt = (lon, lat) => state.indoors.find((i) => insidePolygon(lowest(i)
 function outlineData(list) {
   if (list && !Array.isArray(list)) list = [list];
   return { type: 'FeatureCollection', features: (list ?? []).flatMap((ind) => ind.outlines.map((l) => ({ type: 'Feature',
-    properties: { level: l.level }, geometry: l.outline }))) };
+    properties: { level: l.level, bldg: ind.code }, geometry: l.outline }))) };
 }
 // footprint of a plan-derived indoor building: has_indoor (its code) on the feature with its bldg_uid (full data),
 // else on the one containing the centre of its lowest floor outline (public data)
@@ -429,7 +443,7 @@ function updateLabels() {
   map.getContainer().classList.toggle('hide-labels', map.getZoom() < LABEL_MIN_ZOOM);
   $('rail').hidden = map.getZoom() < INDOOR_SWITCH_ZOOM; // floor rail only in building view
   for (const l of labels) {
-    const show = l.room.level === state.level && state.indoors.some((i) => i.code === l.room.bldg);
+    const show = state.indoors.some((i) => i.code === l.room.bldg) && l.room.level === levelFor(l.room.bldg);
     if (show !== l.shown) { show ? l.marker.addTo(map) : l.marker.remove(); l.shown = show; }
   }
 }
@@ -460,8 +474,9 @@ const isPublic = (p) => 'src_id' in p; // public data: OSM / MS footprint, OSM n
 function floorsText(p) {
   if (p.has_indoor) {
     const ind = state.indoors.find((i) => i.code === p.has_indoor) ?? state.indoor;
-    return ind && ind !== INDOOR_P ? `Indoor map: L${Math.min(...ind.levels)}–L${Math.max(...ind.levels)} (local plan data)`
-      : `${LEVELS.length} floors (indoor map)`;
+    if (!ind || ind === INDOOR_P) return `${LEVELS.length} floors (indoor map)`;
+    const lo = Math.min(...ind.levels), hi = Math.max(...ind.levels);
+    return `Indoor map: ${ind.name ? `${ind.name}, ` : ''}${lo === hi ? `L${lo}` : `L${lo}–L${hi}`}`;
   }
   if (isPublic(p)) return p.floors > 0 ? `${p.floors} floor${p.floors > 1 ? 's' : ''} · estimated`
     : `Floors unknown · drawn as ${DEFAULT_FLOORS} floors, estimated`;
@@ -484,7 +499,7 @@ function openBuilding(p, lngLat) {
     <p class="floors">${esc(floorsText(p))}</p>
     ${src ? `<p class="src">${esc(src)}</p>` : p.bldg_no || p.bldg_name ? '' : '<p class="src">No code or name</p>'}
     ${p.has_indoor ? '<div class="btns"><button class="go enter" type="button">Enter building</button></div>' : ''}`;
-  el.querySelector('.enter')?.addEventListener('click', enterBuilding);
+  el.querySelector('.enter')?.addEventListener('click', () => { useBuilding(p.has_indoor); enterBuilding(); });
   bpopup = new maplibregl.Popup({ closeButton: true, maxWidth: '260px', offset: 4 }).setLngLat(lngLat).setDOMContent(el).addTo(map);
   applyLevel();
 }
@@ -496,8 +511,22 @@ const visibleOffset = () => { const p = padding(); return [(p.left - p.right) / 
 // P fully in the visible map, at most BUILDING_ZOOM (phones: a little less, so P is not cut off)
 function enterBuilding() {
   bpopup?.remove();
+  // a plan-derived building is entered at its lowest (entrance) floor; P keeps its floor (accepted behaviour)
+  if (state.indoor && state.indoor !== INDOOR_P && state.level !== Math.min(...state.indoor.levels)) setLevel(Math.min(...state.indoor.levels));
   map.fitBounds(state.indoor?.bounds ?? levelsJson.bounds, { padding: padding(map.getPadding()), maxZoom: BUILDING_ZOOM, duration: 800 });
 }
+
+// building view with several indoor buildings: the floor rail follows the building at the centre of the visible map
+function visibleCentre() { // centre of the part of the map not covered by the panel
+  const p = padding(), el = map.getContainer();
+  return map.unproject([(el.clientWidth + p.left - p.right) / 2, (el.clientHeight + p.top - p.bottom) / 2]);
+}
+map.on('moveend', () => {
+  if ((state.indoors?.length ?? 0) < 2 || map.getZoom() < INDOOR_SWITCH_ZOOM) return;
+  const { lng, lat } = visibleCentre();
+  const ind = indoorAt(lng, lat);
+  if (ind && ind !== state.indoor) setIndoor(ind);
+});
 
 function centre(g) { // bbox centre of a (Multi)Polygon's outer rings
   const pts = (g.type === 'Polygon' ? [g.coordinates] : g.coordinates).flatMap((p) => p[0]);
