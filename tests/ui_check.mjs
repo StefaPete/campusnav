@@ -793,8 +793,8 @@ try {
         level: s.level, noteGone: !document.getElementById('note'),
         to: document.getElementById('to-label').textContent,
         marked: (s.bldgData?.features ?? []).filter((f) => f.properties.has_indoor === 'K').length }; })()`);
-    check('Kaurna: City West has its indoor building (local files) merged into the walking network, floors L4-L2, lowest shown',
-      k.indoor === 'K' && k.node0 > 0 && k.rooms > 100 && k.levels === '4,3,2' && k.level === 2 && k.marked === 1, JSON.stringify(k));
+    check('Kaurna: City West has its indoor building merged into the walking network, floors L4-L2; campus starts at its lowest floor (L1)',
+      k.indoor === 'K' && k.node0 > 0 && k.rooms > 100 && k.levels === '4,3,2' && k.level === 1 && k.marked === 1, JSON.stringify(k));
     check('Kaurna: no demo note on the page (removed everywhere); room hints', k.noteGone && /tap a room/.test(k.to), k.to);
     // building popup and Enter building
     await ev(`(() => { const f = campusnav.state.bldgData.features.find((x) => x.properties.has_indoor === 'K');
@@ -808,8 +808,8 @@ try {
       return { zoom: campusnav.map.getZoom(), rail, railShown: !document.getElementById('rail').hidden,
         rooms: campusnav.map.queryRenderedFeatures({ layers: ['rooms-fill'] }).length,
         walls: campusnav.map.queryRenderedFeatures({ layers: ['walls-flat'] }).length }; })()`);
-    check('Kaurna: building search "K" (public data: its name) -> Enter building: building view, floor rail L4 L3 L2, its rooms and walls drawn',
-      /^(K |Kaurna)/.test(kSearchB.trim()) && kv.zoom >= 17.5 && kv.railShown && kv.rail === 'L4,L3,L2' && kv.rooms > 10 && kv.walls > 0,
+    check('Kaurna: building search "K" (public data: its name) -> Enter building: building view, campus floor rail L4-L1, its rooms and walls drawn',
+      /^(K |Kaurna)/.test(kSearchB.trim()) && kv.zoom >= 17.5 && kv.railShown && kv.rail === 'L4,L3,L2,L1' && kv.rooms > 10 && kv.walls > 0,
       `${kSearchB}; ${JSON.stringify(kv)}`);
     await shot('p3a_kaurna_building_view');
     // 2026-12-09 fixes: Enter building from a popup enters THAT building; the floor rail and the floors drawn follow
@@ -828,7 +828,9 @@ try {
         const p = m.project(k);
         if (m.queryRenderedFeatures([p.x, p.y]).some((x) => x.properties.has_indoor === '${code}')) return [p.x, p.y]; }
       const p = m.project(c); return [p.x, p.y]; })()`);
-    for (const [code, rail, lowest] of [['DP', 'L2,L1', 1], ['L', 'L1', 1], ['LB', 'L2,L1', 1], ['JS', 'L7,L6,L5,L4,L2,L1', 1], ['K', 'L4,L3,L2', 2]]) {
+    // 2026-12-09 redesign: the rail offers the campus's floors (L4-L1); Enter opens the building's lowest floor
+    for (const [code, range, lowest] of [['DP', 'L1–L2', 1], ['L', 'L1', 1], ['LB', 'L1–L2', 1], ['JS', 'L1–L2', 1], ['K', 'L2–L4', 2]]) {
+      const rail = 'L4,L3,L2,L1';
       await ev(`void campusnav.map.setPadding({ top: 0, right: 0, bottom: 0, left: 0 })`);
       await bldgClick(code);
       await tilesReady().catch(() => {});
@@ -842,28 +844,44 @@ try {
         return { indoor: s.indoor?.code, inB, rail: [...document.querySelectorAll('#rail button')].map((x) => x.textContent).join(),
           level: s.level, rooms: campusnav.map.queryRenderedFeatures({ layers: ['rooms-fill'] })
             .filter((f) => f.properties.bldg === '${code}').length }; })()`);
-      check(`popup Enter building ${code}: enters ${code} (not Kaurna), rail ${rail}, lowest floor L${lowest}, its rooms drawn; popup floors match`,
-        st.indoor === code && st.inB && st.rail === rail && st.rooms > 0 && st.level === lowest
-        && new RegExp(`L${lowest}${rail.includes(',') ? '–L' + rail.split(',')[0].slice(1) : ''}$`).test(pop), `${pop}; ${JSON.stringify(st)}`);
+      check(`popup Enter building ${code}: enters ${code} (not Kaurna), campus rail L4-L1, its lowest floor L${lowest}, its rooms drawn; popup ${range}`,
+        st.indoor === code && st.inB && st.rail === rail && st.rooms > 0 && st.level === lowest && pop.endsWith(range), `${pop}; ${JSON.stringify(st)}`);
     }
     await ev(`void campusnav.map.setPadding({ top: 0, right: 0, bottom: 0, left: 0 })`);
-    // Kaurna at L4: David Pank (L1-L2) and Liverpool St (L1) show their ground floor, Lewis O'Brien too
+    // L4: only Kaurna has it: its plan drawn; DP / L / LB / JS no plan, a dark footprint with name and floor range
     await ev(`void document.querySelector('#rail button[data-level="4"]')?.click()`);
-    const perB = await ev(`JSON.stringify(campusnav.map.getFilter('rooms-fill'))`);
-    check('Kaurna at L4: the filter shows DP / L / LB at their ground floor (L1), Kaurna at L4',
-      /"match"/.test(perB) && /"DP",1/.test(perB.replace(/\s/g, '')) && /"L",1/.test(perB.replace(/\s/g, '')) && /,4\]\]$/.test(perB.replace(/\s/g, '')), perB);
-    // the rail follows the building at the centre of the visible map (building view)
-    const panTo = (code) => ev(`(() => { const b = campusnav.state.indoors.find((i) => i.code === '${code}').bounds, m = campusnav.map;
-      const c = [(b[0][0] + b[1][0]) / 2, (b[0][1] + b[1][1]) / 2]; m.jumpTo({ center: c, zoom: 18.6 });
+    await sleep(300);
+    const panTo = (code, z = 18) => ev(`(() => { const b = campusnav.state.indoors.find((i) => i.code === '${code}').bounds, m = campusnav.map;
+      const c = [(b[0][0] + b[1][0]) / 2, (b[0][1] + b[1][1]) / 2]; m.jumpTo({ center: c, zoom: ${z} });
       const v = campusnav.visibleCentre(); m.jumpTo({ center: [2 * c[0] - v.lng, 2 * c[1] - v.lat] }); })()`);
-    await panTo('DP');
-    await sleep(500);
-    check('panning to David Pank in building view: rail switches to DP (L2,L1), floor kept or lowest',
-      await ev(`campusnav.state.indoor?.code === 'DP' && [...document.querySelectorAll('#rail button')].map((x) => x.textContent).join() === 'L2,L1'
-        && [1, 2].includes(campusnav.state.level)`), await ev(`campusnav.state.indoor?.code + ' ' + campusnav.state.level`));
-    await shot('p3a_dp_building_view');
-    await panTo('K');
-    await sleep(500);
+    const nolevel = () => ev(`(() => { const m = campusnav.map, q = (l) => m.queryRenderedFeatures({ layers: [l] });
+      return { filter: JSON.stringify(m.getFilter('rooms-fill')), dark: [...new Set(q('bldg-nolevel-fill').map((f) => f.properties.has_indoor))].sort().join(),
+        labels: q('bldg-nolevel-label').map((f) => f.properties.indoor_name + ' ' + f.properties.indoor_range).sort(),
+        roomsBy: [...new Set(q('rooms-fill').map((f) => f.properties.bldg))].sort().join(),
+        rail: [...document.querySelectorAll('#rail button')].map((x) => x.textContent).join(), level: campusnav.state.level }; })()`);
+    await panTo('DP', 17.8);
+    await sleep(600); await tilesReady().catch(() => {});
+    let nl = await nolevel();
+    check('L4 at City West: rooms filter = L4 only; David Pank (L1-L2) no plan, dark footprint labelled "David Pank Building L1–L2"',
+      nl.filter === '["==",["get","level"],4]' && /DP/.test(nl.dark) && !/DP/.test(nl.roomsBy)
+      && nl.labels.some((t) => t === 'David Pank Building L1–L2') && nl.rail === 'L4,L3,L2,L1', JSON.stringify(nl));
+    await shot('p3a_redesign_L4_dp_dark');
+    await panTo('K', 17.8);
+    await sleep(600); await tilesReady().catch(() => {});
+    nl = await nolevel();
+    check('L4 at Kaurna: Kaurna plan drawn (not dark), neighbours without L4 dark', /K/.test(nl.roomsBy) && !/(^|,)K(,|$)/.test(nl.dark), JSON.stringify(nl));
+    // L1: Kaurna (L2-L4) has no L1: dark with "Kaurna Building L2–L4"; the L1 buildings show their plans
+    await ev(`void document.querySelector('#rail button[data-level="1"]')?.click()`);
+    await sleep(600); await tilesReady().catch(() => {});
+    nl = await nolevel();
+    check('L1 at Kaurna: Kaurna dark "Kaurna Building L2–L4" (its plan starts higher), L1 plans of the others drawn',
+      /(^|,)K(,|$)/.test(nl.dark) && nl.labels.some((t) => t === 'Kaurna Building L2–L4') && !/(^|,)K(,|$)/.test(nl.roomsBy), JSON.stringify(nl));
+    await shot('p3a_redesign_L1_k_dark');
+    check('4-floor rail: the 3D button sits below the rail (no overlap)', await ev(`(() => {
+      const r = document.getElementById('rail').getBoundingClientRect(), t = document.getElementById('tilt').getBoundingClientRect();
+      return document.querySelectorAll('#rail button').length === 4 && t.top >= r.bottom + 4; })()`),
+      await ev(`JSON.stringify([document.getElementById('rail').getBoundingClientRect().bottom, document.getElementById('tilt').getBoundingClientRect().top])`));
+    await ev(`void document.querySelector('#rail button[data-level="2"]')?.click()`);
     // room search (City West only) and floor change
     await ev(`(() => { const q = document.getElementById('q'); q.value = 'K4-19'; q.dispatchEvent(new Event('input')); })()`);
     const kHit = await ev(`[...(document.querySelector('#results li')?.children ?? [])].map((c) => c.textContent.trim()).join(' ')`);

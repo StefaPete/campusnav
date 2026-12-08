@@ -84,10 +84,11 @@ header .sub { color: var(--muted); font-size: 13px; }
 .rail button.active { background: var(--ink); color: #fff; }
 .rail button.used::after { content: ""; position: absolute; right: 5px; top: 5px; width: 8px; height: 8px;
   border-radius: 50%; background: var(--route); }
-.tilt { position: absolute; top: 164px; right: 12px; z-index: 2; width: 48px; height: 40px; border: 0;
+/* below the floor rail: 3 floors fit the default, each extra floor (--rail-extra, set by renderRail) one button lower */
+.tilt { position: absolute; top: calc(164px + var(--rail-extra, 0) * 45px); right: 12px; z-index: 2; width: 48px; height: 40px; border: 0;
   border-radius: 10px; background: #fff; box-shadow: 0 2px 8px rgb(0 0 0 / 18%); font-weight: 600; }
 .tilt[aria-pressed="true"] { background: var(--ink); color: #fff; }
-.tilt.contours { top: 212px; font-size: 10px; padding: 0; }
+.tilt.contours { top: calc(212px + var(--rail-extra, 0) * 45px); font-size: 10px; padding: 0; }
 .tilt[hidden] { display: none; }
 
 /* campus selector, in the panel (Phase 2d) */
@@ -141,8 +142,8 @@ header .sub { color: var(--muted); font-size: 13px; }
   header { display: none; }
   .rail { top: 10px; right: 10px; }
   .rail button { width: 44px; height: 40px; }
-  .tilt { top: 142px; right: 10px; width: 44px; }
-  .tilt.contours { top: 188px; }
+  .tilt { top: calc(142px + var(--rail-extra, 0) * 41px); right: 10px; width: 44px; }
+  .tilt.contours { top: calc(188px + var(--rail-extra, 0) * 41px); }
   .maplibregl-ctrl-bottom-right { bottom: 46vh; }
 }
 
