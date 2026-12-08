@@ -1,4 +1,6 @@
-# campusnav - P Building navigation prototype
+# campusnav - AU Campus Navi (Adelaide University indoor navigation app, prototype)
+
+Prototype - not an official university service.
 
 Static web prototype (desktop + mobile) to find any room in P Building
 (Mawson Lakes campus, levels L1-L3) and route room to room across floors,
@@ -18,7 +20,7 @@ acceptance criteria.
   building**, for the building view: floors, rooms and the floor rail; other
   buildings fade. Clicking a building shows its code, name and floors
   (provisional; "estimated" where only a default is known). Buildings are
-  drawn at least 3 m high. **Contours** shows the height lines.
+  drawn at least 3 m high. **Contours** shows the height lines (Waite only).
 - Tap a room on the visible floor, then **Go here** or **Start here**.
 - **Use my location** (outdoors, https only) starts from the nearest L1
   entrance. Indoors or with poor GPS accuracy it asks you to choose a start.
@@ -52,7 +54,7 @@ acceptance criteria.
 | Public building footprints `data\campus\<ID>\buildings_public.geojson`: raw OpenStreetMap ways and Microsoft footprints, OSM names, heights / floors estimated from OSM / MS (ODbL 1.0, see below) | Full building data with campus codes and names `data\campus\<ID>\buildings.geojson` (the app uses it when present) |
 | `gis\p_anchor.json` (P re-anchor transform; reference footprint © OpenStreetMap contributors, ODbL) | Anchor review layers `gis\qa\p_anchor_review.gpkg` |
 | Base map `data\basemap\` (© OpenStreetMap contributors, ODbL; Protomaps) | Campus building data derived from the campus maps: `data\campus\<ID>\buildings.geojson` (incl. `ground_m`), `data\campus_buildings.geojson`, `gis\footprints\*_buildings*.gpkg` |
-| Terrain `data\terrain*.pmtiles`, contours `data\campus\<ID>\contours.geojson`, `data\dem_coverage.geojson` (ELVIS / Geoscience Australia; © Government of South Australia (DEW / Location SA)) | Building codes and names: `gis\footprints\lookup\*.csv` |
+| Terrain `data\terrain*.pmtiles`, contours `data\campus\WAITE\contours.geojson`, `data\dem_coverage.geojson` (ELVIS / Geoscience Australia; © Government of South Australia (DEW / Location SA)) | Building codes and names: `gis\footprints\lookup\*.csv` |
 | `data\campuses.json` (campus list, bbox, centre) and the P Building pilot data | Campus boundaries: `gis\footprints\AOI\*_AOI_boundary_manual.gpkg`, `data\campus_boundaries.geojson` |
 
 Why: building footprints, codes, names and the manual AOIs are derived from
@@ -181,13 +183,16 @@ campus (browser storage), else Mawson Lakes. Switching flies to the campus
 and clears From / To: there is no navigation between campuses, and search
 covers the selected campus only (rooms only at Mawson Lakes). Per campus
 the map centre stays inside the campus outer boundary (`bbox`) and you can
-zoom out only until the campus outline (`aoi_bbox`) fills half the width and
-height of the window, or until it just fits (whole campus visible); this is
-recomputed when the window or phone orientation changes (`js\limits.js`).
-Max tilt 50 deg; 3D terrain only at Waite. Use my location tells you when
+zoom out two levels beyond the zoom at which the campus outline (`aoi_bbox`)
+just fits the visible map area (the window without the side panel or the
+phone's bottom sheet; Phase 2g, `min_zoom_extra_levels` 2.0); a campus opens
+with the whole outline in view. Recomputed when the window or phone
+orientation changes (`js\limits.js`).
+Max tilt 50 deg; 3D terrain at Waite and City East. Use my location tells you when
 you are outside the selected campus and offers a switch when you are on
 another one. The map has
-a light-grey vector base map, hillshade and contours; **3D** also turns on
+a light-grey vector base map, hillshade (faded out below the campus fit zoom)
+and, at Waite, contours; **3D** also turns on
 the terrain. All files are local (`data\`), read by HTTP range requests.
 Built by `scripts\app\build_app_data.py` (settings in
 `scripts\app\config.yaml`; see PLAN.md Phase 2b):

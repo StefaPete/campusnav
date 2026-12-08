@@ -1,4 +1,4 @@
-// Phase 2d map limits per campus (PLAN.md "Phase 2d"): min zoom per campus and viewport, centre clamped to the
+// Phase 2d map limits per campus (PLAN.md "Phase 2d", min zoom rule Phase 2g): min zoom per campus and viewport, centre clamped to the
 // campus outer boundary (campuses.json bbox = aoi_dem), relaxed limits while flying between campuses, start
 // campus. Pure maths plus a small controller that takes the map as a parameter (node tests use a fake map).
 // The same min-zoom rule is in scripts/app/build_app_data.py (min_zoom_for: basemap coverage).
@@ -15,15 +15,33 @@ export function merc(lon, lat) {
   return [(lon + 180) / 360, 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)];
 }
 
-/** Lowest zoom for a campus outline bbox [w, s, e, n] in a w x h px viewport: the bbox fills at least half the
- * width and half the height, capped where the whole bbox still fits (whole campus visible). 0 for no viewport. */
-export function minZoomFor(bbox, w, h) {
+// Phase 2g: the visible map area excludes the desktop side panel (css --panel-w 360 px + 12 px margin) and the
+// mobile bottom sheet at its default height (max-height 46vh, viewports <= 700 px wide). Same constants in
+// scripts/app/build_app_data.py (visible_area).
+export const PANEL_PX = 372;
+export const MOBILE_MAX_W = 700;
+export const SHEET_FRAC = 0.46;
+export const MIN_ZOOM_EXTRA = 2.0;  // default of campuses.json min_zoom_extra_levels (config.yaml)
+export const START_MARGIN = 0.25;   // a campus opens at its fit zoom minus this (some room around it)
+
+/** Visible map area [w, h] (px) of a w x h viewport: without the side panel (desktop) or the sheet (mobile). */
+export function visibleArea(w, h) {
+  return w <= MOBILE_MAX_W ? [w, h * (1 - SHEET_FRAC)] : [Math.max(1, w - PANEL_PX), h];
+}
+
+/** Zoom at which a campus outline bbox [w, s, e, n] just fits the visible area of a w x h px viewport. */
+export function fitZoomFor(bbox, w, h) {
   if (!(w > 0 && h > 0)) return 0;
   const [x0, y0] = merc(bbox[0], bbox[3]), [x1, y1] = merc(bbox[2], bbox[1]);
-  const bw = (x1 - x0) * TILE, bh = (y1 - y0) * TILE;
-  const half = Math.max(Math.log2(w / 2 / bw), Math.log2(h / 2 / bh));
-  const fit = Math.min(Math.log2(w / bw), Math.log2(h / bh));
-  return Math.max(0, Math.min(half, fit));
+  const [vw, vh] = visibleArea(w, h);
+  return Math.min(Math.log2(vw / ((x1 - x0) * TILE)), Math.log2(vh / ((y1 - y0) * TILE)));
+}
+
+/** Lowest zoom (Phase 2g): the fit zoom minus `extra` levels (2.0: the campus spans a quarter of the visible
+ * area along its limiting axis). 0 for no viewport. */
+export function minZoomFor(bbox, w, h, extra = MIN_ZOOM_EXTRA) {
+  if (!(w > 0 && h > 0)) return 0;
+  return Math.max(0, fitZoomFor(bbox, w, h) - extra);
 }
 
 /** Centre clamped into box [w, s, e, n], zoom into [minZoom, maxZoom]. */
@@ -45,10 +63,12 @@ export function startCampus({ params, stored, ids, pilot, fallback }) {
  * flyTo(campus) flies with relaxed limits (min zoom 10, no clamp) and restores them on the flight's moveend, also
  * when the user interrupts it (map.stop fires moveend); a newer flight makes the older one's moveend stale.
  * Min zoom follows the container size (resize, orientation change). */
-export function createLimits(map, { LngLat, maxZoom = MAX_ZOOM } = {}) {
+export function createLimits(map, { LngLat, maxZoom = MAX_ZOOM, extra = MIN_ZOOM_EXTRA, onApply } = {}) {
   let campus = null, relaxed = false, flight = 0;
   const size = () => { const c = map.getContainer(); return [c.clientWidth, c.clientHeight]; };
-  const minZoom = () => (campus ? minZoomFor(campus.aoi_bbox, ...size()) : 0);
+  const minZoom = () => (campus ? minZoomFor(campus.aoi_bbox, ...size(), extra) : 0);
+  const fitZoom = () => (campus ? fitZoomFor(campus.aoi_bbox, ...size()) : 0);
+  const startZoom = () => Math.max(minZoom(), fitZoom() - START_MARGIN);
   const constrain = (center, zoom) => {
     if (relaxed || !campus) return { center, zoom: clamp(zoom, relaxed ? RELAXED_MIN_ZOOM : 0, maxZoom) };
     const v = clampView(campus.bbox, [center.lng, center.lat], zoom, minZoom(), maxZoom);
@@ -57,12 +77,15 @@ export function createLimits(map, { LngLat, maxZoom = MAX_ZOOM } = {}) {
   function apply() {
     map.setMinZoom(relaxed ? RELAXED_MIN_ZOOM : minZoom());
     map.setTransformConstrain((c, z) => constrain(c, z)); // a new function: MapLibre re-applies the constraint
+    onApply?.();
   }
   map.on('resize', () => { if (!relaxed) apply(); });
   return {
     get campus() { return campus; },
     get relaxed() { return relaxed; },
     minZoom,
+    fitZoom,
+    startZoom,
     constrain,
     set(c) { campus = c; relaxed = false; flight++; apply(); },
     flyTo(c, options = {}) {
@@ -70,7 +93,7 @@ export function createLimits(map, { LngLat, maxZoom = MAX_ZOOM } = {}) {
       campus = c;
       relaxed = true;
       apply();
-      map.flyTo({ center: bboxCentre(c.aoi_bbox), zoom: minZoom(), ...options });
+      map.flyTo({ center: bboxCentre(c.aoi_bbox), zoom: startZoom(), ...options });
       const restore = () => { if (id === flight) { relaxed = false; apply(); } };
       if (map.isMoving()) map.once('moveend', restore); else restore(); // reduced motion: jumped, already there
     },

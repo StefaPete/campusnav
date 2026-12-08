@@ -89,6 +89,7 @@ header .sub { color: var(--muted); font-size: 13px; }
   border-radius: 10px; background: #fff; box-shadow: 0 2px 8px rgb(0 0 0 / 18%); font-weight: 600; }
 .tilt[aria-pressed="true"] { background: var(--ink); color: #fff; }
 .tilt.contours { top: 212px; font-size: 10px; padding: 0; }
+.tilt[hidden] { display: none; }
 
 /* campus selector, in the panel (Phase 2d) */
 .campus { width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; background: #fff;
@@ -123,6 +124,7 @@ header .sub { color: var(--muted); font-size: 13px; }
   box-shadow: 0 4px 24px rgb(0 0 0 / 25%); font-size: 14px; }
 #about::backdrop { background: rgb(0 0 0 / 30%); }
 #about h2 { margin: 0 0 8px; font-size: 17px; }
+#about .proto { margin: 0 0 10px; font-weight: 600; }
 #about ul { margin: 0 0 12px; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }
 #about button { border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 6px 14px; }
 

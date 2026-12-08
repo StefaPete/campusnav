@@ -11,6 +11,7 @@ default_campus: MAWSON_LAKES                    # P Building pilot
 enabled_campuses: [CITY_EAST, CITY_WEST, MAWSON_LAKES, MAGILL, WAITE, ROSEWORTHY]
 terrain_3d: {WAITE: true, CITY_EAST: true}       # 3D terrain on tilt (default false; Phase 2d: WAITE, Phase 2e: + CITY_EAST)
 outdoor_routing: {MAWSON_LAKES: true}            # Phase 2f: outdoor network + point routing (default false)
+min_zoom_extra_levels: 2.0                      # Phase 2g: min zoom = campus fit zoom (visible map area) - this
 
 outdoor:                       # Phase 2f (build_outdoor.py): OSM walking network per outdoor_routing campus
   pad_deg: 0.002               # Overpass bbox = campus bbox (aoi_dem) + this (cached in the work dir)
@@ -26,9 +27,9 @@ basemap:
   overview_bbox: [138.40, -35.25, 138.95, -34.45]   # Greater Adelaide incl. Roseworthy / Gawler
   overview_maxzoom: 10
   campus_buffer_m: 1500        # campus extract region = aoi_dem + this ...
-  # ... + the reachable view per campus (Phase 2d): centre box (aoi_dem bbox) + half the viewport at the campus
-  # min zoom (js/limits.js minZoomFor, AOI bbox), largest over these viewports (w, h in px)
-  view_px: [[2560, 1440], [1920, 1080], [390, 844]]
+  # ... + the reachable view per campus (Phase 2d / 2g): centre box (aoi_dem bbox) + half the viewport at the campus
+  # min zoom (js/limits.js minZoomFor: fit zoom - min_zoom_extra_levels), union over these viewports (w, h in px)
+  view_px: [[2560, 1440], [1920, 1080], [1280, 800], [390, 844], [844, 390]]
   campus_minzoom: 11
   campus_maxzoom: 15
 
@@ -65,8 +66,9 @@ buildings:
   roof_gap_max_m: 10          # downhill gap (ground_ctr_m - min DEM) the 10 m wall extension must cover
 
 contours:
-  # interval per campus from the relief inside aoi_dem (Gate report 2026-12-07)
-  interval_m: {MAWSON_LAKES: 0.5, ROSEWORTHY: 1, CITY_WEST: 1, CITY_EAST: 1, MAGILL: 1, WAITE: 5}
+  # interval per campus from the relief inside aoi_dem (Gate report 2026-12-07); Phase 2g: only campuses listed
+  # here get contours (and the Contours button): WAITE. Earlier: MAWSON_LAKES 0.5, the others 1 m.
+  interval_m: {WAITE: 5}
   index_every: 5               # every 5th contour is an index contour (index = true)
   resolution_m: 2              # DEM resampled (average) before contouring: smoother, smaller
   simplify_m: 0.5

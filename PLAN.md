@@ -590,7 +590,8 @@ campus only. Switching campus is a view change; it clears From / To.
 - AOI outline bbox: CITY_EAST 652 x 644 m, CITY_WEST 637 x 557 m,
   MAWSON_LAKES 527 x 792 m, MAGILL 390 x 535 m, WAITE 780 x 725 m,
   ROSEWORTHY 1675 x 1135 m (largest).
-- Min zoom rule (512 px tiles, Web Mercator): zoom out until the AOI bbox
+- (Replaced in Phase 2g: min zoom = fit zoom in the visible area - 2.0.)
+  Min zoom rule (512 px tiles, Web Mercator): zoom out until the AOI bbox
   (campuses.json aoi_bbox) fills half the width and half the height of the
   current map viewport, never further; capped where the whole bbox still
   fits (whole campus visible). Without the cap, both-axes-half makes tall
@@ -849,6 +850,67 @@ outdoor route drawing and steps; 4. profile; 5. ui_check, verify, commit.
 - ui_check: choose on map, right-click / long-press, coordinate deep links,
   profile on desktop and 390 px; data_check: outdoor graph fields, size,
   connector lengths; no external requests. verify.ps1 passes.
+
+## Phase 2g - Wider zoom-out, app title, contours only at Waite
+
+### Status (2026-12-08): implemented, committed locally, not pushed
+
+### Min zoom: before and now
+- Before (Phase 2d): computed from the WHOLE map container (side panel and
+  bottom sheet included): zoom out until the AOI bbox fills half the width
+  and half the height (a quarter of the screen), capped where it just
+  fits: min(max(log2(W/2 / w0), log2(H/2 / h0)), log2(W / w0),
+  log2(H / h0)); w0 / h0 = AOI bbox in px at zoom 0 (512 px tiles).
+- Now: fit zoom = min(log2(Wv / w0), log2(Hv / h0)) over the VISIBLE map
+  area Wv x Hv: desktop W - 372 px (side panel 360 px + 12 px margin) x H;
+  phone (W <= 700 px) W x 0.54 H (bottom sheet at its default height,
+  max-height 46vh). Min zoom = fit zoom - min_zoom_extra_levels (2.0,
+  scripts/app/config.yaml -> campuses.json): the campus spans a quarter of
+  the visible area along its limiting axis. A campus opens (and the
+  selector flies) at fit zoom - 0.25 (whole outline in view). Same rule in
+  js/limits.js (fitZoomFor / minZoomFor) and build_app_data.py
+  (min_zoom_for, reachable basemap view). Centre clamp unchanged.
+- Fit / min zoom (visible areas 2188 x 1440, 1548 x 1080, 908 x 800,
+  390 x 456):
+
+  | campus | 2560 x 1440 | 1920 x 1080 | 1280 x 800 | 390 x 844 | old min (2560 / 1920 / 1280 / 390) |
+  |---|---|---|---|---|---|
+  | CITY_EAST | 17.15 / 15.15 | 16.73 / 14.73 | 16.30 / 14.30 | 15.23 / 13.23 | 16.94 / 16.52 / 15.94 / 15.23 |
+  | CITY_WEST | 17.34 / 15.34 | 16.93 / 14.93 | 16.50 / 14.50 | 15.28 / 13.28 | 17.00 / 16.58 / 16.00 / 15.28 |
+  | MAWSON_LAKES | 16.82 / 14.82 | 16.40 / 14.40 | 15.97 / 13.97 | 15.16 / 13.16 | 16.82 / 16.40 / 15.97 / 15.05 |
+  | MAGILL | 17.39 / 15.39 | 16.97 / 14.97 | 16.54 / 14.54 | 15.73 / 13.73 | 17.39 / 16.97 / 16.54 / 15.61 |
+  | WAITE | 16.94 / 14.94 | 16.52 / 14.52 | 16.09 / 14.09 | 14.98 / 12.98 | 16.69 / 16.28 / 15.69 / 14.98 |
+  | ROSEWORTHY | 16.31 / 14.31 | 15.89 / 13.89 | 15.12 / 13.12 | 13.90 / 11.90 | 15.61 / 15.20 / 14.61 / 13.90 |
+
+- City East at its min zoom: 278 x 270 px of the 1548 x 1080 visible area
+  (1920 x 1080), 206 x 200 px of 908 x 800 (1280 x 800): whole campus with
+  room around it (ui_check).
+- Basemap: campus.pmtiles region = campus regions + 1500 m, unioned with
+  the reachable view (centre box + half the whole viewport at the min zoom,
+  viewports 2560 x 1440, 1920 x 1080, 1280 x 800, 390 x 844, 844 x 390):
+  City East 6.8 x 6.9 km, City West 6.0 x 6.6, Mawson Lakes 8.1 x 7.3,
+  Magill 5.7 x 5.1, Waite 7.7 x 8.0, Roseworthy 14.0 x 16.0 km.
+  campus.pmtiles 4.6 -> 8.0 MB (z11-15; lowest min zoom 11.90, Roseworthy
+  on a phone). ui_check: no coarse overview tiles in view at the min zoom,
+  pitch 0 (centre + 4 clamped edges, 2560 / 1920 / 390 px, all campuses).
+- Hillshade: exaggeration interpolated from 0 at fit zoom - 1 to 0.35 at the
+  fit zoom (per campus and viewport, updated with the limits), so the edge
+  of the DEM coverage does not show when zoomed out. City East 3D terrain
+  checked at the min zoom (1920 x 1080, centre and north edge): no holes or
+  steps (terrain_3d skirt).
+
+### Title
+- Header, <title>, README: "AU Campus Navi / Adelaide University indoor
+  navigation app" (the phone layout hides the header as before; the tab
+  title shows the name). Data & attribution: "Prototype – not an official
+  university service."
+
+### Contours only at Waite
+- config contours.interval_m: {WAITE: 5}; the contours step removes the
+  other campuses' contours.geojson; campuses.json lists contours (and
+  contour_interval_m) for WAITE only; the Contours button is hidden
+  elsewhere (and switched off when leaving Waite). data_check, ui_check,
+  live_check updated.
 
 ## Phase 3 - Detailed building plans (stub, not started; plans expected mid-December 2026)
 ### Objective

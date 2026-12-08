@@ -12,7 +12,8 @@ Steps (--steps, default all):
             transparent: MapLibre decodes premultiplied pixels) -> MBTiles -> `pmtiles convert` -> data/terrain.pmtiles (tiles
             touching region ∩ DEM: hillshade) + data/terrain_3d.pmtiles (campuses with terrain_3d only,
             plus a gap-filled skirt: 3D)
-  contours  per campus within region and DEM -> data/campus/<ID>/contours.geojson
+  contours  per campus in contours.interval_m (Phase 2g: WAITE only), within region and DEM ->
+            data/campus/<ID>/contours.geojson (other campuses: removed)
   buildings per campus footprints (gis/footprints/<ID>_buildings.gpkg, step 07) + ground_m = median DEM
             inside the footprint if the DEM covers >= ground_min_cover of it, else null (ground_src none)
             -> data/campus/<ID>/buildings.geojson (LOCAL ONLY, gitignored: campus-map derived)
@@ -112,16 +113,25 @@ def unmerc(x, y):
     return x * 360 - 180, math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * y))))
 
 
-def min_zoom_for(bbox, w, h, tile=512):
-    """Phase 2d min zoom: the AOI bbox fills half the viewport width and height, capped where it still fits."""
+PANEL_PX, MOBILE_MAX_W, SHEET_FRAC = 372, 700, 0.46  # = js/limits.js (side panel / bottom sheet)
+
+
+def visible_area(w, h):
+    """visible map area (px): without the desktop side panel or the mobile bottom sheet at its default height."""
+    return (w, h * (1 - SHEET_FRAC)) if w <= MOBILE_MAX_W else (max(1, w - PANEL_PX), h)
+
+
+def min_zoom_for(bbox, w, h, extra, tile=512):
+    """Phase 2g min zoom (= js/limits.js minZoomFor): zoom at which the AOI bbox fits the visible area, minus
+    extra levels."""
     (x0, y0), (x1, y1) = merc(bbox[0], bbox[3]), merc(bbox[2], bbox[1])
-    bw, bh = (x1 - x0) * tile, (y1 - y0) * tile
-    return min(max(math.log2(w / 2 / bw), math.log2(h / 2 / bh)), math.log2(w / bw), math.log2(h / bh))
+    vw, vh = visible_area(w, h)
+    return min(math.log2(vw / ((x1 - x0) * tile)), math.log2(vh / ((y1 - y0) * tile))) - extra
 
 
-def view_boxes(R, view_px, tile=512):
-    """reachable view per campus (EPSG:4326 box): centre box (aoi_dem bbox) + half the viewport at the min
-    zoom, union over the viewports."""
+def view_boxes(R, view_px, extra, tile=512):
+    """reachable view per campus (EPSG:4326 box): centre box (aoi_dem bbox) + half the (whole) viewport at the
+    min zoom, union over the viewports."""
     out = {}
     for r in R.itertuples():
         cb = gpd.GeoSeries([r.geometry], crs=7854).to_crs(4326).total_bounds
@@ -129,7 +139,7 @@ def view_boxes(R, view_px, tile=512):
         (x0, y0), (x1, y1) = merc(cb[0], cb[3]), merc(cb[2], cb[1])
         boxes = []
         for w, h in view_px:
-            s = tile * 2 ** min_zoom_for(ab, w, h, tile)
+            s = tile * 2 ** min_zoom_for(ab, w, h, extra, tile)
             boxes.append(box(*unmerc(x0 - w / 2 / s, y1 + h / 2 / s), *unmerc(x1 + w / 2 / s, y0 - h / 2 / s)))
         out[r.campus_id] = box(*shapely.union_all(boxes).bounds)
     return out
@@ -144,7 +154,7 @@ def basemap(cfg, R):
     subprocess.run([cli, "extract", src, str(out / "overview.pmtiles"), f"--bbox={bb}",
                     "--minzoom=0", f"--maxzoom={b['overview_maxzoom']}"], check=True)
     reg = R.geometry.buffer(b["campus_buffer_m"]).simplify(20).to_crs(4326).union_all()
-    views = view_boxes(R, b["view_px"])
+    views = view_boxes(R, b["view_px"], cfg["min_zoom_extra_levels"])
     reg = shapely.union_all([reg, *views.values()])
     for cid, v in views.items():
         log.info("%s: reachable view %s (%.1f x %.1f km)", cid, [round(c, 4) for c in v.bounds],
@@ -310,6 +320,9 @@ def contours(cfg, R):
         area = r.geometry.intersection(cov)
         out = cfg["data_dir"] / "campus" / r.campus_id / "contours.geojson"
         out.parent.mkdir(parents=True, exist_ok=True)
+        if r.campus_id not in c["interval_m"]:  # Phase 2g: contours only for the configured campuses (WAITE)
+            out.unlink(missing_ok=True)
+            continue
         if area.is_empty:
             log.warning("%s: no DEM coverage, no contours", r.campus_id)
             out.unlink(missing_ok=True)
@@ -603,13 +616,16 @@ def campuses(cfg, R):
              "bbox": [round(v, 5) for v in ll.total_bounds],
              "aoi_bbox": [round(v, 5) for v in gpd.GeoSeries([r.boundary], crs=7854).to_crs(4326).total_bounds],
              "dem_coverage": round(1 - gap.area / r.geometry.area, 3),
-             "contour_interval_m": cfg["contours"]["interval_m"][r.campus_id],
+             "contour_interval_m": cfg["contours"]["interval_m"].get(r.campus_id),
              "enabled": r.campus_id in cfg["enabled_campuses"],
              "terrain_3d": cfg.get("terrain_3d", {}).get(r.campus_id, False),
              "outdoor_routing": cfg.get("outdoor_routing", {}).get(r.campus_id, False),
              "buildings": f"campus/{r.campus_id}/buildings.geojson",
-             "buildings_public": f"campus/{r.campus_id}/buildings_public.geojson",
-             "contours": f"campus/{r.campus_id}/contours.geojson"}
+             "buildings_public": f"campus/{r.campus_id}/buildings_public.geojson"}
+        if e["contour_interval_m"]:  # Phase 2g: contours only where configured (WAITE)
+            e["contours"] = f"campus/{r.campus_id}/contours.geojson"
+        else:
+            del e["contour_interval_m"]
         if e["outdoor_routing"]:
             e["outdoor_graph"] = f"campus/{r.campus_id}/outdoor_graph.json"
         if r.campus_id == "MAWSON_LAKES":
@@ -617,7 +633,7 @@ def campuses(cfg, R):
                           "note": "pilot floor heights (levels.json z_floor, L1 = 0) are not AHD: "
                                   "AHD = z + z_offset_m (ground_m: median DEM inside the anchored L1 outline)"}
         out.append(e)
-        cp = cfg["data_dir"] / e["contours"]
+        cp = cfg["data_dir"] / "campus" / r.campus_id / "contours.geojson"
         L.append(f"| {r.campus_id} | {r.src} | {r.geometry.area / 1e4:.1f} | {gap.area / 1e4:.2f} | "
                  f"{bgap.area / 1e4:.2f} | {len(json.loads(cp.read_text(encoding='utf-8'))['features']) if cp.exists() else 'none'} |")
     covg = gpd.GeoDataFrame({"campus_id": R.campus_id, "area_ha": (R.geometry.intersection(cov).area / 1e4).round(1)},
@@ -662,7 +678,7 @@ def campuses(cfg, R):
               "| campus | footprint | action | area m2 | kept m2 | overlapped |", "|---|---|---|---|---|---|"]
         L += [f"| {k} | {c['src_id']} | {c['action']} | {c['area_m2']} | {c['kept_m2']} | {c['against']} |"
               for k, v in bs.items() for c in v.get("public", {}).get("overlap_fix", [])]
-    doc = {"default": cfg["default_campus"], "campuses": out,
+    doc = {"default": cfg["default_campus"], "min_zoom_extra_levels": cfg["min_zoom_extra_levels"], "campuses": out,
            "attribution": {"basemap": "© OpenStreetMap contributors, Protomaps",
                            "terrain": "Elevation: ELVIS / Geoscience Australia; © Government of South Australia (DEW / Location SA)"}}
     (cfg["data_dir"] / "campuses.json").write_text(json.dumps(doc, indent=1, ensure_ascii=False), encoding="utf-8")

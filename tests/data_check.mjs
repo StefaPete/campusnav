@@ -149,6 +149,18 @@ check('campuses.json: aoi_bbox inside bbox for every campus', cs.every((c) => Ar
 check('campuses.json: terrain_3d only for CITY_EAST and WAITE (Phase 2e)',
   cs.filter((c) => c.terrain_3d === true).map((c) => c.id).sort().join() === 'CITY_EAST,WAITE');
 
+// Phase 2g: contours only at WAITE (no contours.geojson for the other campuses); min zoom = fit zoom - 2.0
+const hasFile = (p) => { try { return statSync(file(p)).isFile(); } catch { return false; } };
+check('contours only at WAITE: campuses.json entry and data/campus/WAITE/contours.geojson; none for the other campuses',
+  cs.filter((c) => c.contours).map((c) => c.id).join() === 'WAITE' && hasFile('campus/WAITE/contours.geojson')
+  && cs.filter((c) => c.id !== 'WAITE').every((c) => !hasFile(`campus/${c.id}/contours.geojson`) && c.contour_interval_m === undefined),
+  cs.filter((c) => c.contours || hasFile(`campus/${c.id}/contours.geojson`)).map((c) => c.id).join());
+const wc = load('campus/WAITE/contours.geojson');
+check('WAITE contours: lines with ele / index, every 5 m', wc?.features?.length > 0 && wc.features.every((f) =>
+  /LineString$/.test(f.geometry.type) && Number.isFinite(f.properties.ele) && typeof f.properties.index === 'boolean'
+  && Math.abs(f.properties.ele / 5 - Math.round(f.properties.ele / 5)) < 1e-6), `${wc?.features?.length} lines`);
+check('campuses.json: min_zoom_extra_levels 2.0 (Phase 2g)', campusesJson?.min_zoom_extra_levels === 2);
+
 // Phase 2f: outdoor walking network (ODbL) only where outdoor_routing (MAWSON_LAKES); fields, size, z, connectors
 check('campuses.json: outdoor_routing only for MAWSON_LAKES (Phase 2f)',
   cs.filter((c) => c.outdoor_routing === true).map((c) => c.id).join() === 'MAWSON_LAKES'

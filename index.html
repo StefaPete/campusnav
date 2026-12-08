@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>P Building navigator</title>
+  <title>AU Campus Navi</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="vendor/maplibre-gl/maplibre-gl.css">
   <link rel="stylesheet" href="css/app.css">
@@ -16,8 +16,8 @@
   <aside id="panel">
     <div id="handle" class="handle" role="button" tabindex="0" aria-label="Expand or collapse panel"></div>
     <header>
-      <h1>P Building</h1>
-      <span class="sub">Mawson Lakes · indoor navigation demo</span>
+      <h1>AU Campus Navi</h1>
+      <span class="sub">Adelaide University indoor navigation app</span>
     </header>
 
     <select id="campus" class="campus" aria-label="Campus" title="Choose campus"></select>
@@ -73,13 +73,14 @@
 
   <dialog id="about" aria-labelledby="about-title">
     <h2 id="about-title">Data &amp; attribution</h2>
+    <p class="proto">Prototype – not an official university service.</p>
     <ul>
       <li>Base map: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>
         (ODbL), map tiles <a href="https://protomaps.com" target="_blank" rel="noopener">Protomaps</a>.</li>
       <li>Campus buildings: footprints © OpenStreetMap contributors and
         <a href="https://github.com/microsoft/GlobalMLBuildingFootprints" target="_blank" rel="noopener">Microsoft Building Footprints</a>
         (both ODbL); heights and floors estimated from them, provisional.</li>
-      <li>Elevation (hillshade, contours, 3D terrain): ELVIS / Geoscience Australia;
+      <li>Elevation (hillshade, contours at Waite, 3D terrain): ELVIS / Geoscience Australia;
         © Government of South Australia (DEW / Location SA).</li>
       <li>P Building indoor map: demo data; door and stair topology approximated, not surveyed.</li>
       <li>Walking network outside P (Mawson Lakes): paths © OpenStreetMap contributors (ODbL); path heights from the

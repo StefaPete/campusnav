@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { bboxCentre, clampView, createLimits, minZoomFor, RELAXED_MIN_ZOOM, startCampus } from '../js/limits.js';
+import { bboxCentre, clampView, createLimits, fitZoomFor, merc, minZoomFor, RELAXED_MIN_ZOOM, startCampus, START_MARGIN, visibleArea } from '../js/limits.js';
 
 const campuses = JSON.parse(readFileSync(new URL('../data/campuses.json', import.meta.url), 'utf8')).campuses;
 const C = Object.fromEntries(campuses.map((c) => [c.id, c]));
@@ -24,27 +24,31 @@ test('clamp: inside unchanged; each edge and each corner clamped onto the box', 
 });
 
 // ---------- min zoom ----------
-test('min zoom: Roseworthy on 2560 x 1440 ~ 15.61 (fills half the width), PLAN table values', () => {
-  const z = (id, w, h) => minZoomFor(C[id].aoi_bbox, w, h);
-  near(z('ROSEWORTHY', 2560, 1440), 15.61, 0.01);
-  const table = { CITY_EAST: [16.94, 16.53, 15.23], CITY_WEST: [17.00, 16.58, 15.28], MAWSON_LAKES: [16.82, 16.40, 15.05],
-    MAGILL: [17.39, 16.97, 15.62], WAITE: [16.69, 16.28, 14.98], ROSEWORTHY: [15.61, 15.20, 13.90] };
+test('fit zoom from the visible map area (without side panel / bottom sheet), PLAN Phase 2g table', () => {
+  assert.deepEqual(visibleArea(1920, 1080), [1548, 1080], 'desktop: minus the 372 px side panel');
+  assert.deepEqual(visibleArea(390, 844).map(Math.round), [390, 456], 'mobile: minus the sheet (46 %)');
+  const table = { CITY_EAST: [17.15, 16.73, 16.30, 15.23], CITY_WEST: [17.34, 16.93, 16.50, 15.28],
+    MAWSON_LAKES: [16.82, 16.40, 15.97, 15.16], MAGILL: [17.39, 16.97, 16.54, 15.73],
+    WAITE: [16.94, 16.52, 16.09, 14.98], ROSEWORTHY: [16.31, 15.89, 15.12, 13.90] };
   for (const [id, zs] of Object.entries(table)) {
-    [[2560, 1440], [1920, 1080], [390, 844]].forEach(([w, h], i) => near(z(id, w, h), zs[i], 0.01));
+    [[2560, 1440], [1920, 1080], [1280, 800], [390, 844]].forEach(([w, h], i) => {
+      near(fitZoomFor(C[id].aoi_bbox, w, h), zs[i], 0.01);
+      near(minZoomFor(C[id].aoi_bbox, w, h), zs[i] - 2, 0.01);
+    });
   }
 });
 
-test('min zoom: at it the whole outline fits and at least one axis is >= half (both unless capped)', () => {
+test('min zoom = fit zoom - extra levels: at the fit zoom the outline just fits the visible area, at the min zoom it spans a quarter of it', () => {
   for (const c of campuses) {
     for (const [w, h] of [[2560, 1440], [1920, 1080], [390, 844], [844, 390], [1280, 800]]) {
-      const z = minZoomFor(c.aoi_bbox, w, h);
-      const sc = 512 * 2 ** z;
-      const [x0, y0] = [(c.aoi_bbox[0] + 180) / 360, 0], bw = ((c.aoi_bbox[2] + 180) / 360 - x0) * sc;
-      const m = (lat) => 0.5 - Math.log((1 + Math.sin(lat * Math.PI / 180)) / (1 - Math.sin(lat * Math.PI / 180))) / (4 * Math.PI);
-      const bh = (m(c.aoi_bbox[1]) - m(c.aoi_bbox[3])) * sc;
-      assert.ok(bw <= w + 1e-6 && bh <= h + 1e-6, `${c.id} ${w}x${h} fits`);
-      assert.ok(bw >= w / 2 - 1e-6 || bh >= h / 2 - 1e-6, `${c.id} ${w}x${h} half`);
-      void y0;
+      const [vw, vh] = visibleArea(w, h);
+      const size = (z) => { const sc = 512 * 2 ** z, [x0, y0] = merc(c.aoi_bbox[0], c.aoi_bbox[3]), [x1, y1] = merc(c.aoi_bbox[2], c.aoi_bbox[1]);
+        return [(x1 - x0) * sc, (y1 - y0) * sc]; };
+      const [fw, fh] = size(fitZoomFor(c.aoi_bbox, w, h));
+      assert.ok(fw <= vw + 1e-6 && fh <= vh + 1e-6 && (Math.abs(fw - vw) < 1e-6 || Math.abs(fh - vh) < 1e-6), `${c.id} ${w}x${h} fits`);
+      const [mw, mh] = size(minZoomFor(c.aoi_bbox, w, h));
+      assert.ok(Math.abs(mw - fw / 4) < 1e-6 && Math.abs(mh - fh / 4) < 1e-6, `${c.id} ${w}x${h} quarter`);
+      near(minZoomFor(c.aoi_bbox, w, h, 1.5), fitZoomFor(c.aoi_bbox, w, h) - 1.5, 1e-9);
     }
   }
   assert.equal(minZoomFor(C.WAITE.aoi_bbox, 0, 0), 0, 'no viewport');
@@ -97,7 +101,7 @@ function flyAway(map, L) {
   assert.deepEqual([lng, lat, z], [138.66, -34.75, 10.5], 'no clamp while flying');
   const f = map.flights.at(-1);
   assert.deepEqual(f.center, bboxCentre(C.WAITE.aoi_bbox));
-  near(f.zoom, minZoomFor(C.WAITE.aoi_bbox, map.w, map.h));
+  near(f.zoom, fitZoomFor(C.WAITE.aoi_bbox, map.w, map.h) - START_MARGIN); // arrives with the whole campus in view
 }
 function assertWaiteLimits(map, L) {
   assert.equal(L.relaxed, false);

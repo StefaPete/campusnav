@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { bboxCentre, minZoomFor } from '../js/limits.js';
+import { bboxCentre, fitZoomFor, minZoomFor, START_MARGIN, visibleArea } from '../js/limits.js';
 
 const BASE = process.argv[2] ?? 'http://127.0.0.1:8000/';
 const ORIGIN = new URL(BASE).origin;
@@ -199,6 +199,10 @@ try {
   const enabled = campusJson.campuses.filter((c) => c.enabled).map((c) => c.id);
   check('only enabled campuses offered; switcher hidden with one', await ev(`(() => { const s = document.getElementById('campus');
     return s.options.length === ${enabled.length} && s.hidden === ${enabled.length < 2}; })()`), enabled.join(', '));
+  check('title and header: AU Campus Navi / Adelaide University indoor navigation app; prototype note in Data & attribution',
+    await ev(`document.title === 'AU Campus Navi' && document.querySelector('header h1').textContent === 'AU Campus Navi'
+      && document.querySelector('header .sub').textContent === 'Adelaide University indoor navigation app'
+      && /Prototype – not an official university service/.test(document.getElementById('about').textContent)`));
   await open('?campus=NOWHERE');
   check('unknown campus in ?campus= is ignored', await ev(`campusnav.state.campus === '${campusJson.default}'`));
   const mode = await ev(`campusnav.state.campusData?.buildings`);
@@ -223,13 +227,11 @@ try {
     return at('hillshade') < at('contours') && at('contours') < at('campus-bldg-3d') && at('campus-bldg-3d') < at('rooms-fill')
       && at('rooms-fill') < at('route-active') && at('route-active') < lab && lab < at('campus-bldg-label')
       && at('campus-bldg-label') < at('ends') && at('ends') < at('me'); })()`));
-  check('contours off by default', await ev(`campusnav.map.getLayoutProperty('contours', 'visibility') === 'none'`));
-  await ev(`document.getElementById('contours').click()`);
-  await tilesReady();
-  check('contours toggle shows 0.5 m contours', await ev(`campusnav.map.queryRenderedFeatures({ layers: ['contours'] }).length > 0
-    && document.getElementById('contours').getAttribute('aria-pressed') === 'true'`));
+  check('Mawson Lakes: no Contours button and no contour data (Phase 2g: contours only at Waite)', await ev(`(() => {
+    const b = document.getElementById('contours');
+    return b.hidden && getComputedStyle(b).display === 'none' && campusnav.map.getLayoutProperty('contours', 'visibility') === 'none'
+      && campusnav.map.querySourceFeatures('contours').length === 0 && campusnav.state.campusData?.contours === false; })()`));
   await shot('desktop_campus_view');
-  await ev(`document.getElementById('contours').click()`);
   await ev(`void campusnav.map.jumpTo({ zoom: 19 })`);
   await tilesReady();
   check('building view z19: P footprint extrusion and marker hidden, indoor rooms shown', await ev(`(() => {
@@ -291,10 +293,9 @@ try {
   await ev(`void campusnav.map.jumpTo({ zoom: 19 })`);
   await tilesReady();
 
-  // ---------- frame rate: all layers on (buildings, indoor, contours, 3D walls), rotating ----------
+  // ---------- frame rate: all layers on (buildings, indoor, 3D walls), rotating ----------
   await ev(`(async () => { const r = (await (await fetch('data/search.json')).json()).find((x) => x.number === 'P1-10');
     campusnav.map.jumpTo({ center: [r.lon, r.lat], zoom: 17.6 }); })()`);
-  await ev(`document.getElementById('contours').click()`);
   await ev(`document.getElementById('tilt').click()`);
   await sleep(900); await tilesReady();
   const fps = await ev(`(async () => { const m = campusnav.map; let n = 0; const on = () => n++; m.on('render', on);
@@ -304,7 +305,6 @@ try {
   notes.push(`${fps >= 20 ? 'FPS ' : 'WARN'}  frame rate with all layers on (headless, software rendering): ${fps.toFixed(1)} fps`
     + (fps >= 20 ? '' : ' - below 20 fps'));
   await ev(`document.getElementById('tilt').click()`);
-  await ev(`document.getElementById('contours').click()`);
   await sleep(900); await idle();
 
   // ---------- public building data (published site): buildings.geojson missing -> buildings_public.geojson ----------
@@ -398,15 +398,18 @@ try {
   const campuses = campusJson.campuses.map((c) => c.id);
   for (const id of campuses) {
     await open(`?campus=${id}`);
-    await ev(`document.getElementById('contours').click()`);
+    const waite = id === 'WAITE';
+    if (waite) await ev(`document.getElementById('contours').click()`);
     await tilesReady();
-    check(`campus ${id}: switcher, basemap, hillshade, contours`, await ev(`(() => { const m = campusnav.map;
+    check(`campus ${id}: switcher, basemap, hillshade, ${waite ? 'Contours button and contours' : 'no Contours button, no contours'}`,
+      await ev(`(() => { const m = campusnav.map, b = document.getElementById('contours');
       return campusnav.state.campus === '${id}' && document.getElementById('campus').value === '${id}'
-        && m.queryRenderedFeatures({ layers: ['earth-c', 'earth-o', 'landuse-c', 'roads-c'] }).length > 0
-        && m.isSourceLoaded('dem') && m.querySourceFeatures('contours').length > 0; })()`));
+        && m.queryRenderedFeatures({ layers: ['earth-c', 'earth-o', 'landuse-c', 'roads-c'] }).length > 0 && m.isSourceLoaded('dem')
+        && (${waite} ? !b.hidden && b.getAttribute('aria-pressed') === 'true' && m.queryRenderedFeatures({ layers: ['contours'] }).length > 0
+          : b.hidden && m.querySourceFeatures('contours').length === 0); })()`));
     // building files are local only (unpublished): if present they render, if missing nothing breaks
     check(`campus ${id}: buildings ${await ev(`campusnav.state.campusData?.buildings`)}`,
-      await ev(`campusnav.state.campusData?.contours === true && (campusnav.state.campusData.buildings === 'none'
+      await ev(`campusnav.state.campusData?.contours === ${waite} && (campusnav.state.campusData.buildings === 'none'
         || campusnav.map.querySourceFeatures('campus-bldg').length > 0)`), await ev(`JSON.stringify(campusnav.state.campusData)`));
     await shot(`campus_${id}`);
   }
@@ -477,6 +480,7 @@ try {
     }
     return { z, total, missZ, miss11, where }; })()`);
   const EDGES = [['north', 0, 1, 0], ['east', 1, 0, 90], ['south', 0, -1, 180], ['west', -1, 0, 270]];
+  const EXTRA = JSON.parse(readFileSync(new URL('../data/campuses.json', import.meta.url), 'utf8')).min_zoom_extra_levels;
   const VIEWS = [[2560, 1440, false], [1920, 1080, false], [390, 844, true]];
   const pitchNotes = [];
   let pitchMiss11 = 0;
@@ -485,9 +489,9 @@ try {
     // deep link: campus, selector; a campus other than the pilot opens whole at its min zoom
     await open(`?campus=${c.id}`);
     let v = await cam();
-    const zMin = minZoomFor(c.aoi_bbox, v.w, v.h);
-    check(`${c.id}: deep link ?campus= opens it (selector, ${c.pilot ? 'P start view' : 'min zoom'})`, v.campus === c.id && v.sel === c.id
-      && near(v.min, zMin, 0.005) && (c.pilot ? v.zoom > 17 : near(v.zoom, zMin, 0.01)), `zoom ${v.zoom.toFixed(2)}, min ${v.min.toFixed(2)}`);
+    const zMin = minZoomFor(c.aoi_bbox, v.w, v.h, EXTRA), zStart = Math.max(zMin, fitZoomFor(c.aoi_bbox, v.w, v.h) - START_MARGIN);
+    check(`${c.id}: deep link ?campus= opens it (selector, ${c.pilot ? 'P start view' : 'whole campus: fit zoom - 0.25'})`, v.campus === c.id && v.sel === c.id
+      && near(v.min, zMin, 0.005) && (c.pilot ? v.zoom > 17 : near(v.zoom, zStart, 0.01)), `zoom ${v.zoom.toFixed(2)}, min ${v.min.toFixed(2)}`);
     // min zoom enforced
     await ev(`void campusnav.map.jumpTo({ center: [${cx}, ${cy}], zoom: 0, pitch: 0, bearing: 0 })`);
     v = await cam();
@@ -525,6 +529,37 @@ try {
     ? `NOTE  pitch 50 at min zoom, looking outwards at the edges: z15 tile missing at the top in ${pitchNotes.length} of ${CS.length * 15} views, sample points without any campus tile (z11): ${pitchMiss11}; first: ${pitchNotes.slice(0, 3).join(' | ')}`
     : `NOTE  pitch 50 at min zoom, looking outwards at the edges: no coarse overview in view (${CS.length * 15} views)`);
 
+  // ---------- Phase 2g: min zoom = fit zoom (visible area) - 2; City East fits with room; hillshade fade ----------
+  {
+    const ce = CS.find((c) => c.id === 'CITY_EAST');
+    for (const [vw, vh] of [[1920, 1080], [1280, 800], [390, 844]]) {
+      await send('Emulation.setDeviceMetricsOverride', { width: vw, height: vh, deviceScaleFactor: 1, mobile: vw <= 700 });
+      await open('?campus=CITY_EAST');
+      const [aw, ah] = visibleArea(vw, vh), left = vw <= 700 ? 0 : vw - aw;
+      const corners = (await ev(`(() => { const m = campusnav.map, b = ${JSON.stringify(ce.aoi_bbox)};
+        return [[b[0], b[1]], [b[0], b[3]], [b[2], b[1]], [b[2], b[3]]].map((p) => { const q = m.project(p); return [q.x, q.y]; }); })()`));
+      const inside = (m) => corners.every(([x, y]) => x >= left + m && x <= left + aw - m && y >= m && y <= ah - m);
+      check(`CITY_EAST ${vw} x ${vh}: opens with the whole campus in the visible map area`, inside(0),
+        corners.map((p) => p.map(Math.round).join(',')).join(' '));
+      await ev(`void campusnav.map.jumpTo({ zoom: 0 })`);
+      await idle(); await sleep(300);
+      const z = await ev('campusnav.map.getZoom()'), zf = fitZoomFor(ce.aoi_bbox, vw, vh);
+      const c2 = await ev(`(() => { const m = campusnav.map, b = ${JSON.stringify(ce.aoi_bbox)};
+        return [[b[0], b[1]], [b[2], b[3]]].map((p) => { const q = m.project(p); return [q.x, q.y]; }); })()`);
+      const [[x0, y1], [x1, y0]] = c2, w = x1 - x0, h = y1 - y0;
+      check(`CITY_EAST ${vw} x ${vh}: min zoom ${z.toFixed(2)} = fit ${zf.toFixed(2)} - 2; campus a quarter of the visible area, room around it`,
+        near(z, zf - EXTRA, 0.01) && (Math.abs(w - aw / 4) < 2 || Math.abs(h - ah / 4) < 2) && w <= aw / 4 + 2 && h <= ah / 4 + 2,
+        `campus ${Math.round(w)} x ${Math.round(h)} px of ${Math.round(aw)} x ${Math.round(ah)}`);
+      if (vw === 1920) await shot('p2g_city_east_min_zoom');
+      if (vw === 390) await shot('p2g_city_east_min_zoom_390');
+      const hs = await ev(`JSON.stringify(campusnav.map.getPaintProperty('hillshade', 'hillshade-exaggeration'))`);
+      check(`CITY_EAST ${vw} x ${vh}: hillshade fades out below the fit zoom`, hs === JSON.stringify(['interpolate', ['linear'], ['zoom'], zf - 1, 0, zf, 0.35])
+        || (() => { const a = JSON.parse(hs); return a[0] === 'interpolate' && near(a[3], zf - 1, 1e-6) && a[4] === 0 && near(a[5], zf, 1e-6) && a[6] === 0.35; })(), hs);
+    }
+    await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await sleep(250);
+  }
+
   // selector: fly from the default to every campus (relaxed limits while flying, the campus's limits on arrival,
   // remembered across reloads); then Roseworthy -> Waite, the farthest pair
   const select = (id) => ev(`(() => { const s = document.getElementById('campus'); s.value = '${id}'; s.dispatchEvent(new Event('change')); })()`);
@@ -534,17 +569,18 @@ try {
     const mid = await cam();
     await idle(); await sleep(200);
     const v2 = await cam();
-    const zMin = minZoomFor(CS.find((c) => c.id === id).aoi_bbox, v2.w, v2.h);
-    return { mid, v2, zMin };
+    const bb = CS.find((c) => c.id === id).aoi_bbox;
+    const zMin = minZoomFor(bb, v2.w, v2.h, EXTRA), zStart = Math.max(zMin, fitZoomFor(bb, v2.w, v2.h) - START_MARGIN);
+    return { mid, v2, zMin, zStart };
   };
   await open('?from=P1-10&to=P2-28');
   for (const c of CS.filter((x) => !x.pilot)) {
-    const { mid, v2, zMin } = await flight(c.id);
+    const { mid, v2, zMin, zStart } = await flight(c.id);
     const url = await ev(`new URLSearchParams(location.search).get('campus')`);
     check(`selector -> ${c.id}: relaxed while flying, limits on arrival, URL, From / To cleared`,
-      mid.moving && near(mid.min, 10, 1e-9) && v2.campus === c.id && near(v2.min, zMin, 0.005) && near(v2.zoom, zMin, 0.01)
+      mid.moving && near(mid.min, 10, 1e-9) && v2.campus === c.id && near(v2.min, zMin, 0.005) && near(v2.zoom, zStart, 0.01)
       && url === c.id && await ev(`!campusnav.state.from && !campusnav.state.to && !new URLSearchParams(location.search).has('from')`),
-      `mid-flight min ${mid.min.toFixed(2)} moving ${mid.moving}; arrival zoom ${v2.zoom.toFixed(2)} / ${zMin.toFixed(2)}`);
+      `mid-flight min ${mid.min.toFixed(2)} moving ${mid.moving}; arrival zoom ${v2.zoom.toFixed(2)} / ${zStart.toFixed(2)}`);
   }
   await open('', { keep: true });
   check('last campus remembered across reloads (localStorage)', await ev(`campusnav.state.campus`) === CS.filter((x) => !x.pilot).at(-1).id);
@@ -698,8 +734,8 @@ try {
   check('mobile campus view z16: buildings and P marker rendered', !hasBldg || await ev(`(() => {
     const q = (l) => campusnav.map.queryRenderedFeatures({ layers: [l] });
     return q('campus-bldg-3d').length > 5 && q('campus-bldg-indoor-label').length === 1; })()`));
-  check('mobile: contours button visible above the sheet', await ev(`(() => { const r = document.getElementById('contours').getBoundingClientRect(),
-    p = document.getElementById('panel').getBoundingClientRect(); return r.width > 0 && r.bottom < p.top; })()`));
+  check('mobile: 3D button visible above the sheet; no Contours button at Mawson Lakes', await ev(`(() => { const r = document.getElementById('tilt').getBoundingClientRect(),
+    p = document.getElementById('panel').getBoundingClientRect(); return r.width > 0 && r.bottom < p.top && document.getElementById('contours').hidden; })()`));
   await shot('mobile_campus_view');
   check('mobile campus view: floor rail hidden', await ev(`document.getElementById('rail').hidden === true`));
   if (hasBldg) {

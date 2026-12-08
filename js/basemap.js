@@ -51,6 +51,7 @@ const BASE = [
       'text-variable-anchor': ['top', 'bottom', 'left', 'right'], 'text-radial-offset': 0.6 },
     paint: { 'text-color': '#5f5c56', 'text-halo-color': '#ffffff', 'text-halo-width': 1.5 } },
 ];
+export const HILLSHADE_EXAGGERATION = 0.35; // faded out below the campus fit zoom (js/app.js, Phase 2g)
 const SPLIT_ZOOM = 11; // overview below, campus extract from here (outside the campus extract: fills only)
 
 export function basemapStyle(dataUrl) {
@@ -65,7 +66,7 @@ export function basemapStyle(dataUrl) {
   for (const l of BASE) {
     if (l.hillshade) {
       layers.push({ id: 'hillshade', type: 'hillshade', source: 'dem',
-        paint: { 'hillshade-exaggeration': 0.35, 'hillshade-shadow-color': '#7f7b72', 'hillshade-highlight-color': '#ffffff' } });
+        paint: { 'hillshade-exaggeration': HILLSHADE_EXAGGERATION, 'hillshade-shadow-color': '#7f7b72', 'hillshade-highlight-color': '#ffffff' } });
       continue;
     }
     const fillOnly = l.type === 'fill';

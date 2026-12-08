@@ -6,7 +6,7 @@
 // map limits (js/limits.js), search and routing within the selected campus only (Phase 2d). Point-to-point
 // routing over P + the outdoor network with an elevation profile at the outdoor_routing campus (Phase 2f).
 import * as maplibregl from '../vendor/maplibre-gl/maplibre-gl.mjs';
-import { basemapStyle, contourLayers } from './basemap.js';
+import { basemapStyle, contourLayers, HILLSHADE_EXAGGERATION } from './basemap.js';
 import { bboxCentre, createLimits, startCampus } from './limits.js';
 import { cutLine, edgeLine, loadGraph, route } from './router.js';
 import { loadMerged, snap, snapFootprint } from './outdoor.js';
@@ -220,11 +220,20 @@ const STORE_KEY = 'campusnav.campus';
 const remembered = () => { try { return localStorage.getItem(STORE_KEY); } catch { return null; } };
 const remember = (id) => { try { localStorage.setItem(STORE_KEY, id); } catch { /* storage blocked: not remembered */ } };
 
+// hillshade faded out below the campus fit zoom (over one zoom level), so the edge of the DEM coverage does not
+// show as a hard line when zoomed out (Phase 2g)
+function fadeHillshade() {
+  const f = limits?.fitZoom();
+  if (!f || !map.getLayer('hillshade')) return;
+  map.setPaintProperty('hillshade', 'hillshade-exaggeration',
+    ['interpolate', ['linear'], ['zoom'], f - 1, 0, f, HILLSHADE_EXAGGERATION]);
+}
+
 function initCampus() {
   if (!CAMPUSES.size) { $('campus').hidden = true; return; }
   $('campus').hidden = CAMPUSES.size < 2; // one enabled campus: no selector
   $('campus').innerHTML = [...CAMPUSES.values()].map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
-  limits = createLimits(map, { LngLat: maplibregl.LngLat });
+  limits = createLimits(map, { LngLat: maplibregl.LngLat, extra: campusesJson.min_zoom_extra_levels, onApply: fadeHillshade });
   // room link -> pilot campus; ?campus= -> remembered -> default
   const id = startCampus({ params: new URLSearchParams(location.search), stored: remembered(), ids: [...CAMPUSES.keys()],
     pilot: PILOT, fallback: campusesJson.default });
@@ -255,10 +264,13 @@ async function setCampus(id, { move }) {
   if (move === 'fly') limits.flyTo(c, { offset: visibleOffset() });
   else {
     limits.set(c);
-    if (move === 'jump') map.easeTo({ center: bboxCentre(c.aoi_bbox), zoom: limits.minZoom(), offset: visibleOffset(), duration: 0 });
+    if (move === 'jump') map.easeTo({ center: bboxCentre(c.aoi_bbox), zoom: limits.startZoom(), offset: visibleOffset(), duration: 0 });
   }
   // building data: full (local, campus codes and names) -> public (OSM / MS footprints, OSM names) -> none
-  const [contours, full] = await Promise.all([optionalJson(c.contours), optionalJson(c.buildings)]);
+  // contours only where campuses.json lists them (Phase 2g: WAITE); elsewhere no button and no layer data
+  $('contours').hidden = !c.contours;
+  if (!c.contours && state.contours) setContours(false);
+  const [contours, full] = await Promise.all([c.contours ? optionalJson(c.contours) : null, optionalJson(c.buildings)]);
   const buildings = full ?? (c.buildings_public ? await optionalJson(c.buildings_public) : null);
   if (state.campus !== id) return; // switched again meanwhile
   map.getSource('contours').setData(contours ?? empty);
@@ -872,11 +884,12 @@ function applyTerrain() {
   map.setTerrain(on ? { source: 'dem3d', exaggeration: 1 } : null);
   map.setPaintProperty('campus-bldg-3d', 'fill-extrusion-height', on ? BLDG_HEIGHT_TERRAIN : BLDG_HEIGHT);
 }
-$('contours').onclick = () => {
-  state.contours = !state.contours;
-  $('contours').setAttribute('aria-pressed', state.contours);
-  for (const id of ['contours', 'contour-labels']) map.setLayoutProperty(id, 'visibility', state.contours ? 'visible' : 'none');
-};
+function setContours(on) {
+  state.contours = on;
+  $('contours').setAttribute('aria-pressed', on);
+  for (const id of ['contours', 'contour-labels']) map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
+}
+$('contours').onclick = () => setContours(!state.contours);
 // "Data & attribution" (link in the (i) attribution; the attribution HTML is re-rendered, so delegate)
 document.addEventListener('click', (e) => {
   if (e.target.closest('a.about-link')) { e.preventDefault(); $('about').showModal(); }

@@ -96,11 +96,10 @@ try {
   check('hillshade: DEM source loaded', await ev(`campusnav.map.isSourceLoaded('dem') && campusnav.map.getLayer('hillshade') && ${q(['hillshade'])} >= 0`));
   check('public buildings: extrusions, OSM-name labels, P marker', await ev(`${q(['campus-bldg-3d'])} > 5 && ${q(['campus-bldg-label'])} > 3
     && ${q(['campus-bldg-indoor-label'])} === 1`));
-  await ev(`document.getElementById('contours').click()`);
-  await tiles();
-  check('contours toggle: contours rendered', await ev(`${q(['contours'])} > 0`));
+  check('Mawson Lakes: no Contours button (Phase 2g: contours only at Waite)', await ev(`document.getElementById('contours').hidden`));
+  check('title: AU Campus Navi; prototype note in Data & attribution', await ev(`document.title === 'AU Campus Navi'
+    && /Prototype – not an official university service/.test(document.getElementById('about').textContent)`));
   await shot('live_desktop_campus_view');
-  await ev(`document.getElementById('contours').click()`);
   // building popup (P) and Enter building
   const pp = await ev(`(async () => { const [w, s, e, n] = (await (await fetch('data/levels.json')).json()).bounds;
     const p = campusnav.map.project([(w + e) / 2, (s + n) / 2]); return [p.x, p.y]; })()`);
@@ -178,6 +177,13 @@ try {
           basemap: ${q(['earth-c', 'landuse-c', 'roads-c'])}, bldg: m.querySourceFeatures('campus-bldg').length }; })()`);
       const zMin = minZoomFor(c.aoi_bbox, v.w, v.h);
       await shot(`live_${tag}_${c.id}_minzoom`);
+      if (c.id === 'WAITE') {
+        await ev(`document.getElementById('contours').click()`);
+        await ev(`void campusnav.map.jumpTo({ zoom: 16 })`);
+        await tiles();
+        check(`${tag} WAITE: Contours button, contours rendered`, await ev(`!document.getElementById('contours').hidden && ${q(['contours'])} > 0`));
+        await ev(`document.getElementById('contours').click()`);
+      } else check(`${tag} ${c.id}: no Contours button`, await ev(`document.getElementById('contours').hidden`));
       const out = [];
       for (const [name, dx, dy] of [['N', 0, 1], ['E', 1, 0], ['S', 0, -1], ['W', -1, 0]]) {
         const ll = await ev(`(() => { campusnav.map.jumpTo({ center: [${cx + dx}, ${cy + dy}], zoom: 17 }); return campusnav.map.getCenter().toArray(); })()`);

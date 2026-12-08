@@ -1,5 +1,6 @@
 {
  "default": "MAWSON_LAKES",
+ "min_zoom_extra_levels": 2.0,
  "campuses": [
   {
    "id": "CITY_EAST",
@@ -21,13 +22,11 @@
     -34.91697
    ],
    "dem_coverage": 1.0,
-   "contour_interval_m": 1,
    "enabled": true,
    "terrain_3d": true,
    "outdoor_routing": false,
    "buildings": "campus/CITY_EAST/buildings.geojson",
-   "buildings_public": "campus/CITY_EAST/buildings_public.geojson",
-   "contours": "campus/CITY_EAST/contours.geojson"
+   "buildings_public": "campus/CITY_EAST/buildings_public.geojson"
   },
   {
    "id": "CITY_WEST",
@@ -49,13 +48,11 @@
     -34.92127
    ],
    "dem_coverage": 1.0,
-   "contour_interval_m": 1,
    "enabled": true,
    "terrain_3d": false,
    "outdoor_routing": false,
    "buildings": "campus/CITY_WEST/buildings.geojson",
-   "buildings_public": "campus/CITY_WEST/buildings_public.geojson",
-   "contours": "campus/CITY_WEST/contours.geojson"
+   "buildings_public": "campus/CITY_WEST/buildings_public.geojson"
   },
   {
    "id": "MAWSON_LAKES",
@@ -77,13 +74,11 @@
     -34.80639
    ],
    "dem_coverage": 1.0,
-   "contour_interval_m": 0.5,
    "enabled": true,
    "terrain_3d": false,
    "outdoor_routing": true,
    "buildings": "campus/MAWSON_LAKES/buildings.geojson",
    "buildings_public": "campus/MAWSON_LAKES/buildings_public.geojson",
-   "contours": "campus/MAWSON_LAKES/contours.geojson",
    "outdoor_graph": "campus/MAWSON_LAKES/outdoor_graph.json",
    "pilot": {
     "building": "P",
@@ -112,13 +107,11 @@
     -34.90819
    ],
    "dem_coverage": 0.999,
-   "contour_interval_m": 1,
    "enabled": true,
    "terrain_3d": false,
    "outdoor_routing": false,
    "buildings": "campus/MAGILL/buildings.geojson",
-   "buildings_public": "campus/MAGILL/buildings_public.geojson",
-   "contours": "campus/MAGILL/contours.geojson"
+   "buildings_public": "campus/MAGILL/buildings_public.geojson"
   },
   {
    "id": "WAITE",
@@ -168,13 +161,11 @@
     -34.52321
    ],
    "dem_coverage": 1.0,
-   "contour_interval_m": 1,
    "enabled": true,
    "terrain_3d": false,
    "outdoor_routing": false,
    "buildings": "campus/ROSEWORTHY/buildings.geojson",
-   "buildings_public": "campus/ROSEWORTHY/buildings_public.geojson",
-   "contours": "campus/ROSEWORTHY/contours.geojson"
+   "buildings_public": "campus/ROSEWORTHY/buildings_public.geojson"
   }
  ],
  "attribution": {
