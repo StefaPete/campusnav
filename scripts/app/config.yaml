@@ -10,7 +10,7 @@ default_campus: MAWSON_LAKES                    # P Building pilot
 # Phase 2d: all app campuses switched on (selector)
 enabled_campuses: [CITY_EAST, CITY_WEST, MAWSON_LAKES, MAGILL, WAITE, ROSEWORTHY]
 terrain_3d: {WAITE: true, CITY_EAST: true}       # 3D terrain on tilt (default false; Phase 2d: WAITE, Phase 2e: + CITY_EAST)
-outdoor_routing: {MAWSON_LAKES: true}            # Phase 2f: outdoor network + point routing (default false)
+outdoor_routing: {MAWSON_LAKES: true, CITY_EAST: true, CITY_WEST: true}  # Phase 2f: outdoor network + point routing (default false); 2h: + CITY_EAST, CITY_WEST
 min_zoom_extra_levels: 2.0                      # Phase 2g: min zoom = campus fit zoom (visible map area) - this
 
 outdoor:                       # Phase 2f (build_outdoor.py): OSM walking network per outdoor_routing campus
@@ -19,6 +19,11 @@ outdoor:                       # Phase 2f (build_outdoor.py): OSM walking networ
   densify_m: 5                 # edge geometry vertex spacing (z from the DEM per vertex)
   walk_speed: 1.2              # m/s, as indoor (no slope penalty)
   connector_flag_m: 30         # P / OSM entrance -> network connectors longer than this are flagged
+  # Phase 2h: extra road classes that may join path components (as residential / unclassified / tertiary: only a
+  # way touching >= 2 components). CBD arterials (North Terrace, Frome Road) are secondary with footpaths on both
+  # sides but few separately mapped sidewalks; without them the City East / West paths fall apart at those roads.
+  join_extra: {CITY_EAST: [secondary, secondary_link], CITY_WEST: [secondary, secondary_link]}
+  largest_min_share: 0.9        # warning if the kept (largest) component has fewer of the nodes (Mawson Lakes: 99 %)
 
 basemap:
   # Protomaps daily build (OSM, ODbL). Extracts read it by HTTP range requests (network only at build time).

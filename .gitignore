@@ -13,6 +13,8 @@ gis/qa/
 data/campusMap_PDF/
 data/3dCityModel/
 data/DEM/
+# Phase 3a: floor plan PDFs and anything rendered from them (never published)
+data/floorplans/
 
 # Footprint pipeline: caches, MS tiles, page renders, crops, intermediate and final GeoPackages
 gis/footprints/_work/
@@ -68,3 +70,6 @@ Thumbs.db
 tools/
 # Phase 2b: per-campus building files are campus-map derived: blocked like campus_buildings.geojson
 data/campus/*/buildings.geojson
+
+# Phase 3a plan inventory (local only)
+gis/plans/

@@ -2,7 +2,8 @@
 
 OSM ways (Overpass, cached in the work dir; network at build time only) within the campus bbox (aoi_dem) + pad:
 footway / path / pedestrian / steps / service / living_street / cycleway (foot or access = no / private dropped);
-residential / unclassified / tertiary only where a way joins two components; the largest component kept.
+residential / unclassified / tertiary (+ outdoor.join_extra per campus, Phase 2h) only where a way joins two
+components; the largest component kept.
 Topology nodes at junctions, ends and kind changes; each edge keeps its geometry densified to <= densify_m with
 z (DEM, AHD) per vertex: nodata interpolated, interior smoothed (moving median), bridges linear between their
 ends. Connectors: each P entrance (graph.json entrances, matched later by position) and each OSM entrance node to
@@ -60,11 +61,12 @@ def components(n, pairs):
 
 def build(cfg, cid, bbox, data_dir: Path, work: Path, P_entrances, summary: dict):
     O = cfg["outdoor"]
+    join_hw = JOIN | set((O.get("join_extra") or {}).get(cid, []))
     js = fetch(cfg, cid, bbox, work / f"{cid}_osm_paths.json")
     to7854 = lambda xy: gpd.GeoSeries.from_xy(*np.array(xy).T, crs=4326).to_crs(7854)  # noqa: E731
     clip = gpd.GeoSeries([box(*bbox)], crs=4326).to_crs(7854).iloc[0].buffer(O["clip_buffer_m"])
     ways = [x for x in js["elements"] if x["type"] == "way" and foot_ok(x.get("tags", {}))
-            and x["tags"].get("highway") in WALK | JOIN]
+            and x["tags"].get("highway") in WALK | join_hw]
     # segments (osm node pairs) inside the clip area, per way
     xy = {}
     for w in ways:
@@ -84,7 +86,7 @@ def build(cfg, cid, bbox, data_dir: Path, work: Path, P_entrances, summary: dict
     base = [s for s in segs if ways[s[2]]["tags"]["highway"] in WALK]
     join = {}
     for s in segs:
-        if ways[s[2]]["tags"]["highway"] in JOIN:
+        if ways[s[2]]["tags"]["highway"] in join_hw:
             join.setdefault(s[2], []).append(s)
     used = list(base)
     for _ in range(3):  # joining ways: added if they touch >= 2 components of the network so far
@@ -106,7 +108,8 @@ def build(cfg, cid, bbox, data_dir: Path, work: Path, P_entrances, summary: dict
     keep = [s for s in used if comp[s[0]] == big]
     summary.update({"osm_ways": len(ways), "components": int((sizes > 0).sum()),
                     "largest_share": round(float(sizes[big] / sizes.sum()), 3),
-                    "joining_ways": len({w for _, _, w in used if ways[w]["tags"]["highway"] in JOIN}),
+                    "joining_ways": len({w for _, _, w in used if ways[w]["tags"]["highway"] in join_hw}),
+                    "join_highways": sorted(join_hw),
                     "osm_timestamp": js.get("osm3s", {}).get("timestamp_osm_base")})
     # kind per segment: steps | walk; bridges marked for z
     kind = lambda wi: "steps" if ways[wi]["tags"]["highway"] == "steps" else "walk"  # noqa: E731
@@ -223,6 +226,9 @@ def build(cfg, cid, bbox, data_dir: Path, work: Path, P_entrances, summary: dict
             if not clip.contains(q):
                 continue
             node, d = attach(q.x, q.y)
+            if d <= O.get("entrance_on_path_m", 0.5):  # on the path: the network node is the entrance, no edge
+                osm_ent.append({"osm_id": x["id"], "node": node, "length_m": round(d, 2)})
+                continue
             en = new_node(q.x, q.y, nz[node])
             edges.append([en, node, np.array([q.x, node_xy[node][0]]), np.array([q.y, node_xy[node][1]]),
                           np.array([nz[node], nz[node]]), d, "entrance", False])
@@ -268,6 +274,9 @@ def build(cfg, cid, bbox, data_dir: Path, work: Path, P_entrances, summary: dict
              "%d joining ways), connectors %s m, %d OSM entrances, %.0f kB -> %s", cid, summary["nodes"],
              summary["edges"], summary["vertices"], ln, summary["components"], 100 * summary["largest_share"],
              summary["joining_ways"], summary["connectors"], len(osm_ent), summary["kb"], out.name)
+    if summary["largest_share"] < O.get("largest_min_share", 0.9):  # Phase 2h: the rest of the paths is dropped
+        log.warning("%s: largest path component only %.0f %% of the nodes (the others are dropped): check OSM coverage "
+                    "or outdoor.join_extra", cid, 100 * summary["largest_share"])
     if summary["connectors_flagged"]:
         log.warning("%s: connectors longer than %g m: %s", cid, O["connector_flag_m"], summary["connectors_flagged"])
 

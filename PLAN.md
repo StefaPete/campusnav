@@ -921,6 +921,127 @@ outdoor route drawing and steps; 4. profile; 5. ui_check, verify, commit.
   elsewhere (and switched off when leaving Waite). data_check, ui_check,
   live_check updated.
 
+## Phase 2h - Point-to-point routing at City East and City West (outdoor only)
+
+### Status (2026-12-08): complete locally (real OSM networks built, verify.ps1 passes); not pushed
+- Built on the Windows machine (Overpass 2026-12-08T06:02 / 06:03Z, 0.5 m
+  DEM); no "largest path component only" warning:
+  | | CITY_EAST | CITY_WEST |
+  |---|---|---|
+  | path components before joining | 33 | 20 |
+  | largest component share | 97 % | 97.8 % |
+  | joining ways (join_extra) | 10 | 29 |
+  | nodes / edges | 2291 / 3006 | 1385 / 1831 |
+  | length | 85.4 km | 69.1 km |
+  | steps edges | 132 | 48 |
+  | OSM entrances (on the path / edge) | 181 (94 / 87) | 35 (12 / 23) |
+  | buildings within 50 m of a path | 161 / 161 | 160 / 160 |
+  | outdoor_graph.json | 848 kB | 614 kB |
+- OSM entrance nodes <= 0.5 m from the walk network reuse the network node
+  (entrances[] points at it; no zero-length entrance edge, data_check cost
+  > 0 unchanged). Mawson Lakes graph, route_snapshot.json and
+  route_snapshot_outdoor.json byte-identical.
+- ui_check Phase 2h test points: only nodes with a walk edge (an
+  entrance-only node tied two snap edges under 6-decimal URL rounding).
+- verify.ps1: raw inputs, build_data + QA, data_check 54/54, node --test
+  35/35, ui_check 169/169 - all passed.
+- Code: routing graph per campus: routing graph per campus in js/app.js (no navigation
+  between campuses, unchanged rule); js/outdoor.js outdoorGraph() for a
+  campus without indoor data; config outdoor_routing + CITY_EAST, CITY_WEST;
+  outdoor.join_extra (secondary / secondary_link may join path components at
+  the two CBD campuses: North Terrace, Frome Road etc. have few separately
+  mapped sidewalks); build warning if the kept component is < 90 % of the
+  nodes (outdoor.largest_min_share; Mawson Lakes 99 %).
+- Fixes along the way: an OSM building entrance edge (kind entrance, both ends
+  outdoors) no longer reads "Leave P Building" in the steps (Mawson Lakes
+  too); coordinate deep links with ?campus= open that campus (room links still
+  open Mawson Lakes); the campus and its graph load before the deep link is
+  read.
+- Checked in the cloud session against STAND-IN networks (Protomaps z15 roads
+  + terrain.pmtiles heights; never committed): node --test 35/35, ui_check
+  160/160 (City East: choose on map, steps, profile, step-free, deep link,
+  right-click, Use my location, switch back to Mawson Lakes), data_check all
+  pass except the new path-coverage check (stand-in networks are fragmented:
+  City East 88 / 161 buildings, City West 2 / 160). The stand-ins say nothing
+  about the real OSM connectivity.
+- Windows build (Overpass + 0.5 m DEM) and verify.ps1: done, see above.
+
+### Objective
+Route between any two points at City East and City West on the OSM walking
+network with the elevation profile, as at Mawson Lakes, before their floor
+plans are in. Phase 3 later merges each campus's indoor graphs into its
+outdoor network through the entrances (as mergeGraph does for P).
+
+### Build and check
+1. python scripts\app\build_app_data.py --steps outdoor campuses
+   (Overpass, cached in the work dir: CITY_EAST_osm_paths.json,
+   CITY_WEST_osm_paths.json; delete to refetch).
+2. Read the log / QA report: no "largest path component only" warning; if
+   there is one, look at the dropped components in QGIS before changing
+   join_extra (the rule only adds a joining way that touches >= 2
+   components).
+3. powershell -ExecutionPolicy Bypass -File scripts\verify.ps1
+
+### Acceptance criteria
+- campuses.json: outdoor_routing for CITY_EAST, CITY_WEST, MAWSON_LAKES only;
+  CITY_EAST / CITY_WEST graphs: fields, size < 2 MB, z per vertex, no
+  entrance connectors, >= 90 % of the campus buildings within 50 m of a path,
+  one component (node test), a route across each campus standard and
+  step-free.
+- Mawson Lakes unchanged: route_snapshot.json and route_snapshot_outdoor.json
+  equal; its graph rebuilt only if Overpass data is refetched.
+- ui_check per campus (City East, City West): choose on map with the two test
+  points >= 100 m apart, outdoor-only steps and profile, step-free, coordinate
+  deep link, right-click, Use my location; switching campus swaps the graph
+  and clears From / To. verify.ps1 passes.
+
+## Phase 3a - City West indoor from the floor plan PDFs (first plan delivery, 2026-12-08)
+
+Plans in data\floorplans\CW FLOORPLAN PDFS\ (read-only input, gitignored like
+the campus map PDFs; never commit the PDFs or renders of them). Same target
+as the P pilot: per building rooms / walls / doors per level, a routing graph
+with stairs and lifts, schematic 2.5D in the app, linked to the City West
+outdoor network (Phase 2h) through the building entrances.
+
+### Slice 0 - inventory (stop point: report before any conversion)
+Phase 3 checklist per PDF, plus for PDFs:
+- vector or raster per page (PyMuPDF: page.get_drawings() count, text
+  spans via page.get_text("dict"), embedded images); raster pages stop here
+  and are reported (no OCR / tracing without a decision);
+- one building per file / per page, level per page (title block text);
+- scale: scale bar or dimension text vs PDF units; check one wall length
+  against the footprint (Phase 2, CITY_WEST_buildings.gpkg);
+- what is drawn: closed room outlines or loose lines; hatches; room number /
+  name text inside rooms; door swings (arcs); stair / lift symbols;
+- layers (optional content groups) if the PDF was exported from CAD.
+Output gis\plans\CITY_WEST_inventory.csv (local) and a short summary.
+
+### Slice 1 - one building, ground and first level (pilot within the pilot)
+Pick the building with the cleanest vector PDF next to the City West
+entrances. PDF vectors -> GeoPackage in plan units (PyMuPDF, shapely):
+walls from stroked paths (by width / colour / layer, as the inventory shows),
+rooms by polygonising the wall network (gaps under door swings closed),
+labels from text inside rooms, doors from the swing arcs, stairs / lifts
+from their symbols or labels. Then the Phase 3 rigid fit (scale from the
+plan, rotation + translation to the footprint), floor heights from the plan
+RLs (else storey_height_m), graph like scripts\build_data.py for P.
+
+### Slice 2 - all City West buildings with plans; app
+has_indoor switching (Phase 3 step 8) for City West; each building's indoor
+graph merged into the City West outdoor graph through its entrances (doors on
+the ground-floor outline within 3 m of the outline -> nearest walk edge, as
+the P connectors); search covers City West rooms; the demo note per building
+(topology_src).
+
+### Acceptance criteria (thresholds after slice 0)
+- Per building and level: rooms closed and non-overlapping, labelled share
+  reported, walls / doors / connectors present; fit residuals within the
+  Phase 3 limits.
+- Graph: every room reachable from an entrance (standard), step-free result or
+  a clear message per level; route_snapshot fixtures for City West.
+- App: room to room, room to outdoor point and point to room across City West
+  with the profile; Mawson Lakes / P unchanged. verify.ps1 passes.
+
 ## Phase 3 - Detailed building plans (stub, not started; plans expected mid-December 2026)
 ### Objective
 Georeference the detailed building floor plans onto the campus footprints

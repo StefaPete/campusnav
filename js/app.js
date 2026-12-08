@@ -4,12 +4,13 @@
 // layers and floor rail, other buildings faded), building popups, Enter building, building search; building data
 // full (local) -> public (OSM / MS, published) -> none (Phase 2c). All app campuses with a selector, per-campus
 // map limits (js/limits.js), search and routing within the selected campus only (Phase 2d). Point-to-point
-// routing over P + the outdoor network with an elevation profile at the outdoor_routing campus (Phase 2f).
+// routing over P + the outdoor network with an elevation profile at the outdoor_routing campus (Phase 2f);
+// over the outdoor network alone at the other outdoor_routing campuses, one graph per campus (Phase 2h: City East).
 import * as maplibregl from '../vendor/maplibre-gl/maplibre-gl.mjs';
 import { basemapStyle, contourLayers, HILLSHADE_EXAGGERATION } from './basemap.js';
 import { bboxCentre, createLimits, startCampus } from './limits.js';
 import { cutLine, edgeLine, loadGraph, route } from './router.js';
-import { loadMerged, snap, snapFootprint } from './outdoor.js';
+import { loadMerged, outdoorGraph, snap, snapFootprint } from './outdoor.js';
 import { PROFILE_KINDS, profileData, renderProfile } from './profile.js';
 import { search, findRoom } from './search.js';
 
@@ -53,12 +54,24 @@ const campusesJson = await optionalJson('campuses.json');
 const CAMPUSES = new Map((campusesJson?.campuses ?? []).filter((c) => c.enabled !== false).map((c) => [c.id, c]));
 const PILOT = [...CAMPUSES.values()].find((c) => c.pilot)?.id ?? null;
 const TILT_PITCH = 50; // also the max pitch (Phase 2d)
-// Phase 2f: the campus with outdoor_routing (Mawson Lakes, with P) routes over graph.json + its outdoor network
+// Phase 2f: the pilot campus with outdoor_routing (Mawson Lakes, with P) routes over graph.json + its outdoor network
 const OUTDOOR = [...CAMPUSES.values()].find((c) => c.outdoor_routing && c.outdoor_graph && c.pilot) ?? null;
-const outdoorJson = OUTDOOR ? await optionalJson(OUTDOOR.outdoor_graph) : null;
-const graph = outdoorJson
-  ? loadMerged(graphJson, outdoorJson, { groundM: OUTDOOR.pilot.ground_m, levels: levelsJson.levels })
-  : loadGraph(graphJson);
+const pilotNet = OUTDOOR ? await optionalJson(OUTDOOR.outdoor_graph) : null;
+const PILOT_ROUTING = { json: pilotNet, graph: pilotNet
+  ? loadMerged(graphJson, pilotNet, { groundM: OUTDOOR.pilot.ground_m, levels: levelsJson.levels })
+  : loadGraph(graphJson) };
+// Phase 2h: routing per campus (no navigation between campuses). Other outdoor_routing campuses load their network
+// when selected (outdoor only until their floor plans arrive); campuses without one keep the pilot graph, no points.
+const routingCache = new Map();
+function routingFor(c) {
+  if (!c || c.pilot || !c.outdoor_routing || !c.outdoor_graph) return Promise.resolve({ json: c?.pilot ? pilotNet : null, graph: PILOT_ROUTING.graph });
+  if (!routingCache.has(c.id)) {
+    routingCache.set(c.id, optionalJson(c.outdoor_graph).then((json) => (json ? { json, graph: outdoorGraph(json) }
+      : { json: null, graph: PILOT_ROUTING.graph })));
+  }
+  return routingCache.get(c.id);
+}
+let { graph, json: outdoorJson } = PILOT_ROUTING; // of the selected campus (setCampus)
 const SNAP_M = 50; // a chosen point farther than this from the network is not used
 const byId = new Map(rooms.map((r) => [r.id, r]));
 const duplicateNumbers = new Set(rooms.map((r) => r.number).filter((n, i, a) => a.indexOf(n) !== i));
@@ -70,7 +83,8 @@ const state = { level: 1, from: null, to: null, selected: null, stepFree: false,
   contours: false, buildings: [], campus: CAMPUSES.has(campusesJson?.default) ? campusesJson.default : CAMPUSES.keys().next().value ?? null };
 
 const metres = ([x0, y0], [x1, y1]) => Math.hypot((x1 - x0) * graph.kx, (y1 - y0) * graph.ky);
-const outdoorOn = () => !!outdoorJson && state.campus === OUTDOOR.id;
+const outdoorOn = () => !!outdoorJson; // point routing on the selected campus
+const pilotHere = () => !CAMPUSES.size || state.campus === PILOT; // P and its rooms
 const isMobile = () => matchMedia('(max-width: 700px)').matches;
 // map padding beside the panel / sheet for fitBounds. MapLibre adds the map's current padding (cur) to it,
 // so clamp the sum to leave >= 80 px of the canvas free (a tall sheet with the profile would otherwise
@@ -99,7 +113,7 @@ const map = new maplibregl.Map({
   attributionControl: { compact: true, customAttribution: '<a href="#about" class="about-link">Data &amp; attribution</a>' },
 });
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
-window.campusnav = { map, state, graph }; // handle for debugging and checks
+window.campusnav = { map, state, get graph() { return graph; } }; // handle for debugging and checks
 
 const empty = { type: 'FeatureCollection', features: [] };
 const onLevel = () => ['==', ['get', 'level'], state.level];
@@ -147,11 +161,6 @@ map.on('load', () => {
   // outdoor walking network (Phase 2f): shown while choosing a point on the map
   add({ id: 'walk-net', type: 'line', source: 'walk-net', layout: { visibility: 'none', 'line-cap': 'round' },
     paint: { 'line-color': '#2e7d32', 'line-width': ['match', ['get', 'kind'], 'steps', 3.5, 1.6], 'line-opacity': 0.75 } });
-  if (outdoorJson) {
-    map.getSource('walk-net').setData({ type: 'FeatureCollection', features: outdoorJson.geom.map((g, i) => ({
-      type: 'Feature', properties: { kind: outdoorJson.edges[i][4] },
-      geometry: { type: 'LineString', coordinates: g.map(([x, y]) => [x, y]) } })) });
-  }
   add({ id: 'route-other', type: 'line', source: 'route', layout: { 'line-cap': 'round' },
     paint: { 'line-color': ROUTE, 'line-width': 3, 'line-opacity': 0.35, 'line-dasharray': [1.5, 1.5] } });
   add({ id: 'route-casing', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' },
@@ -209,8 +218,8 @@ map.on('load', () => {
   map.once('idle', () => document.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show'));
 
   applyLevel();
-  initFromUrl();
-  initCampus();
+  // the campus (and its routing graph) first, so coordinate deep links snap to that campus's network (Phase 2h)
+  initCampus().then(initFromUrl);
 });
 
 // ---------- campus selector and limits (Phase 2b, 2d) ----------
@@ -229,7 +238,7 @@ function fadeHillshade() {
     ['interpolate', ['linear'], ['zoom'], f - 1, 0, f, HILLSHADE_EXAGGERATION]);
 }
 
-function initCampus() {
+async function initCampus() {
   if (!CAMPUSES.size) { $('campus').hidden = true; return; }
   $('campus').hidden = CAMPUSES.size < 2; // one enabled campus: no selector
   $('campus').innerHTML = [...CAMPUSES.values()].map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
@@ -238,8 +247,8 @@ function initCampus() {
   const id = startCampus({ params: new URLSearchParams(location.search), stored: remembered(), ids: [...CAMPUSES.keys()],
     pilot: PILOT, fallback: campusesJson.default });
   // the pilot campus opens on P (the start view, room links); another campus whole, at its min zoom
-  setCampus(id, { move: id === PILOT ? 'none' : 'jump' });
   $('campus').onchange = (e) => setCampus(e.target.value, { move: 'fly' });
+  await setCampus(id, { move: id === PILOT ? 'none' : 'jump' });
 }
 
 function clearTrip() {
@@ -270,13 +279,19 @@ async function setCampus(id, { move }) {
   // contours only where campuses.json lists them (Phase 2g: WAITE); elsewhere no button and no layer data
   $('contours').hidden = !c.contours;
   if (!c.contours && state.contours) setContours(false);
-  const [contours, full] = await Promise.all([c.contours ? optionalJson(c.contours) : null, optionalJson(c.buildings)]);
+  const [contours, full, rt] = await Promise.all([c.contours ? optionalJson(c.contours) : null, optionalJson(c.buildings),
+    routingFor(c)]);
   const buildings = full ?? (c.buildings_public ? await optionalJson(c.buildings_public) : null);
   if (state.campus !== id) return; // switched again meanwhile
+  ({ graph, json: outdoorJson } = rt);
+  map.getSource('walk-net').setData(outdoorJson ? { type: 'FeatureCollection', features: outdoorJson.geom.map((g, i) => ({
+    type: 'Feature', properties: { kind: outdoorJson.edges[i][4] },
+    geometry: { type: 'LineString', coordinates: g.map(([x, y]) => [x, y]) } })) } : empty);
   map.getSource('contours').setData(contours ?? empty);
   map.getSource('campus-bldg').setData(buildings ?? empty);
   state.bldgData = buildings;
   for (const k of ['from', 'to']) $(`${k}-pick`).hidden = !outdoorOn();
+  updateHints(); // From / To hints of this campus
   state.campusData = { contours: !!contours, buildings: full ? 'full' : buildings ? 'public' : 'none' };
   const named = (p) => (full ? { code: p.bldg_no ?? '', name: p.bldg_name ?? '' } : { code: '', name: p.osm_name ?? '' });
   state.buildings = (buildings?.features ?? []).map((f) => ({ kind: 'building', ...named(f.properties),
@@ -467,16 +482,24 @@ function setEnd(which, place, { quiet = false } = {}) {
 }
 
 function update() {
+  updateHints();
+  computeRoute();
+  syncUrl();
+}
+
+// hints: rooms only at the pilot campus; points where the campus has a walking network (Phase 2f / 2h)
+function updateHints() {
+  const roomsHere = pilotHere(), pts = outdoorOn();
   $('from-label').textContent = state.from ? placeLabel(state.from)
-    : outdoorOn() ? 'Search, tap a room, choose on map, or use my location' : 'Search, tap a room, or use my location';
-  $('to-label').textContent = state.to ? placeLabel(state.to) : outdoorOn() ? 'Search, tap a room or choose on map' : 'Search or tap a room';
+    : !roomsHere && pts ? 'Choose on map or use my location'
+      : pts ? 'Search, tap a room, choose on map, or use my location' : 'Search, tap a room, or use my location';
+  $('to-label').textContent = state.to ? placeLabel(state.to)
+    : !roomsHere && pts ? 'Choose on map' : pts ? 'Search, tap a room or choose on map' : 'Search or tap a room';
   $('from-label').classList.toggle('muted', !state.from);
   $('to-label').classList.toggle('muted', !state.to);
   $('from-clear').hidden = !state.from;
   $('to-clear').hidden = !state.to;
   $('stepfree').checked = state.stepFree;
-  computeRoute();
-  syncUrl();
 }
 
 // route argument of a place: room id, node index, or the point snapped to the outdoor network (null: too far)
@@ -551,7 +574,8 @@ function buildSteps(r) {
   for (const p of r.pieces) {
     const cs = cutLine(graph, edgeLine(graph, p.edge), p.a, p.b);
     const lvA = cs[0][2], lvB = cs[cs.length - 1][2];
-    const type = graph.connectors[p.kind] ? 'conn' : p.kind === 'entrance' ? 'door' : lvA === 0 ? 'out' : 'in';
+    // a P door is an entrance edge between outside and a floor; an OSM building entrance edge stays outdoors
+    const type = graph.connectors[p.kind] ? 'conn' : p.kind === 'entrance' && lvA !== lvB ? 'door' : lvA === 0 ? 'out' : 'in';
     let m = 0;
     for (let k = 1; k < cs.length; k++) m += metres(cs[k - 1], cs[k]);
     const last = runs[runs.length - 1];
@@ -679,7 +703,7 @@ let roomsGeo = null;
 // place at a map point: inside P the room under it on the active floor (else the nearest point of that floor);
 // inside another building its OSM entrance if mapped, else the network point nearest its footprint; else the point
 async function placeAt({ lng, lat }) {
-  if (insideOutline(lng, lat)) {
+  if (pilotHere() && insideOutline(lng, lat)) {
     roomsGeo ??= await fetch(dataUrl('rooms.geojson')).then((r) => r.json());
     const f = roomsGeo.features.find((x) => x.properties.level === state.level && insidePolygon(x.geometry, lng, lat));
     if (f && byId.has(f.properties.room_id)) return { id: f.properties.room_id };
@@ -815,12 +839,12 @@ async function onPosition(pos) {
       } else showMessage(`You are outside ${here.name}. Use my location works on campus.`, 'warn');
       return;
     }
-    if (state.campus !== PILOT) {
-      showMessage(`You are at ${here.name}. Routes are only available inside P Building (Mawson Lakes).`);
+    if (state.campus !== PILOT && !outdoorOn()) {
+      showMessage(`You are at ${here.name}. Routes are not available on this campus yet.`);
       return;
     }
   }
-  if (insideOutline(lon, lat)) {
+  if (pilotHere() && insideOutline(lon, lat)) {
     showMessage('You seem to be inside the building, where GPS is unreliable. Choose a start point by search or by tapping a room.', 'warn');
     return;
   }

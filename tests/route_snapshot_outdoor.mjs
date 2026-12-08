@@ -17,7 +17,7 @@ export const FIXTURES = [
 ];
 const R = (p) => JSON.parse(readFileSync(new URL(`../data/${p}`, import.meta.url), 'utf8'));
 export function mergedGraph() {
-  const c = R('campuses.json').campuses.find((x) => x.outdoor_routing);
+  const c = R('campuses.json').campuses.find((x) => x.outdoor_routing && x.pilot); // P + Mawson Lakes
   return loadMerged(R('graph.json'), R(c.outdoor_graph), { groundM: c.pilot.ground_m, levels: R('levels.json').levels });
 }
 export const place = (g, p, stepFree) => (Array.isArray(p) ? snap(g, p[0], p[1], { stepFree }) : p);

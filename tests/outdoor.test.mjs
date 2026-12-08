@@ -84,3 +84,64 @@ test('lift is a vertical step in the profile, stairs a ramp', () => {
   const st = ps.pts.filter((q) => q.seg === 'stairs');
   assert.ok(st.length && st.every((q) => q.d > ps.pts[ps.pts.indexOf(q) - 1].d));
 });
+
+// ---------- Phase 2h: outdoor-only campuses (City East until its floor plans arrive) ----------
+// synthetic network: a square A-B-C-D with steps on D-A, an OSM entrance edge at C
+const SYN = {
+  walk_speed: 1.2,
+  nodes: [[138.6, -34.92, 30], [138.601, -34.92, 31], [138.601, -34.919, 33], [138.6, -34.919, 34], [138.6012, -34.919, 33]],
+  edges: [[0, 1, 76, 76, 'walk'], [1, 2, 93, 93, 'walk'], [2, 3, 76, 76, 'walk'], [3, 0, 93, 93, 'steps'], [2, 4, 15, 15, 'entrance']],
+  entrances: [{ osm_id: 1, node: 4, length_m: 18, lon: 138.6012, lat: -34.919 }],
+};
+SYN.geom = SYN.edges.map(([a, b]) => [SYN.nodes[a], SYN.nodes[b]]);
+
+test('outdoor-only graph: level 0 with z, no rooms or connectors, entrances kept', async () => {
+  const { outdoorGraph } = await import('../js/outdoor.js');
+  const h = outdoorGraph(SYN);
+  assert.equal(h.n, 5);
+  assert.ok([...h.level].every((l) => l === 0) && [...h.z].every(Number.isFinite));
+  assert.deepEqual([h.rooms, h.connectors, h.outdoor.node0, h.outdoor.entrances.length], [{}, {}, 0, 1]);
+  assert.equal(route(h, 'L1-P1-10', 0).found, false, 'room ids are unknown');
+});
+
+test('outdoor-only graph: point to point, step-free avoids steps, profile is all outdoor', async () => {
+  const { outdoorGraph } = await import('../js/outdoor.js');
+  const h = outdoorGraph(SYN);
+  const a = snap(h, 138.6, -34.9195), b = snap(h, 138.6005, -34.9190); // on the steps D-A, on C-D
+  assert.ok(a && b);
+  const r = route(h, a, b);
+  assert.ok(r.found && r.levels.join() === '0' && r.pieces.some((p) => p.kind === 'steps'));
+  const af = snap(h, 138.6, -34.9195, { stepFree: true, maxM: 100 });
+  assert.notEqual(h.edges[af.edge][4], 'steps');
+  const sf = route(h, af, b, { stepFree: true });
+  assert.ok(sf.found && sf.pieces.every((p) => !h.isStair(p.kind)));
+  const p = profileData(h, sf);
+  assert.ok(p.pts.slice(1).every((q) => q.seg === 'outdoor'), p.pts.map((q) => q.seg).join());
+  const toEnt = route(h, a, h.outdoor.entrances[0].node);
+  assert.ok(toEnt.found && toEnt.pieces.at(-1).kind === 'entrance' && toEnt.levels.join() === '0',
+    'an OSM building entrance stays outdoors (level 0 at both ends), not a P door');
+});
+
+test('outdoor-only campuses in campuses.json: one component, routes across the campus, step-free never uses steps', async () => {
+  const { outdoorGraph } = await import('../js/outdoor.js');
+  const cs = json('../data/campuses.json').campuses.filter((c) => c.outdoor_routing && c.outdoor_graph && !c.pilot);
+  for (const c of cs) {
+    const h = outdoorGraph(json(`../data/${c.outdoor_graph}`));
+    const seen = new Uint8Array(h.n), q = [0];
+    seen[0] = 1;
+    while (q.length) {
+      const u = q.pop();
+      for (let i = h.start[u]; i < h.start[u + 1]; i++) if (!seen[h.to[i]]) { seen[h.to[i]] = 1; q.push(h.to[i]); }
+    }
+    assert.equal(seen.reduce((x, y) => x + y, 0), h.n, `${c.id}: one component`);
+    const [w, s, e, n] = c.aoi_bbox;
+    const sw = snap(h, w, s, { maxM: 1e5 }), ne = snap(h, e, n, { maxM: 1e5 });
+    for (const stepFree of [false, true]) {
+      const r = route(h, snap(h, sw.lon, sw.lat, { stepFree }), snap(h, ne.lon, ne.lat, { stepFree }), { stepFree });
+      assert.ok(r.found, `${c.id} across the campus, stepFree ${stepFree}`);
+      if (stepFree) assert.ok(r.pieces.every((p) => !h.isStair(p.kind)));
+      const p = profileData(h, r);
+      assert.ok(p.pts.every((x) => Number.isFinite(x.z)) && p.length > 0);
+    }
+  }
+});

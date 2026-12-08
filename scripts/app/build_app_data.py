@@ -25,7 +25,8 @@ Steps (--steps, default all):
             Phase 2e (buildings.roof_ahd_campuses): roof_ahd = max DEM inside + displayed height and
             ground_ctr_m = DEM at MapLibre's centroid (the app extrudes roof_ahd - ground_ctr_m on 3D terrain)
   outdoor   Phase 2f (build_outdoor.py): OSM walking network with DEM z per vertex for campuses with
-            outdoor_routing -> data/campus/<ID>/outdoor_graph.json (ODbL)
+            outdoor_routing (2f: MAWSON_LAKES with P; 2h: + CITY_EAST, CITY_WEST, outdoor only)
+            -> data/campus/<ID>/outdoor_graph.json (ODbL)
   campuses  data/campuses.json (switcher: name, centre, bbox (aoi_dem: centre limit), aoi_bbox (AOI
             outline: min zoom), contour interval, DEM coverage, P
             z_offset_m = ground_m(P) - L1 z_floor, 0 since Phase 2c), data/dem_coverage.geojson (region ∩ DEM per campus: where
@@ -697,13 +698,14 @@ def campuses(cfg, R):
     for k, v in (json.loads(so.read_text(encoding="utf-8")) if so.exists() else {}).items():
         L += ["", f"## Outdoor walking network (Phase 2f): {k}", "",
               f"OSM {v['osm_timestamp']}: {v['osm_ways']} candidate ways; {v['components']} components before keeping the"
-              f" largest ({v['largest_share']:.0%} of the nodes); {v['joining_ways']} residential / unclassified / tertiary"
-              f" ways joining components. Graph: {v['nodes']} nodes, {v['edges']} edges, {v['vertices']} vertices,"
+              f" largest ({v['largest_share']:.0%} of the nodes); {v['joining_ways']} ways of"
+              f" {' / '.join(v.get('join_highways', ['residential', 'tertiary', 'unclassified']))} joining components. Graph: {v['nodes']} nodes, {v['edges']} edges, {v['vertices']} vertices,"
               f" {v['km']} km, {v['steps_edges']} steps edges, {v['bridge_edges']} bridge edges; z {v['z_min']} -"
               f" {v['z_max']} m AHD ({v.get('z_filled_edges', 0)} edges outside the DEM take z from their"
               f" neighbours); {v['kb']} kB.",
-              f"- P entrance connectors (m): {v['connectors']}; longer than {cfg['outdoor']['connector_flag_m']} m:"
-              f" {v['connectors_flagged'] or 'none'}; OSM entrance nodes connected: {v['osm_entrances']}"]
+              (f"- P entrance connectors (m): {v['connectors']}; longer than {cfg['outdoor']['connector_flag_m']} m:"
+               f" {v['connectors_flagged'] or 'none'}; " if v["connectors"] else "- No indoor data (Phase 2h: outdoor only); ")
+              + f"OSM entrance nodes connected: {v['osm_entrances']}"]
     qa = cfg["fp"]["_paths"]["out_dir"] / "qa" / "app_data_report.md"
     qa.parent.mkdir(parents=True, exist_ok=True)
     qa.write_text("\n".join(L) + "\n", encoding="utf-8")

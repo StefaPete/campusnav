@@ -709,6 +709,76 @@ try {
   check('other campus (no outdoor routing): no Choose on map buttons', await ev(`document.getElementById('from-pick').hidden
     && document.getElementById('to-pick').hidden`));
 
+  // ---------- Phase 2h (desktop): City East / West, point to point on their own walking networks (outdoor only) ----------
+  for (const cid of ['CITY_EAST', 'CITY_WEST']) {
+    await open(`?campus=${cid}`);
+    await waitFor(`!document.getElementById('from-pick').hidden`, 8000).catch(() => {});
+    const ce = await ev(`(async () => ({ outdoorOnly: campusnav.graph.outdoor?.node0 === 0 && !Object.keys(campusnav.graph.rooms).length,
+      from: document.getElementById('from-label').textContent, to: document.getElementById('to-label').textContent,
+      net: (await campusnav.map.getSource('walk-net').getData()).features.length }))()`);
+    check(`${cid}: Choose on map buttons, its own outdoor-only graph and network, hints without rooms`,
+      ce.outdoorOnly && ce.net > 0 && ce.from === 'Choose on map or use my location' && ce.to === 'Choose on map', JSON.stringify(ce));
+    // network nodes with a walk edge (not entrance-only) a third in from opposite corners of the campus box
+    const cePts = await ev(`(async () => { const c = (await (await fetch('data/campuses.json')).json()).campuses.find((x) => x.id === '${cid}');
+      const [w, s, e, n] = c.aoi_bbox, g = campusnav.graph;
+      const walk = (i) => { for (let j = g.start[i]; j < g.start[i + 1]; j++) if (g.kind[j] === 'walk') return true; return false; };
+      const near = (x, y) => { let b = 0, d = Infinity; for (let i = 0; i < g.n; i++) { if (!walk(i)) continue; const q = Math.hypot((g.lon[i] - x) * g.kx, (g.lat[i] - y) * g.ky); if (q < d) { d = q; b = i; } } return [g.lon[b], g.lat[b]]; };
+      return [near(w + (e - w) / 3, s + (n - s) / 3), near(e - (e - w) / 3, n - (n - s) / 3)]; })()`);
+    await ev(`void campusnav.map.fitBounds([${JSON.stringify(cePts[0])}, ${JSON.stringify(cePts[1])}], { padding: { top: 120, bottom: 120, left: 420, right: 120 }, duration: 0, maxZoom: 18 })`);
+    await tilesReady();
+    await ev(`document.getElementById('from-pick').click()`);
+    const ceChoosing = await ev(`campusnav.state.choosing === 'from' && campusnav.map.getLayoutProperty('walk-net', 'visibility') === 'visible'`);
+    await shot(`p2h_${cid}_choose_on_map`);
+    await click(await screenAt(...cePts[0]));
+    await ev(`document.getElementById('to-pick').click()`);
+    await click(await screenAt(...cePts[1]));
+    await waitFor('campusnav.state.result?.found === true', 5000).catch(() => {});
+    const ceSteps = await ev(`[...document.querySelectorAll('#steps li')].map((l) => l.textContent).join(' | ')`);
+    pr = await profileState();
+    const apart = Math.hypot((cePts[1][0] - cePts[0][0]) * 91300, (cePts[1][1] - cePts[0][1]) * 111195); // m at -35 deg
+    check(`${cid} choose on map: From and To points (${Math.round(apart)} m apart, >= 100), route outdoors only (level 0), URL campus + from + to`,
+      ceChoosing && apart >= 100 && await ev(`Array.isArray(campusnav.state.from?.at) && Array.isArray(campusnav.state.to?.at)
+        && campusnav.state.result?.found === true && campusnav.state.result.levels.join() === '0'
+        && /campus=${cid}/.test(location.search) && /from=-34[.]9/.test(location.search) && /to=-34[.]9/.test(location.search)`),
+      await ev('location.search'));
+    check(`${cid} steps: outside walk only, no P Building or floor steps`, /^Start at .+ \| Walk about \d+ m outside/.test(ceSteps)
+      && !/P Building|Take the|L\d/.test(ceSteps), ceSteps);
+    check(`${cid} profile: outdoor (and steps) only, totals ↑ / ↓`, pr.shown && pr.segs.every((k) => k === 'outdoor' || k === 'stairs')
+      && /↑ [\d.]+ m · ↓ [\d.]+ m/.test(pr.totals), `${pr.segs.join('/')}; ${pr.totals}`);
+    await shot(`p2h_${cid}_route`);
+    await ev(`document.getElementById('stepfree').click()`);
+    await sleep(300);
+    check(`${cid} step-free: route found without steps (or a clear message)`, await ev(`(() => { const r = campusnav.state.result;
+      return r?.found ? r.pieces.every((p) => !campusnav.graph.isStair(p.kind))
+        : /step-free|No path within/.test(document.getElementById('message').textContent); })()`));
+    const ceUrl = await ev('location.search');
+    const outcome = `JSON.stringify([campusnav.state.result?.found ?? null, Math.round(campusnav.state.result?.seconds ?? 0),
+      document.getElementById('message').textContent])`;
+    const ceBefore = await ev(outcome);
+    await open(ceUrl);
+    await waitFor('campusnav.state.result !== null || !document.getElementById("message").hidden', 8000).catch(() => {});
+    check(`${cid} coordinate deep link (?campus=${cid}&from=lat,lng&to=lat,lng&stepfree=1): opens that campus, same outcome`,
+      await ev(`campusnav.state.campus === '${cid}' && campusnav.state.stepFree === true && campusnav.state.result !== null`)
+      && await ev(outcome) === ceBefore, `${ceUrl}; ${ceBefore}`);
+    await rightClick(await screenAt(...cePts[0]));
+    check(`${cid} right-click menu: Route from here | Route to here`,
+      await ev(`[...document.querySelectorAll('.pmenu button')].map((b) => b.textContent).join(' | ')`) === 'Route from here | Route to here');
+    await send('Browser.grantPermissions', { origin: ORIGIN, permissions: ['geolocation'] });
+    await send('Emulation.setGeolocationOverride', { longitude: cePts[1][0], latitude: cePts[1][1], accuracy: 8 });
+    await open(`?campus=${cid}`);
+    await waitFor(`!document.getElementById('from-pick').hidden`, 8000).catch(() => {});
+    await ev(`document.getElementById('locate').click()`);
+    await waitFor(`/Starting from your location/.test(document.getElementById('message').textContent)`, 8000).catch(() => {});
+    check(`${cid} Use my location: start at your position on its walking network`, await ev(`campusnav.state.from?.label === 'Your location'
+      && /Starting from your location/.test(document.getElementById('message').textContent)`), await text('message'));
+    await send('Emulation.clearGeolocationOverride');
+  }
+  await ev(`(() => { const s = document.getElementById('campus'); s.value = 'MAWSON_LAKES'; s.dispatchEvent(new Event('change')); })()`);
+  await waitFor(`campusnav.graph.outdoor?.node0 > 0`, 8000).catch(() => {});
+  check('switch CITY_WEST -> MAWSON_LAKES: trip cleared, P + Mawson Lakes graph back, rooms in the hints', await ev(`!campusnav.state.from
+    && !campusnav.state.to && campusnav.graph.outdoor.node0 > 0 && !!campusnav.graph.rooms['L1-P1-10']
+    && /tap a room/.test(document.getElementById('to-label').textContent)`));
+
   // ---------- mobile 390 x 844 ----------
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   await send('Emulation.setTouchEmulationEnabled', { enabled: true });

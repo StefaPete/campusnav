@@ -156,12 +156,17 @@ test('reduced motion: flyTo jumps (moveend at once) and the limits apply immedia
 });
 
 // ---------- start campus ----------
-test('start campus: room link > ?campus= > remembered > default; unknown IDs skipped', () => {
+test('start campus: room link > coordinate link with ?campus= > ?campus= > remembered > default; unknown IDs skipped', () => {
   const ids = campuses.map((c) => c.id);
   const s = (q, stored) => startCampus({ params: new URLSearchParams(q), stored, ids, pilot: 'MAWSON_LAKES', fallback: 'MAWSON_LAKES' });
   assert.equal(s('', null), 'MAWSON_LAKES');
   assert.equal(s('', 'WAITE'), 'WAITE', 'remembered');
   assert.equal(s('?campus=roseworthy', 'WAITE'), 'ROSEWORTHY', 'deep link overrides remembered');
+  // Phase 2h: coordinate links keep ?campus=; room links (and coordinates without ?campus=) open the pilot campus
+  assert.equal(s('?campus=CITY_EAST&from=-34.9209,138.6043&to=-34.9187,138.6058', 'WAITE'), 'CITY_EAST', 'coordinate link + campus');
+  assert.equal(s('?campus=CITY_EAST&from=P1-10', null), 'MAWSON_LAKES', 'room link wins over ?campus=');
+  assert.equal(s('?campus=CITY_EAST&from=-34.9209,138.6043&to=P1-10', null), 'MAWSON_LAKES', 'mixed link: the room decides');
+  assert.equal(s('?from=-34.808,138.6205&to=P2-28', 'WAITE'), 'MAWSON_LAKES', 'Phase 2f coordinate link without ?campus=');
   assert.equal(s('?campus=NOWHERE', 'WAITE'), 'WAITE', 'unknown deep link skipped');
   assert.equal(s('', 'GONE'), 'MAWSON_LAKES', 'unknown remembered skipped');
   assert.equal(s('?from=P1-10&to=P2-28', 'WAITE'), 'MAWSON_LAKES', 'room link forces Mawson Lakes');

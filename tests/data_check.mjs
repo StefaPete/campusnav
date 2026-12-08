@@ -161,9 +161,10 @@ check('WAITE contours: lines with ele / index, every 5 m', wc?.features?.length 
   && Math.abs(f.properties.ele / 5 - Math.round(f.properties.ele / 5)) < 1e-6), `${wc?.features?.length} lines`);
 check('campuses.json: min_zoom_extra_levels 2.0 (Phase 2g)', campusesJson?.min_zoom_extra_levels === 2);
 
-// Phase 2f: outdoor walking network (ODbL) only where outdoor_routing (MAWSON_LAKES); fields, size, z, connectors
-check('campuses.json: outdoor_routing only for MAWSON_LAKES (Phase 2f)',
-  cs.filter((c) => c.outdoor_routing === true).map((c) => c.id).join() === 'MAWSON_LAKES'
+// Phase 2f: outdoor walking network (ODbL) only where outdoor_routing (2f MAWSON_LAKES, 2h + CITY_EAST, CITY_WEST); fields, size,
+// z, connectors (P entrances on the pilot campus only), path coverage of the campus buildings
+check('campuses.json: outdoor_routing for CITY_EAST, CITY_WEST and MAWSON_LAKES only (Phase 2f / 2h)',
+  cs.filter((c) => c.outdoor_routing === true).map((c) => c.id).sort().join() === 'CITY_EAST,CITY_WEST,MAWSON_LAKES'
   && cs.every((c) => !!c.outdoor_graph === (c.outdoor_routing === true)));
 for (const c of cs.filter((x) => x.outdoor_routing)) {
   let og = null, size = 0;
@@ -180,8 +181,29 @@ for (const c of cs.filter((x) => x.outdoor_routing)) {
     && og.geom.length === og.edges.length && okEdges && okGeom && /ODbL/.test(og.source) && size < 2 * 1024 * 1024,
     `${n} nodes, ${og.edges.length} edges, ${vs.length} vertices, kinds ${[...kinds].join('/')}, ${(size / 1024).toFixed(0)} kB`);
   const lens = og.connectors.map((x) => x.length_m);
-  check(`${c.outdoor_graph}: ${lens.length} P entrance connectors, each <= 30 m`, lens.length === 5 && lens.every((l) => l <= 30),
-    lens.join(', ') + ' m');
+  if (c.pilot) {
+    check(`${c.outdoor_graph}: ${lens.length} P entrance connectors, each <= 30 m`, lens.length === 5 && lens.every((l) => l <= 30),
+      lens.join(', ') + ' m');
+  } else check(`${c.outdoor_graph}: no indoor data, no entrance connectors (Phase 2h)`, lens.length === 0, `${lens.length}`);
+  // Phase 2h: buildings with their centre in the campus aoi_bbox within 50 m (the snap limit) of a path
+  // (Mawson Lakes 2026-12-08: 55 / 58, S2 and V 51 - 80 m from the mapped paths)
+  const pub = (() => { try { return JSON.parse(readFileSync(file(c.buildings_public), 'utf8')); } catch { return null; } })();
+  if (pub) {
+    const [aw, as, ae, an] = c.aoi_bbox, kx = 111195 * Math.cos(as * Math.PI / 180), ky = 111195;
+    const segs = og.geom.flatMap((g, i) => (og.edges[i][4] === 'entrance' ? [] : g.slice(1).map((p, k) => [g[k], p])));
+    const near = (x, y) => segs.some(([[x0, y0], [x1, y1]]) => {
+      const ax = (x0 - x) * kx, ay = (y0 - y) * ky, dx = (x1 - x0) * kx, dy = (y1 - y0) * ky, l2 = dx * dx + dy * dy;
+      const u = l2 > 0 ? Math.min(1, Math.max(0, -(ax * dx + ay * dy) / l2)) : 0;
+      return Math.hypot(ax + u * dx, ay + u * dy) <= 50;
+    });
+    const bl = pub.features.map((f) => {
+      const pts = (f.geometry.type === 'Polygon' ? [f.geometry.coordinates] : f.geometry.coordinates).flatMap((q) => q[0]);
+      return { pts, name: f.properties.osm_name || f.properties.src_id, cx: pts.reduce((a, q) => a + q[0], 0) / pts.length, cy: pts.reduce((a, q) => a + q[1], 0) / pts.length };
+    }).filter((b) => b.cx >= aw && b.cx <= ae && b.cy >= as && b.cy <= an);
+    const far = bl.filter((b) => !b.pts.some(([x, y]) => near(x, y))).map((b) => b.name);
+    check(`${c.outdoor_graph}: >= 90 % of the campus buildings within 50 m of a path`, bl.length && 1 - far.length / bl.length >= 0.9,
+      `${bl.length - far.length} / ${bl.length}${far.length ? `; farther: ${far.slice(0, 10).join(', ')}${far.length > 10 ? ` + ${far.length - 10} more` : ''}` : ''}`);
+  }
 }
 
 for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}${r.detail ? `  [${r.detail}]` : ''}`);

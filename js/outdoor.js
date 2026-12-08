@@ -35,6 +35,18 @@ export const loadMerged = (indoor, outdoor, opts) => {
   return g;
 };
 
+// Phase 2h: an outdoor network alone as a routing graph (campus without indoor data yet, e.g. City East):
+// nodes at level 0 with z AHD, no rooms or connectors; outdoor steps are a step kind (skipped step-free).
+// Phase 3 merges the campus indoor graphs into it like mergeGraph does for P.
+export function outdoorGraph(outdoor) {
+  const g = loadGraph({
+    nodes: outdoor.nodes.map(([x, y, z]) => [x, y, 0, z]), edges: outdoor.edges, geom: outdoor.geom,
+    step_kinds: ['steps'], connectors: {}, rooms: {}, entrances: [], heuristic_speed: outdoor.walk_speed,
+  });
+  g.outdoor = { node0: 0, edge0: 0, edges: outdoor.edges.length, missing: [], entrances: outdoor.entrances };
+  return g;
+}
+
 // cumulative lengths (m) per outdoor edge geometry, cached per graph
 const cache = new WeakMap();
 function lengths(g) {
