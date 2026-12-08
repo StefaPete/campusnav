@@ -66,7 +66,7 @@ import pandas as pd
 import rasterio
 import shapely
 from pyproj import Transformer
-from shapely.geometry import LineString, Point
+from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import nearest_points
 
 HERE = Path(__file__).resolve().parent
@@ -406,6 +406,15 @@ def faces(bounds, closures, fixed=()):
     return out, outline, closed
 
 
+def polys(g):
+    """Polygonal part of a geometry (make_valid / set_precision can leave lines in a collection; GEOS
+    overlays refuse mixed dimensions). Polygons pass unchanged."""
+    if g is None or g.is_empty or g.geom_type in ("Polygon", "MultiPolygon"):
+        return g
+    ps = [q for q in shapely.get_parts(g) if q.geom_type in ("Polygon", "MultiPolygon")]
+    return shapely.union_all(ps) if ps else Polygon()
+
+
 def largest(g, near=None):
     parts = [p for p in shapely.get_parts(shapely.make_valid(g)) if p.geom_type == "Polygon" and p.area > 0]
     if not parts:
@@ -735,7 +744,7 @@ def portals(rooms, wall_ink, closures, closed=None, barriers=None):
         try:
             shared = A.buffer(PORTAL_BUF).intersection(B.buffer(PORTAL_BUF)).difference(wall_ink)
         except shapely.errors.GEOSException:  # robustness: snapped to GRID and repaired
-            fix = lambda g: shapely.make_valid(shapely.set_precision(g, GRID))
+            fix = lambda g: polys(shapely.make_valid(shapely.set_precision(g, GRID)))
             shared = shapely.difference(shapely.intersection(fix(A.buffer(PORTAL_BUF)), fix(B.buffer(PORTAL_BUF)), grid_size=GRID),
                                         fix(wall_ink), grid_size=GRID)
         parts = [p for p in shapely.get_parts(shared) if p.intersects(A) and p.intersects(B)]
@@ -1124,10 +1133,10 @@ def fill_gaps(rooms, outline, wall_ink, chords, level, pairs=frozenset()):
             continue  # bordering none, or rooms without a portal between them (it would make one)
         k = max(near, key=lambda j: rooms[j]["geometry"].intersection(q.buffer(0.05)).area)
         r = rooms[k]
-        others = shapely.set_precision(shapely.union_all([x["geometry"] for j, x in enumerate(rooms) if j != k]), GRID)
+        others = polys(shapely.set_precision(shapely.union_all([x["geometry"] for j, x in enumerate(rooms) if j != k]), GRID))
         g = shapely.union(r["geometry"], shapely.set_precision(q, GRID), grid_size=GRID)
-        g = shapely.make_valid(g.buffer(0.01, join_style="mitre").buffer(-0.01, join_style="mitre"))
-        g = largest(shapely.difference(shapely.set_precision(g, GRID), others, grid_size=GRID), Point(*r["label_xy"]) if r.get("label_xy") else None)
+        g = polys(shapely.make_valid(g.buffer(0.01, join_style="mitre").buffer(-0.01, join_style="mitre")))
+        g = largest(shapely.difference(polys(shapely.set_precision(g, GRID)), others, grid_size=GRID), Point(*r["label_xy"]) if r.get("label_xy") else None)
         if g is not None:
             done += g.area - r["geometry"].area
             rooms[k] = {**r, "geometry": g, "area_m2": round(g.area, 1)}
