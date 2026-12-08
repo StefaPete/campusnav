@@ -89,6 +89,7 @@ DEM = ROOT / "gis" / "footprints" / "_work" / "app" / "dem.vrt"
 OUT = ROOT / "gis" / "plans" / "kaurna"
 CODE, PREFIX, NAME = "K", "K", "Kaurna"  # room id prefix, file prefix (build_building.configure overrides)
 GROUND, FIT_LEVEL = 2, 3  # entrance level, level fitted to the footprint (others registered to it)
+RULE_LEVELS = set()  # levels where the (c) door rules (doorless room, open stair foot) apply (config door_rule_levels)
 PSCRIPT_LEVELS = {2}  # sheets without layers (text as outlines): labels from <PREFIX>_L<nn>_labels.csv
 LABELS_CSV = OUT / "K_L02_labels.csv"
 EDITS = OUT / "K_edits.gpkg"  # hand-edited in QGIS: created once (--edits), afterwards only read
@@ -130,6 +131,7 @@ ID_RE = re.compile(r"^K\d-[0-9A-Z]+$")
 EXT_BAND_M = 0.75  # m; a missing label this close inside the outline is in the external wall band
 FACADE_BUF = 0.3  # m; an ENTRY room's edge this close to the outline is its facade (build: 0.8, thick walls)
 FIT_IOU_MIN = 0.85  # City West fit criterion (with median <= 1.0 m)
+ENTRY_FP_M = 1.5  # m; build: an ENTRY / AIRLOCK / FOYER / ENTRANCE / LOBBY wall this close to the footprint edge is a facade
 ALCOVE_M2 = 2.0  # m2; a named room below this without a door is an alcove / cubicle open to its neighbour
 STEPS_NEAR_M = 3.0  # m; an external door with stair line work within this (outside / across the outline) = steps
 ROLE = "slice1"  # report file name part
@@ -146,7 +148,7 @@ def configure(cfg):
     g.update(CODE=code, PREFIX=cfg.get("prefix", code), NAME=cfg.get("name", code), BLDG_NO=cfg.get("bldg_no", code),
              OSM_ID=cfg.get("osm_id", ""), SHEETS={int(k): v for k, v in cfg["sheets"].items()},
              PT_PER_M=72 / 25.4 * 1000 / float(cfg["scale"]), GROUND=int(cfg["ground"]),
-             FIT_LEVEL=int(cfg.get("fit_level", cfg["ground"])), PSCRIPT_LEVELS=set(cfg.get("pscript_levels", [])),
+             FIT_LEVEL=int(cfg.get("fit_level", cfg["ground"])), PSCRIPT_LEVELS=set(cfg.get("pscript_levels", [])), RULE_LEVELS=set(cfg.get("door_rule_levels", [])),
              OUT=Path(cfg["out"]), ENTRY_ACCESS={k: tuple(v) for k, v in (cfg.get("entry_access") or {}).items()},
              OPEN_STAIRS=set(cfg.get("open_stairs", [])), TARGET_EXCEPTIONS=dict(cfg.get("exceptions") or {}),
              FACADE_BUF=float(cfg.get("facade_buf", 0.8)), MIN_STEPS=int(cfg.get("min_steps", 4)), ID_RE=re.compile(rf"^{re.escape(code)}\d+-[0-9A-Z]+$"), ROLE="build")
@@ -1230,6 +1232,37 @@ def process_level(level, paths, texts, split_lines=(), door_pts=(), extra_floor=
                 j = max(nb)[1]
                 po.append({"a": min(i, j), "b": max(i, j), "kind": "opening",
                            "geometry": nearest_points(rooms[j]["geometry"], r["geometry"].centroid)[0]})
+    if ROLE == "build" and level in RULE_LEVELS:  # (c) rules: a tier-1 named room with no door / opening at all opens on its longest shared
+        # edge with circulation (else with its largest neighbour); a stair with no portal to circulation (an open
+        # stair foot drawn as tread lines) opens onto the circulation face it borders most
+        linked0 = {x for q in po for x in (q["a"], q["b"])}
+        circ = lambda o: (not o["name"] and o["area_m2"] >= MERGE_MAX_M2) or category(o["name"], o["room_id"]) == "circulation"
+        def edge(i, j):
+            return rooms[i]["geometry"].exterior.intersection(rooms[j]["geometry"].buffer(0.3)).length
+        for i, r in enumerate(rooms):
+            if not r["name"]:
+                continue
+            cat_i = category(r["name"], r["room_id"])
+            stair = cat_i == "stair"
+            if stair:
+                if any(circ(rooms[q["b"] if q["a"] == i else q["a"]]) for q in po if i in (q["a"], q["b"])):
+                    continue
+            elif i in linked0 or room_class(r["name"], r["room_id"])[1] != 1 or cat_i in ("lift", "outdoor"):
+                continue
+            nb = [j for j, o in enumerate(rooms) if j != i and o["geometry"].distance(r["geometry"]) < 0.3
+                  and category(o["name"], o["room_id"]) not in ("lift", "stair", "outdoor")]
+            cands = [j for j in nb if circ(rooms[j]) and edge(i, j) >= 0.8]
+            if not cands and not stair:
+                cands = sorted(nb, key=lambda j: -rooms[j]["geometry"].area)[:1]
+            if not cands:
+                continue
+            j = max(cands, key=lambda j: edge(i, j))
+            on = rooms[i]["geometry"].exterior.intersection(rooms[j]["geometry"].buffer(0.3))
+            segs = [g for g in shapely.get_parts(shapely.line_merge(on) if on.geom_type == "MultiLineString" else on) if g.length > 0]
+            pt = max(segs, key=lambda g: g.length).interpolate(0.5, normalized=True) if segs else                 nearest_points(rooms[j]["geometry"], r["geometry"].centroid)[0]
+            po.append({"a": min(i, j), "b": max(i, j), "kind": "opening", "geometry": pt, "rule": "stair foot" if stair else "doorless"})
+            print(f"  L{level:02d} (c) rule {'stair foot' if stair else 'doorless'}: {r['room_id']} {r['name']} -> {rooms[j]['room_id'] or 'unnamed'} {rooms[j]['name'] or ''}")
+            linked0 |= {i, j}
     classify_unlabelled(rooms, po, car_boxes(lifts))
     if ROLE == "build" and level in PSCRIPT_LEVELS:
         for rm in rooms:
@@ -1240,7 +1273,8 @@ def process_level(level, paths, texts, split_lines=(), door_pts=(), extra_floor=
             rm["app_category"], rm["tier"] = room_class(rm["name"], rm["room_id"])
         else:
             rm["app_category"], rm["tier"] = UNNAMED_CLASS.get(rm["category"], ("unnamed", 2))
-    topo = topology_qa(rooms, [dd["closure"] for dd in doors])
+    topo = topology_qa(rooms, [dd["closure"] for dd in doors],  # a door inside one toilet / shower / change block: cubicle
+                       cubicle=lambda r: bool(r["name"]) and (r.get("app_category") == "toilet" or "CHANGE" in r["name"].upper()))
     linked = collections.Counter(x for q in po for x in (q["a"], q["b"]))
     d = dict(topo=topo, linked=linked, paths=paths, texts=texts, bounds=bounds, walls=walls, doors=doors, stairs=stairs, lifts=lifts, rooms=rooms,
              outline=outline, wall_ink=wall_ink, labels=labels, missing=missing, cores=cores(rooms),
@@ -1490,6 +1524,26 @@ def build(lv, backgrounds=False):
                 if all(dedup_pt.distance(o["geometry"]) > 1.0 for o in dedup):
                     dedup.append({"geometry": dedup_pt, "kind": "door", "rooms": [rooms2[k]["room_id"]], "room": k,
                                   "facade_m": None})
+    if ROLE == "build":  # ENTRY / AIRLOCK / FOYER / ENTRANCE / LOBBY rooms whose outer wall lies within ENTRY_FP_M of
+        # the fitted footprint edge: an entrance at their external door, else at the middle of that wall
+        fp_edge = footprint_ref().exterior
+        g_doors = [to_mga[G](dd["closure"]) for dd in lv[G]["doors"]]
+        for k, r in enumerate(rooms2):
+            if not re.search(r"\b(ENTRY|AIR ?LOCK|FOYER|ENTRANCE|LOBBY)\b", (r["name"] or "").upper()):
+                continue
+            if any(e["room"] == k for e in dedup):
+                continue
+            gm = r["geometry_mga"]
+            near = gm.exterior.intersection(fp_edge.buffer(ENTRY_FP_M))
+            segs = [g for g in shapely.get_parts(shapely.line_merge(near) if near.geom_type == "MultiLineString" else near)
+                    if g.length >= 1.0]
+            if not segs:
+                continue
+            dz = [c for c in g_doors if c.distance(gm) < 0.5 and c.distance(fp_edge) < ENTRY_FP_M]
+            pt = dz[0].interpolate(0.5, normalized=True) if dz else max(segs, key=lambda g: g.length).interpolate(0.5, normalized=True)
+            if all(pt.distance(o["geometry"]) > 1.0 for o in dedup):
+                dedup.append({"geometry": pt, "kind": "door" if dz else "entry", "rooms": [r["room_id"]], "room": k,
+                              "facade_m": None if dz else round(max(g.length for g in segs), 1), "rule": "named entrance room"})
     ext = dedup
     lv[G]["ext_rooms"] = {e["room"] for e in ext}
     # heights: DEM at the external doors; spread along the footprint outline
@@ -1907,8 +1961,8 @@ def targets_qa(lv, stops, centres, comp, comp_sf, ent_c, ent_sf, overlaps):
         a_fail = [x for x in a_fail if x.split(" ")[0] not in TARGET_EXCEPTIONS]
         a_n -= len(a_exc)
         out[L] = {"a": (a_n - len(set(x.split(" ")[0] for x in a_fail)), a_n), "a_fail": a_fail, "a_exc": a_exc,
-                  "b": topo["doors_resolved"], "b_n": topo["doors"] - topo["doors_outside"],
-                  "b_same": topo["doors_same_room"], "b_outside": topo["doors_outside"],
+                  "b": topo["doors_resolved"], "b_n": topo["doors"] - topo["doors_outside"] - topo.get("doors_cubicle", 0),
+                  "b_same": topo["doors_same_room"], "b_outside": topo["doors_outside"], "b_cub": topo.get("doors_cubicle", 0),
                   "c": (t1 - len(c_fail), t1), "c_fail": c_fail,
                   "d_cover": cover / floor if floor else 0.0, "d_overlaps": overlaps.get(L, 0),
                   "e": (len(e_ok), len(t1p)),
@@ -2050,7 +2104,7 @@ def write_report(lv, a3, res, shift, reg, ext, z_ring, z02, z_floor, links, stop
     for lvl in sorted(lv):
         t = T[lvl]
         L.append(f"| L{lvl:02d} | {t['a'][0]} / {t['a'][1]} | {100 * t['b']:.0f} % of {t['b_n']} ({t['b_same']} same room; "
-                 f"{t['b_outside']} external) | {t['c'][0]} / {t['c'][1]} | {100 * t['d_cover']:.1f} % / {t['d_overlaps']} | "
+                 f"{t['b_outside']} external{'; %d cubicle' % t['b_cub'] if t.get('b_cub') else ''}) | {t['c'][0]} / {t['c'][1]} | {100 * t['d_cover']:.1f} % / {t['d_overlaps']} | "
                  f"{t['e'][0]} / {t['e'][1]} |")
     L += ["", "Connectors (d): " + "; ".join(f"{cid} {k} {'-'.join(f'L{x:02d}' for x in lv_)}{'' if ok else ' (GAP)'}"
                                               for cid, k, lv_, ok in T["connectors"])]
