@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { bboxCentre, minZoomFor } from '../js/limits.js';
+import { bboxCentre, fitZoomFor, minZoomFor, START_MARGIN } from '../js/limits.js';
 
 const BASE = process.argv[2] ?? 'https://stefapete.github.io/campusnav/';
 const SHOTS = process.argv[3] ?? fileURLToPath(new URL('../gis/footprints/qa/app/live_latest/', import.meta.url)); // gitignored
@@ -161,6 +161,86 @@ try {
   check('mobile: Data & attribution note opens from (i)', await ev(`document.getElementById('about').open`));
   await shot('live_mobile_about');
 
+  // ---------- Phase 2f (Mawson Lakes): choose on map, right-click / long-press menu, ?from=lat,lng, profile ----------
+  const screenAt = (lng, lat) => ev(`(() => { const p = campusnav.map.project([${lng}, ${lat}]), r = campusnav.map.getCanvas().getBoundingClientRect();
+    return [r.left + p.x, r.top + p.y]; })()`);
+  const mouse = async ([x, y], button = 'left') => {
+    for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, x, y, button, clickCount: 1 });
+    await sleep(400);
+  };
+  const profileState = () => ev(`(() => { const f = document.getElementById('profile'), svg = document.getElementById('profile-svg');
+    return { shown: !f.hidden && svg.getBoundingClientRect().width > 0, segs: [...new Set([...svg.querySelectorAll('polyline')].map((x) => x.classList[1]))],
+      totals: document.getElementById('profile-totals').textContent, width: f.getBoundingClientRect().width }; })()`);
+  const routeInfo = () => ev(`(() => { const r = campusnav.state.result; return { found: r?.found === true, levels: r?.levels?.join() ?? '',
+    summary: document.getElementById('summary').textContent, steps: [...document.querySelectorAll('#steps li')].map((l) => l.textContent.trim()) }; })()`);
+  const OUT_PT = [138.6205, -34.808]; // outdoors, east of P
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  await open(`?from=${OUT_PT[1]},${OUT_PT[0]}&to=P2-28`);
+  await waitFor('campusnav.state.result?.found === true', 15000).catch(() => {});
+  await tiles();
+  let ri = await routeInfo(), pr = await profileState();
+  check('?from=lat,lng&to=P2-28: outdoor -> P route (outside, L1, L2), "Enter P Building"', ri.found && ri.levels === '0,1,2'
+    && ri.steps.some((s) => /Enter P Building/.test(s)), `${ri.summary}; ${ri.levels}`);
+  check('elevation profile: outdoor / indoor / stairs, totals ↑ / ↓', pr.shown && ['outdoor', 'indoor', 'stairs'].every((k) => pr.segs.includes(k))
+    && /↑ [0-9.]+ m · ↓ [0-9.]+ m/.test(pr.totals), `${pr.segs.join('/')}; ${pr.totals}`);
+  const pbox = await ev(`(() => { const r = document.getElementById('profile-svg').getBoundingClientRect(); return [r.left + r.width * 0.5, r.top + r.height / 2]; })()`);
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pbox[0], y: pbox[1] });
+  await sleep(400);
+  const hov = await ev(`(async () => { const d = await campusnav.map.getSource('profile-pt').getData();
+    const f = d?.type === 'Feature' ? d : d?.features?.[0];
+    return { point: f?.geometry?.type === 'Point', cursor: document.querySelector('#profile-svg .cursor')?.getAttribute('visibility'),
+      rendered: campusnav.map.queryRenderedFeatures({ layers: ['profile-pt'] }).length }; })()`);
+  check('profile hover: cursor in the profile, marker point on the route', hov.point && hov.cursor === 'visible', JSON.stringify(hov));
+  await shot('live_desktop_p2f_route_profile');
+  await open(`?from=${OUT_PT[1]},${OUT_PT[0]}&to=P2-28&stepfree=1`);
+  await waitFor('campusnav.state.result?.found === true', 15000).catch(() => {});
+  await tiles();
+  ri = await routeInfo(); pr = await profileState();
+  check('step-free coordinate route: lift in the profile, no stairs', ri.found && pr.segs.includes('lift') && !pr.segs.includes('stairs'),
+    `${ri.summary}; ${pr.segs.join('/')}`);
+  await shot('live_desktop_p2f_stepfree');
+  await open('?to=P1-10');
+  await ev(`void campusnav.map.jumpTo({ center: [138.6195, -34.8092], zoom: 16.8 })`);
+  await tiles();
+  await ev(`document.getElementById('from-pick').click()`);
+  await sleep(500);
+  const choosing = await ev(`campusnav.state.choosing === 'from' && campusnav.map.getLayoutProperty('walk-net', 'visibility') === 'visible'`);
+  await shot('live_desktop_p2f_choose_on_map');
+  await mouse(await screenAt(...OUT_PT));
+  await waitFor('campusnav.state.result?.found === true', 8000).catch(() => {});
+  check('choose on map: walking network shown, click sets From, route to P1-10', choosing
+    && await ev(`Array.isArray(campusnav.state.from?.at) && campusnav.state.result?.found === true`));
+  await open('?from=P1-10');
+  await ev(`void campusnav.map.jumpTo({ center: [138.6180, -34.8080], zoom: 16.8 })`);
+  await tiles();
+  await mouse(await screenAt(138.6175, -34.807), 'right');
+  const menu = await ev(`[...document.querySelectorAll('.pmenu button')].map((b) => b.textContent).join(' | ')`);
+  await shot('live_desktop_p2f_rightclick');
+  await ev(`document.querySelector('.pmenu .go')?.click()`);
+  await waitFor('campusnav.state.result?.found === true', 8000).catch(() => {});
+  check('right-click menu: Route from here / to here -> route P1-10 to the point', menu === 'Route from here | Route to here'
+    && await ev(`Array.isArray(campusnav.state.to?.at) && campusnav.state.result?.found === true`), menu);
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await open(`?from=${OUT_PT[1]},${OUT_PT[0]}&to=P2-28`);
+  await waitFor('campusnav.state.result?.found === true', 15000).catch(() => {});
+  await tiles();
+  await ev(`(() => { document.getElementById('panel').classList.add('open'); document.getElementById('profile').scrollIntoView({ block: 'end' }); })()`);
+  await sleep(500);
+  pr = await profileState();
+  check('mobile: coordinate route with the profile in the bottom sheet (<= 390 px)', pr.shown && pr.width <= 390 && pr.width > 250, `${pr.width} px`);
+  await shot('live_mobile_p2f_profile');
+  await open('?from=P1-10');
+  await ev(`void campusnav.map.jumpTo({ center: [138.6180, -34.8080], zoom: 16.8 })`);
+  await tiles();
+  const lp = await screenAt(138.6175, -34.807);
+  await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: lp[0], y: lp[1] }] });
+  await sleep(800);
+  await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await sleep(300);
+  const lmenu = await ev(`[...document.querySelectorAll('.pmenu button')].map((b) => b.textContent).join(' | ')`);
+  await shot('live_mobile_p2f_longpress');
+  check('mobile long-press: Route from here / to here menu', lmenu === 'Route from here | Route to here', lmenu);
+
   // ---------- all six campuses (Phase 2d): public data, deep link, min zoom, clamp at four edges ----------
   const live = await ev(`(async () => (await (await fetch('data/campuses.json')).json()).campuses.filter((c) => c.enabled))()`);
   check('six campuses enabled on the site', live.length === 6, live.map((c) => c.id).join(' '));
@@ -169,6 +249,14 @@ try {
     await send('Emulation.setDeviceMetricsOverride', { width: vw, height: vh, deviceScaleFactor: mobile ? 2 : 1, mobile });
     for (const c of live) {
       await open(`?campus=${c.id}`);
+      // Phase 2g: opens at fit zoom - 0.25 (whole campus; the pilot campus opens on P); hillshade fades below the fit zoom
+      const o = await ev(`(() => { const k = campusnav.map.getContainer(); return { zoom: campusnav.map.getZoom(), w: k.clientWidth, h: k.clientHeight,
+        hs: campusnav.map.getPaintProperty('hillshade', 'hillshade-exaggeration') }; })()`);
+      const zFit = fitZoomFor(c.aoi_bbox, o.w, o.h);
+      check(`${tag} ${c.id}: ${c.pilot ? 'opens on P' : `opens whole (fit ${zFit.toFixed(2)} - 0.25)`}, hillshade fades below the fit zoom`,
+        (c.pilot ? o.zoom > 17 : near(o.zoom, zFit - START_MARGIN, 0.01)) && Array.isArray(o.hs) && o.hs[0] === 'interpolate'
+        && near(o.hs[3], zFit - 1, 1e-6) && o.hs[4] === 0 && near(o.hs[5], zFit, 1e-6), `zoom ${o.zoom.toFixed(2)}; ${JSON.stringify(o.hs)}`);
+      if (!c.pilot) await shot(`live_${tag}_${c.id}_open`);
       const [cx, cy] = bboxCentre(c.bbox), [w, s, e, n] = c.bbox;
       await ev(`void campusnav.map.jumpTo({ center: [${cx}, ${cy}], zoom: 0, pitch: 0, bearing: 0 })`);
       await tiles();
@@ -189,7 +277,7 @@ try {
         const ll = await ev(`(() => { campusnav.map.jumpTo({ center: [${cx + dx}, ${cy + dy}], zoom: 17 }); return campusnav.map.getCenter().toArray(); })()`);
         if (!(dx ? near(ll[0], dx > 0 ? e : w, 1e-7) && near(ll[1], cy, 1e-7) : near(ll[1], dy > 0 ? n : s, 1e-7) && near(ll[0], cx, 1e-7))) out.push(name);
       }
-      check(`${tag} ${c.id}: loads (public data, basemap, buildings), min zoom ${zMin.toFixed(2)}, clamp N / E / S / W`,
+      check(`${tag} ${c.id}: loads (public data, basemap, buildings), min zoom ${zMin.toFixed(2)} (fit - 2), clamp N / E / S / W`,
         v.campus === c.id && v.mode === 'public' && v.basemap > 0 && v.bldg > 0 && near(v.zoom, zMin, 0.01) && !out.length,
         `mode ${v.mode}, zoom ${v.zoom.toFixed(2)}, buildings ${v.bldg}${out.length ? `, clamp failed ${out.join('')}` : ''}`);
     }

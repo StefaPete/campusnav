@@ -767,7 +767,11 @@ building sinks > 3 m). Exaggeration 1.0.
 
 ## Phase 2f - Point-to-point routing and elevation profile (MAWSON_LAKES)
 
-### Status (2026-12-08): implemented, committed locally, not pushed
+### Status (2026-12-08): complete, pushed (3452e97, 35684fd with fd41626) and checked live
+- live_check 72/72 on GitHub Pages (2026-12-08): ?from=lat,lng -> P2-28 route
+  (outside, L1, L2) with profile and hover marker, step-free lift profile,
+  choose on map, right-click and long-press menus, mobile profile in the
+  sheet (362 px). Screenshots gis/footprints/qa/app/live_latest/ (gitignored).
 - Outdoor graph (OSM 2026-12-08): 1070 nodes, 1384 edges, 52.3 km, 3 steps
   edges, 37 bridge edges, z 3.3 - 13.0 m AHD (124 edges outside the DEM take
   z from their neighbours), 460 kB; 6 components before keeping the largest
@@ -853,7 +857,12 @@ outdoor route drawing and steps; 4. profile; 5. ui_check, verify, commit.
 
 ## Phase 2g - Wider zoom-out, app title, contours only at Waite
 
-### Status (2026-12-08): implemented, committed locally, not pushed
+### Status (2026-12-08): complete, pushed (fd41626) and checked live
+- live_check 72/72 on GitHub Pages: title and prototype note; all six
+  campuses at 1280 x 800 and 390 x 844 open whole at fit - 0.25 (P at
+  Mawson Lakes), min zoom = fit - 2 (11.90 - 14.54), clamp, hillshade fade;
+  Contours only at Waite; City East 3D; no coarse tiles checked locally
+  (ui_check 152/152). campus.pmtiles 7,975,098 B served with Range (206).
 
 ### Min zoom: before and now
 - Before (Phase 2d): computed from the WHOLE map container (side panel and
