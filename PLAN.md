@@ -777,10 +777,11 @@ building sinks > 3 m). Exaggeration 1.0.
   outdoor east -> L2-P2-28 232 m via the east stairs, step-free 339 m via the
   lift (climb 4.5 m); outdoor -> L3 step-free: no route, L3 message; steps
   pair at the NW 21.6 m, step-free detour 166.5 m.
-- verify.ps1 5/5 (data_check 44/44, node --test 32/32, ui_check 142/142);
+- verify.ps1 5/5 (data_check 44/44, node --test 32/32, ui_check 143/143);
   project_check 12/12. Fix along the way: fitBounds padding clamped
   including the map's current padding (MapLibre adds both; tall mobile sheet
-  with the profile warned "Map cannot fit within canvas").
+  with the profile warned "Map cannot fit within canvas"); the entrance
+  connector is drawn on the outdoor run (no gap at the door).
 - Known limits: profile y from a 0.5 m DEM (3-vertex median), indoor z from
   levels.json z_floor (L3 assumed); OSM paths as mapped (no campus-map
   paths); constant 1.2 m/s, no slope penalty.

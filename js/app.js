@@ -499,7 +499,12 @@ function drawRoute(r) {
   const features = [];
   let seg = [r.coords[0]];
   for (const c of r.coords.slice(1)) {
-    if (c[2] !== seg[seg.length - 1][2]) { features.push(seg); seg = []; }
+    const prev = seg[seg.length - 1];
+    if (c[2] !== prev[2]) { // floor change: split; an entrance connector (outside <-> L1) stays on the outdoor run
+      if (prev[2] === 0) seg.push([c[0], c[1], 0]);
+      features.push(seg);
+      seg = c[2] === 0 ? [[prev[0], prev[1], 0]] : [];
+    }
     seg.push(c);
   }
   features.push(seg);

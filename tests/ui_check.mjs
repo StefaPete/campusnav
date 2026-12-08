@@ -644,6 +644,10 @@ try {
   check('coordinate deep link ?from=lat,lng&to=P2-28: route outside -> L1 -> L2 with steps "Enter P Building"',
     await ev(`campusnav.state.result?.found === true && campusnav.state.result.levels.join() === '0,1,2'
       && [...document.querySelectorAll('#steps li')].some((l) => /Enter P Building/.test(l.textContent))`));
+  check('route line: the outdoor run reaches the P entrance (connector drawn, no gap at the door)',
+    await ev(`(async () => { const d = await campusnav.map.getSource('route').getData(), c = campusnav.state.result.coords;
+      const out = d.features.filter((f) => f.properties.level === 0), l1 = c.filter((p) => p[2] === 1);
+      return out.length === 1 && l1.some(([x, y]) => out[0].geometry.coordinates.some(([a, b]) => a === x && b === y)); })()`));
   check('profile: shown with outdoor / indoor / stairs segments, totals ↑ / ↓, y range >= 5 m',
     pr.shown && ['outdoor', 'indoor', 'stairs'].every((k) => pr.segs.includes(k)) && /↑ [\d.]+ m · ↓ [\d.]+ m/.test(pr.totals) && pr.range >= 4.99,
     `${pr.segs.join('/')}; ${pr.totals}; range ${pr.range}`);
