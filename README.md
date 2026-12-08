@@ -280,6 +280,11 @@ The plan PDFs (`data\floorplans\`) and all outputs (`gis\plans\`: GeoPackage,
 graph, QA report, label CSV) are not in the repo: plan-derived geometry is
 not published.
 
+For hand edits, `scripts\plans\kaurna_qgis.py` (run with a QGIS install's
+`python-qgis.bat`) builds the local QGIS project `gis\plans\kaurna\K_edit.qgz`:
+per level the editing background, rooms coloured by area match, walls, doors
+and the edit layers, with snapping on walls and split lines.
+
 Slice 2a puts Kaurna into the City West app from local files:
 ```
 python scripts\plans\kaurna_web.py

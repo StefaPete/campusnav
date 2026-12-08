@@ -1026,6 +1026,19 @@ from their symbols or labels. Then the Phase 3 rigid fit (scale from the
 plan, rotation + translation to the footprint), floor heights from the plan
 RLs (else storey_height_m), graph like scripts\build_data.py for P.
 
+Status (2026-12-08, Kaurna, local outputs): targets one room ID per polygon
+and all named rooms reachable met; step-free reach met from K2-92 + the
+ramp K2-02A (L02 43/43, L03 52/52, L04 47/47). Ramp and the K2-90 entry
+flights digitised from the L02 sheet into gis\plans\kaurna\K_access.gpkg
+(local, editable); ramp = 'ramp' edges, sloped, foot joined to the walkway
+overlay. Heights: main L02 floor 37.71 m AHD (street DEM + risers x 0.15 m
+at the three K2-90 flights: 37.71 / 37.83 / 37.65; DEM at the ramp top
+37.48 as a check); dining wing (K2-22 ..., reached only from K2-92) 36.81
+(DEM at K2-92), its link to the foyer not drawn; L03 / L04 + 3.8 m. Open:
+printed-area match 29 / 57 / 52 % (target >= 85 %): rooms to fix in
+K_slice1_report.md, edited in QGIS (gis\plans\kaurna\K_edit.qgz from
+scripts\plans\kaurna_qgis.py, backgrounds K_L0n_bg.tif).
+
 ### Slice 2a - Kaurna in the City West app (local data)
 Kaurna (K, slice 1 output) as a has_indoor building in the City West app.
 The Kaurna files are plan-derived: they stay local and gitignored
@@ -1048,9 +1061,8 @@ ui_check and live_check) and merges with js/outdoor.js mergeIndoor (outdoor
 edges split at the joins, entry with steps = step kind 'entrance_steps').
 Room links with ?campus= keep that campus when the room is not a P room.
 Tests: tests\indoor_merge.test.mjs (synthetic, always; Kaurna, local only),
-ui_check Kaurna block (11 checks); verify 5/5. Open from slice 1: step-free
-reach (L02 5/43, L03 0/52, L04 0/47 from K2-92) needs the ramp K2-02A link
-from K_edits.gpkg (todo test); profile through the ramp follows with it.
+ui_check Kaurna block; verify 5/5. Step-free route outside -> L04 through
+the ramp K2-02A and a lift, ramp sloped in the profile (ui_check, tests).
 
 ### Slice 2b - other City West buildings (stop point first)
 Stop point: how room labels are sourced for the sheets with text as

@@ -635,29 +635,34 @@ function buildSteps(r) {
     const cs = cutLine(graph, edgeLine(graph, p.edge), p.a, p.b);
     const lvA = cs[0][2], lvB = cs[cs.length - 1][2];
     // a P door is an entrance edge between outside and a floor; an OSM building entrance edge stays outdoors
-    const type = graph.connectors[p.kind] ? 'conn' : isDoor(p.kind) && lvA !== lvB ? 'door' : lvA === 0 ? 'out' : 'in';
+    const type = graph.connectors[p.kind] ? 'conn' : isDoor(p.kind) && lvA !== lvB ? 'door' : p.kind === 'ramp' ? 'ramp'
+      : lvA === 0 ? 'out' : 'in';
     let m = 0;
     for (let k = 1; k < cs.length; k++) m += metres(cs[k - 1], cs[k]);
     const last = runs[runs.length - 1];
-    if (last && last.type === type && (type === 'out' || (type === 'in' && last.level === lvA))) {
+    if (last && last.type === type && (type === 'out' || type === 'ramp' || (type === 'in' && last.level === lvA))) {
       last.m += m;
+      last.z1 = cs[cs.length - 1][3];
       last.steps ||= p.kind === 'steps';
       continue;
     }
-    runs.push({ type, m, level: lvA, to: lvB, via: p.kind, steps: p.kind === 'steps' || p.kind === 'entrance_steps' });
+    runs.push({ type, m, level: lvA, to: lvB, via: p.kind, steps: p.kind === 'steps' || p.kind === 'entrance_steps',
+      z0: cs[0][3], z1: cs[cs.length - 1][3] });
   }
   runs.forEach((run, i) => {
     const next = runs[i + 1];
     if (run.type === 'conn') {
       const name = connName(run.via);
       steps.push({ text: `Take the ${name} ${run.to > run.level ? 'up' : 'down'} to L${run.to}`, level: run.to, floorChange: true });
+    } else if (run.type === 'ramp') { // Phase 3a: a ramp inside the building (K_access.gpkg)
+      steps.push({ text: `Take the ramp ${run.z1 < run.z0 ? 'down' : 'up'} (about ${roundTo5(run.m)} m)`, level: run.level, metres: run.m });
     } else if (run.type === 'door') {
       const st = run.steps ? ', with steps' : '';
       steps.push(run.to > 0 ? { text: `Enter ${bname} (L${run.to}${st})`, level: run.to, floorChange: true }
         : { text: `Leave ${bname}${st ? ' (with steps)' : ''}`, level: 0, floorChange: true });
     } else if (run.m > 0 || !next) {
       const target = !next ? placeLabel(state.to) : next.type === 'conn' ? `the ${connName(next.via)}`
-        : next.type === 'door' ? (run.type === 'out' ? `the ${bname} entrance` : 'the exit') : '';
+        : next.type === 'door' ? (run.type === 'out' ? `the ${bname} entrance` : 'the exit') : next.type === 'ramp' ? 'the ramp' : '';
       steps.push({ text: `Walk about ${roundTo5(run.m)} m${run.type === 'out' ? ' outside' : ''}${run.steps ? ' (with steps)' : ''}`
         + `${target ? ` to ${target}` : ''}`, level: run.level, metres: run.m });
     }

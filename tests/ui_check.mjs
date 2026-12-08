@@ -844,10 +844,16 @@ try {
     await ev(`document.getElementById('stepfree').click()`);
     await sleep(400);
     const kSf = await ev(`(() => { const r = campusnav.state.result; return r?.found
-      ? { found: true, ok: r.pieces.every((p) => !campusnav.graph.isStair(p.kind)) }
+      ? { found: true, noStairs: r.pieces.every((p) => !campusnav.graph.isStair(p.kind)), ramp: r.pieces.some((p) => p.kind === 'ramp'),
+        lift: r.vertical.some((v) => v.type === 'lift'), steps: [...document.querySelectorAll('#steps li')].map((l) => l.textContent).join(' | ') }
       : { found: false, msg: document.getElementById('message').textContent }; })()`);
-    check('Kaurna step-free: route without steps or stairs, or a clear message (not P\'s L3 lift message)',
-      kSf.found ? kSf.ok : /No step-free route between these places/.test(kSf.msg) && !/lift serves L1 and L2/.test(kSf.msg), JSON.stringify(kSf));
+    const kPr = await profileState();
+    check('Kaurna step-free (point outside -> K4-19): through the ramp K2-02A and a lift, no steps or stairs; steps name the ramp and lift',
+      kSf.found && kSf.noStairs && kSf.ramp && kSf.lift && /Take the ramp up/.test(kSf.steps) && /Take the lift up to L4/.test(kSf.steps),
+      JSON.stringify(kSf));
+    check('Kaurna step-free profile: ramp (sloped) and lift', kPr.shown && kPr.segs.includes('ramp') && kPr.segs.includes('lift')
+      && /ramp/.test(kPr.legend), `${kPr.segs.join('/')}; ${kPr.legend}`);
+    await shot('p3a_kaurna_stepfree');
     // the room links: a Kaurna room link with ?campus= opens City West
     await open('?campus=CITY_WEST&to=K3-01');
     await waitFor('!!campusnav.state.indoor', 8000).catch(() => {});

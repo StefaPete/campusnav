@@ -1,12 +1,15 @@
 """Phase 3a slice 1: Kaurna (City West, building K) levels 02-04 from the Building Records PDFs.
 
-  python scripts/plans/kaurna_slice1.py [--pdf-dir DIR] [--labels-csv]
+  python scripts/plans/kaurna_slice1.py [--pdf-dir DIR] [--labels-csv] [--edits] [--backgrounds]
 
 Read-only inputs: the three plan sheets (A718PL02/03/04, data/floorplans/CW FLOORPLAN PDFS, gitignored),
 the CITY_WEST footprint (OSM way/187023342), the City West outdoor graph and the DEM (dem.vrt).
 Outputs (local, gitignored): gis/plans/kaurna/ K_plan.gpkg (rooms, walls, doors, stairs, lifts, EPSG:7854),
 K_graph.json (graph.json format, topology_src = plans), K_slice1_report.md; --labels-csv writes
 K_L02_labels.csv (one row per L02 room polygon; room_id / name filled in by hand or from a render).
+K_L02_bg.tif, K_L03_bg.tif, K_L04_bg.tif: grey renders of each sheet's line work and text in EPSG:7854
+(same fit / registration as K_plan.gpkg, BG_PX pixels), QGIS editing backgrounds; written when missing or
+with --backgrounds (QGIS may hold them open). Local only: renders of the plans are never published.
 
 Method
 - Scale from the scale bar (1:200 on A3, 14.173 pt/m); no free scale.
@@ -27,7 +30,14 @@ Method
   slivers (< 1 m2 or < 0.5 m mean width) are dropped; the rest are circulation / void / shaft.
 - Fit: rigid (fit_plan.fit) of the L03 outline to the footprint; L02 and L04 registered to L03 (rigid,
   trimmed ICP of the core walls, started from the lift cars).
-- Heights: L02 floor = median DEM at the ENTRY facades; L03 / L04 = L02 + n x storey_height_m.
+- Heights: main L02 floor = DEM at the foot of each K2-90 entry flight (street side) + its risers x RISER_M
+  (median of the flights; one nosing line per riser); the DEM at the ramp top (inside the building:
+  interpolated ground, not a floor) is reported as a check; fallback: median DEM at the ENTRY facades. L02 parts of the graph reached only through another entry (dining wing, K2-92; its link to the
+  foyer is not drawn) are a zone at the DEM of that entry. L03 / L04 = main L02 + n x storey_height_m.
+- Ramps and entry flights: K_access.gpkg (local, digitised from the L02 background, read only): ramp centre
+  lines foot -> top become 'ramp' edges (z sloped from the DEM at the foot to the floor at the top; the top
+  joins the room it ends in, the foot is a step-free entrance joined to the nearest end of the walkway
+  overlay, flag > RAMP_FLAG_M); step flights give the risers for the main floor estimate.
 - Graph: build_data.py's room_graph per room (portals and connector stops as anchors; a room whose
   walkable area falls apart joins its parts); stairs / lifts as connectors; a stair labelled on one level
   is found on the next by its line work. Outdoor spaces on the sheets (walkway, courtyard, K2-E..) are
@@ -71,6 +81,11 @@ DEM = ROOT / "gis" / "footprints" / "_work" / "app" / "dem.vrt"
 OUT = ROOT / "gis" / "plans" / "kaurna"
 LABELS_CSV = OUT / "K_L02_labels.csv"
 EDITS = OUT / "K_edits.gpkg"  # hand-edited in QGIS: created once (--edits), afterwards only read
+BG_PX = 0.02  # m; editing background pixel
+BG_MARGIN = 8.0  # m around the level outline
+ACCESS = OUT / "K_access.gpkg"  # ramps / entry step flights digitised from the L02 background (local, read only)
+RISER_M = 0.15  # m; entry flight riser (not dimensioned on the sheet; 2R + going <= 0.70 m with the drawn ~0.4 m going)
+RAMP_FLAG_M = 5.0  # m; walkway overlay end -> ramp foot
 OVERLAY = OUT / "K_outdoor_overlay.json"  # plan-derived outdoor lines joined to the City West graph at load
 STOREY_HEIGHT_M = 3.8  # scripts/app/config.yaml buildings.storey_height_m (no RL / FFL on the sheets)
 
@@ -869,7 +884,7 @@ def process_level(level, paths, texts, split_lines=(), door_pts=()):
         po.append({"a": a_, "b": b_, "geometry": pt, "kind": "opening" if kind == "opening" else "door"})
         edit_doors.append((pt, kind, (rooms[a_]["room_id"], rooms[b_]["room_id"])))
     classify_unlabelled(rooms, po, car_boxes(lifts))
-    d = dict(bounds=bounds, walls=walls, doors=doors, stairs=stairs, lifts=lifts, rooms=rooms,
+    d = dict(paths=paths, texts=texts, bounds=bounds, walls=walls, doors=doors, stairs=stairs, lifts=lifts, rooms=rooms,
              outline=outline, wall_ink=wall_ink, labels=labels, missing=missing, cores=cores(rooms),
              portals=po, merged=n_merged, slivers=len(slivers), edit_doors=edit_doors, n_split_lines=len(split_lines),
              fixtures=[{**fx, "room": next((r["room_id"] for r in rooms if r["geometry"].buffer(0.05).contains(
@@ -969,6 +984,7 @@ def main():
     ap.add_argument("--pdf-dir", type=Path, default=PDF_DIR)
     ap.add_argument("--labels-csv", action="store_true", help="write the L02 labels CSV skeleton and stop")
     ap.add_argument("--edits", action="store_true", help="create K_edits.gpkg once (never overwritten) and stop")
+    ap.add_argument("--backgrounds", action="store_true", help="rewrite the K_L0n_bg.tif editing backgrounds")
     args = ap.parse_args()
     sheets = {}
     for level, f in SHEETS.items():
@@ -989,10 +1005,55 @@ def main():
         ed = read_edits(a3, reg)
         print(f"edits: {EDITS.name}")
         lv = {L: process_level(L, *sheets[L], *ed.get(L, ((), ()))) for L in sheets}
-    build(lv)
+    build(lv, backgrounds=args.backgrounds)
 
 
-def build(lv):
+def write_background(L, d, to_mga, path):
+    """Grey render (uint8, white 255) of a sheet's line work (strokes and fill outlines) and its text (L03 / L04;
+    L02 text is outlines) in EPSG:7854 at BG_PX, extent = the registered level outline + BG_MARGIN."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.collections import LineCollection
+    from rasterio.transform import from_origin
+    xmin, ymin, xmax, ymax = to_mga(d["outline"]).buffer(BG_MARGIN).bounds
+    xmin, ymax = np.floor(xmin / BG_PX) * BG_PX, np.ceil(ymax / BG_PX) * BG_PX
+    w, h = int(np.ceil((xmax - xmin) / BG_PX)), int(np.ceil((ymax - ymin) / BG_PX))
+    ymin, xmax = ymax - h * BG_PX, xmin + w * BG_PX
+    dpi = 100
+    fig = plt.figure(figsize=(w / dpi, h / dpi), dpi=dpi)
+    ax = fig.add_axes([0, 0, 1, 1])
+    ax.set_axis_off()
+    ax.set_xlim(xmin, xmax)
+    ax.set_ylim(ymin, ymax)
+    px_pt = 72 / dpi  # points per pixel
+    segs, widths, greys = [], [], []
+    for pth in d["paths"]:
+        for ln in pth["lines"]:
+            c = shapely.get_coordinates(to_mga(ln))
+            if len(c) >= 2:
+                segs.append(c)
+                wm = max(pth["width"] or 0, 0.1) / PT_PER_M  # stroke width on the sheet in m (1:200 drawing)
+                widths.append(max(1.0, min(4.0, wm / BG_PX)) * px_pt)
+                greys.append("#8c8c8c" if pth["color"] is None else "#555555")
+    ax.add_collection(LineCollection(segs, linewidths=widths, colors=greys, capstyle="round"))
+    o, e = (shapely.get_coordinates(to_mga(Point(x, 0)))[0] for x in (0, 1))
+    rot = float(np.degrees(np.arctan2(e[1] - o[1], e[0] - o[0])))
+    for t in d["texts"]:
+        q = shapely.get_coordinates(to_mga(Point(t["x"], t["y"])))[0]
+        size_m = t["size"] / PT_PER_M
+        ax.text(q[0], q[1], t["text"], fontsize=size_m / BG_PX * px_pt, rotation=rot, rotation_mode="anchor",
+                ha="center", va="center", color="#555555")
+    fig.canvas.draw()
+    img = np.asarray(fig.canvas.buffer_rgba())[:, :, :3].mean(axis=2).astype(np.uint8)
+    plt.close(fig)
+    with rasterio.open(path, "w", driver="GTiff", width=w, height=h, count=1, dtype="uint8", crs="EPSG:7854",
+                       transform=from_origin(xmin, ymax, BG_PX, BG_PX), compress="deflate", tiled=True) as dst:
+        dst.write(img, 1)
+    print(f"wrote {path.name}: {w} x {h} px at {BG_PX} m")
+
+
+def build(lv, backgrounds=False):
     OUT.mkdir(parents=True, exist_ok=True)
     fp = gpd.read_file(FOOTPRINT, layer="buildings")
     fp = fp[fp["bldg_no"] == BLDG_NO]
@@ -1003,6 +1064,10 @@ def build(lv):
     shift = np.asarray(apply_anchor(lv[3]["outline"], a3).centroid.coords[0])  # MGA position of the L03 centroid
     reg = register(lv)
     to_mga = {L: (lambda g, L=L: apply_anchor(apply_anchor(g, reg[L][0]), a3)) for L in lv if reg[L][0] is not None}
+    for L, d in lv.items():  # QGIS editing backgrounds (may be open in QGIS: only when missing or asked for)
+        bg = OUT / f"K_L{L:02d}_bg.tif"
+        if backgrounds or not bg.exists():
+            write_background(L, d, to_mga[L], bg)
     # rooms, portals, doors in EPSG:7854
     for L, d in lv.items():
         for r in d["rooms"]:
@@ -1054,7 +1119,18 @@ def build(lv):
     ring = shapely.segmentize(ref.exterior, 1.0)
     z_ring = zs([Point(c) for c in shapely.get_coordinates(ring)])
     z_ent = np.array([e["z"] for e in ext], dtype=float)
-    z02 = round(float(np.nanmedian(z_ent)), 2) if len(z_ent) else round(float(np.nanmedian(z_ring)), 2)
+    z_door = round(float(np.nanmedian(z_ent)), 2) if len(z_ent) else round(float(np.nanmedian(z_ring)), 2)
+    # main L02 floor from the ramp top and the entry flights (K_access.gpkg); fallback the median at the doors
+    ramps, flights = read_access()
+    acc = {"z_door": z_door, "ramp_tops": [], "flights": [], "ramps": [], "zones": [], "indoor_links": []}
+    for row in ramps.itertuples():
+        acc["ramp_tops"].append((row.room_id, round(float(zs([Point(row.geometry.coords[-1])])[0]), 2)))
+    for row in flights.itertuples():
+        zf = round(float(zs([Point(row.geometry.coords[0])])[0]), 2)
+        acc["flights"].append((row.room_id, int(row.flight), int(row.risers), zf, round(zf + int(row.risers) * RISER_M, 2)))
+    acc["est"] = {"flights": round(float(np.median([f[4] for f in acc["flights"]])), 2) if acc["flights"] else None,
+                  "ramp_top": round(float(np.median([z for _, z in acc["ramp_tops"]])), 2) if acc["ramp_tops"] else None}
+    z02 = acc["est"]["flights"] or acc["est"]["ramp_top"] or z_door
     z_floor = {L: round(z02 + (L - 2) * STOREY_HEIGHT_M, 2) for L in lv}
     # graph (build_data.py room_graph; nodes EPSG:7854 + level)
     g = Graph()
@@ -1120,6 +1196,22 @@ def build(lv):
                 anchors[(L2, k)].append((n, pm))
                 stops[cid].append((L2, n, pm, "stair"))
                 lv[L2].setdefault("found_stops", []).append((cid, lv[L2]["rooms"][k]["room_id"]))
+    # ramps (K_access.gpkg): nodes along the centre line, 'ramp' edges; the top joins the room it ends in,
+    # the foot is a step-free entrance (joined to the walkway overlay below)
+    for row in ramps.itertuples():
+        Lr = int(row.level)
+        pts = [Point(c) for c in row.geometry.coords]
+        ns = [g.node(q, Lr) for q in pts]
+        for a, b, pa, pb in zip(ns, ns[1:], pts, pts[1:]):
+            g.edge(a, b, pa.distance(pb) / WALK_SPEED, "ramp")
+        rs = lv[Lr]["rooms"]
+        k = min(range(len(rs)), key=lambda i: rs[i]["geometry_mga"].distance(pts[-1]))
+        top_d = rs[k]["geometry_mga"].distance(pts[-1])
+        anchors[(Lr, k)].append((ns[-1], pts[-1]))
+        entrances.append(ns[0])
+        acc["ramps"].append({"room_id": row.room_id, "level": Lr, "nodes": ns, "pts": pts, "length_m": round(row.geometry.length, 2),
+                             "top_room": rs[k]["room_id"], "top_room_m": round(top_d, 2),
+                             "z_foot": round(float(zs([pts[0]])[0]), 2)})
     conn_kinds = {}
     for cid, st in stops.items():
         st.sort(key=lambda t: t[0])
@@ -1135,6 +1227,34 @@ def build(lv):
             row = pd.Series({"level": L, "geometry": r["geometry_mga"]})
             factor = 1.0 if r["category"] in OPEN_CATEGORIES else THROUGH_FACTOR
             centres[r["room_id"]] = room_graph_parts(g, row, anchors[(L, i)], factor)
+    # L02 zones: parts of the graph (all edges) without the main floor (the ramp top, else the first entry with
+    # steps, else the first entry) that hold an external entry: a zone at the DEM of that entry (dining wing)
+    comp0 = components(len(g.nodes), g.edges)
+    main_n = acc["ramps"][0]["nodes"][-1] if acc["ramps"] else next((e["node"] for e in ext if e["access"] == "steps"), ext[0]["node"])
+    zone_of = {}
+    for e in ext:
+        c = comp0[e["node"]]
+        if c != comp0[main_n] and c not in zone_of:
+            big = max((r for i, r in enumerate(lv[2]["rooms"]) if r["name"] and r["category"] != "outdoor"
+                       and comp0[centres[r["room_id"]]] == c), key=lambda r: r["area_m2"], default=None)
+            name = f"{big['name'].lower()} wing" if big else f"{e['rooms'][0]} wing"
+            zone_of[c] = (name, e["z"], e["rooms"][0])
+            acc["zones"].append({"level": 2, "zone": name, "z_m_ahd": e["z"], "entry": e["rooms"][0],
+                                 "rooms": sorted(r["room_id"] for r in lv[2]["rooms"] if r["room_id"] in centres
+                                                 and comp0[centres[r["room_id"]]] == c),
+                                 "link_to_main": "link not drawn"})
+    node_z = [zone_of[comp0[i]][1] if L == 2 and comp0[i] in zone_of else z_floor[L] for i, (_, _, L) in enumerate(g.nodes)]
+    for rp in acc["ramps"]:  # sloped: DEM at the foot -> the floor at the top, by length
+        cum = np.r_[0, np.cumsum([a.distance(b) for a, b in zip(rp["pts"], rp["pts"][1:])])]
+        z1 = node_z[rp["nodes"][-1]]
+        for n, c in zip(rp["nodes"], cum):
+            node_z[n] = round(rp["z_foot"] + (z1 - rp["z_foot"]) * c / cum[-1], 2)
+        rp["z_top"] = z1
+    for L, d in lv.items():
+        for r in d["rooms"]:
+            n = centres.get(r["room_id"])
+            r["z_floor"] = node_z[n] if n is not None else z_floor[L]
+            r["zone"] = zone_of[comp0[n]][0] if n is not None and L == 2 and comp0[n] in zone_of else "main"
     # entrance links: external door -> nearest City West walk edge (flag > LINK_FLAG_M)
     og = json.loads(OUTDOOR.read_text(encoding="utf-8"))
     tr = Transformer.from_crs(4326, 7854, always_xy=True)
@@ -1149,7 +1269,7 @@ def build(lv):
         dist = q.distance(e["geometry"])
         lon, lat = back.transform(q.x, q.y)
         links.append({"node": e["node"], "kind": e["access"], "step_free": e["access"] != "steps", "rooms": e["rooms"],
-                      "z_dem": e["z"], "dz_to_l02_m": round(e["z"] - z02, 2),
+                      "z_dem": e["z"], "dz_to_l02_m": round(e["z"] - node_z[e["node"]], 2),
                       "walk_lon": round(lon, 7), "walk_lat": round(lat, 7), "length_m": round(dist, 2),
                       "flag": dist > LINK_FLAG_M})
     # outdoor spaces vs the City West walk network (proposal input, not joined)
@@ -1171,7 +1291,7 @@ def build(lv):
     if EDITS.exists():
         ol = gpd.read_file(EDITS, layer="outdoor_lines")
         ol = ol[ol["candidate"].astype(int) == 1]
-        nodes, edges, geom, joins = [], [], [], []
+        nodes, edges, geom, joins, ends_mga = [], [], [], [], []
         for _, row in ol.iterrows():
             ln = row.geometry
             ends = []
@@ -1180,6 +1300,7 @@ def build(lv):
                 z = float(next(dem.sample([(pt.x, pt.y)]))[0])
                 nodes.append([round(lon, 7), round(lat, 7), round(z, 2)])
                 ends.append(len(nodes) - 1)
+                ends_mga.append(pt)
                 j = int(wt.nearest(pt))
                 q = nearest_points(walk[j], pt)[0]
                 qlon, qlat = back.transform(q.x, q.y)
@@ -1188,12 +1309,19 @@ def build(lv):
             sec = round(ln.length / WALK_SPEED, 2)
             edges.append([ends[0], ends[1], sec, sec, "walk"])
             geom.append([[round(c, 7) for c in back.transform(x, y)] for x, y in ln.coords])
+        for rp in acc["ramps"]:  # ramp foot <- nearest overlay end (step-free entrance)
+            if not ends_mga:
+                break
+            k = min(range(len(ends_mga)), key=lambda i: ends_mga[i].distance(rp["pts"][0]))
+            dd = ends_mga[k].distance(rp["pts"][0])
+            acc["indoor_links"].append({"node": k, "indoor_node": rp["nodes"][0], "room_id": rp["room_id"],
+                                        "kind": "entrance", "length_m": round(dd, 2), "flag": dd > RAMP_FLAG_M})
         overlay = {"crs": "EPSG:4326", "campus": "CITY_WEST", "building": "CITY_WEST_K",
                    "source": "plan-derived (Building Records PDFs): local only, never published",
                    "join": "each join: overlay node -> point on outdoor_graph edge walk_edge (split the edge there at load)",
                    "node_fields": ["lon", "lat", "z"], "nodes": nodes,
                    "edge_fields": ["source", "target", "cost", "seconds", "kind"], "edges": edges, "geom": geom,
-                   "joins": joins, "lines": [{"room_id": r, "kind": k, "length_m": round(gm.length, 1)}
+                   "joins": joins, "indoor_links": acc["indoor_links"], "lines": [{"room_id": r, "kind": k, "length_m": round(gm.length, 1)}
                                              for r, k, gm in zip(ol["room_id"], ol["kind"], ol.geometry)]}
         OVERLAY.write_text(json.dumps(overlay), encoding="utf-8")
     # QA: reachability from the entrances, overlaps, labels
@@ -1201,7 +1329,17 @@ def build(lv):
     stair_ids = {c for c, k in conn_kinds.items() if k == "stair"}
     comp_sf = components(len(g.nodes), g.edges, skip=stair_ids)
     ent_c = {comp[n] for n in entrances}
-    ent_sf = {comp_sf[e["node"]] for e in ext if e["access"] != "steps"}
+    ent_sf = {comp_sf[e["node"]] for e in ext if e["access"] != "steps"} \
+        | {comp_sf[x["indoor_node"]] for x in acc["indoor_links"]}
+    ent_c |= {comp[x["indoor_node"]] for x in acc["indoor_links"]}
+    # step-free reach per level and step-free entrance (labelled rooms; the slice 1 target)
+    sf_starts = [(e["rooms"][0], e["node"]) for e in ext if e["access"] != "steps"] \
+        + [(x["room_id"] + " (ramp)", x["indoor_node"]) for x in acc["indoor_links"]]
+    acc["sf_reach"] = {L: {name: (sum(comp_sf[centres[r["room_id"]]] == comp_sf[n] for r in d["rooms"] if r["label_src"] != "none" and r["category"] != "outdoor"),
+                                  sum(1 for r in d["rooms"] if r["label_src"] != "none" and r["category"] != "outdoor")) for name, n in sf_starts}
+                       for L, d in lv.items()}
+    acc["sf_any"] = {L: (sum(comp_sf[centres[r["room_id"]]] in ent_sf for r in d["rooms"] if r["label_src"] != "none" and r["category"] != "outdoor"),
+                         sum(1 for r in d["rooms"] if r["label_src"] != "none" and r["category"] != "outdoor")) for L, d in lv.items()}
     qa_rows = []
     for L, d in lv.items():
         rs = [r for r in d["rooms"] if r["category"] != "outdoor"]
@@ -1231,9 +1369,9 @@ def build(lv):
     if gpkg.exists():
         gpkg.unlink()
     rooms_df = gpd.GeoDataFrame([{**{k: r[k] for k in ("level", "room_id", "name", "category", "area_m2",
-                                                         "printed_area_m2", "label_src", "split")},
-                                  "area_diff_pct": round(100 * (r["area_m2"] - r["printed_area_m2"]) / r["printed_area_m2"], 1)
-                                  if r["printed_area_m2"] else None, "z_floor": z_floor[L],
+                                                         "label_src", "split")},
+                                  "printed_m2": r["printed_area_m2"], "area_off_pct": area_off(r), "match": match_of(r),
+                                  "z_floor": r.get("z_floor", z_floor[L]), "zone": r.get("zone", ""),
                                   "topology_src": "plans", "geometry": r["geometry_mga"]}
                                  for L, d in lv.items() for r in d["rooms"]], crs=7854)
     rooms_df.to_file(gpkg, layer="rooms")
@@ -1253,18 +1391,46 @@ def build(lv):
     (OUT / "K_graph.json").write_text(json.dumps({
         "crs": "EPSG:4326", "building": "CITY_WEST_K", "topology_src": "plans", "walk_speed": WALK_SPEED,
         "levels": [{"level": L, "z_floor_m_ahd": z_floor[L], "storey_height_m": STOREY_HEIGHT_M} for L in sorted(lv)],
-        "node_fields": ["lon", "lat", "level"],
-        "nodes": [[round(float(a), 7), round(float(b), 7), int(c)] for a, b, c in zip(lon, lat, xyz[:, 2])],
+        "zones": acc["zones"], "z_note": "node z = floor (main L02 from the ramp top / entry flights, zones at their "
+        "entry DEM, L03 / L04 + n x storey), ramps sloped",
+        "node_fields": ["lon", "lat", "level", "z"],
+        "nodes": [[round(float(a), 7), round(float(b), 7), int(c), zz] for a, b, c, zz in zip(lon, lat, xyz[:, 2], node_z)],
         "edge_fields": ["source", "target", "cost", "seconds", "kind"], "edges": g.edges,
         "connectors": conn_kinds, "rooms": centres, "entrances": entrances, "entrance_links": links},
         separators=(",", ":")), encoding="utf-8")
     update_label_csv(lv[2]["rooms"], {f["room_id"]: f["room"] for f in lv[2]["fixtures"]})
     write_report(lv, a3, res, shift, reg, ext, z_ring, z02, z_floor, links, stops, conn_kinds, qa_rows, g, outdoor_rows,
-                 overlay)
+                 overlay, acc)
+
+
+def read_access():
+    """K_access.gpkg (read only): (ramps, step flights), candidate 1 rows; empty frames without the file."""
+    empty = gpd.GeoDataFrame({"geometry": []}, geometry="geometry", crs=7854)
+    if not ACCESS.exists():
+        return empty, empty
+    out = []
+    for layer in ("ramps", "step_flights"):
+        df = gpd.read_file(ACCESS, layer=layer)
+        out.append(df[(df["candidate"].astype(int) == 1) & df.geometry.notna()].to_crs(7854))
+    return tuple(out)
+
+
+def area_off(r):
+    """Polygon area vs the printed area, % (None without a printed area)."""
+    return round(100 * (r["area_m2"] - r["printed_area_m2"]) / r["printed_area_m2"], 1) if r["printed_area_m2"] else None
+
+
+def match_of(r):
+    """ok / over / under (printed area within AREA_FLAG_PCT, polygon larger / smaller), split (Voronoi split,
+    a boundary to draw); None without a printed area."""
+    if r["split"]:
+        return "split"
+    off = area_off(r)
+    return None if off is None else "ok" if abs(off) <= AREA_FLAG_PCT else "over" if off > 0 else "under"
 
 
 def write_report(lv, a3, res, shift, reg, ext, z_ring, z02, z_floor, links, stops, conn_kinds, qa_rows, g, outdoor_rows,
-                 overlay=None):
+                 overlay=None, acc=None):
     L = [f"# Kaurna (CITY_WEST K) slice 1 - L02-L04 from the plan PDFs ({date.today()})", "",
          "Local QA report (gis/plans/kaurna/, gitignored). Plan geometry is derived from the Building Records "
          "PDFs: do not publish.", "",
@@ -1287,8 +1453,22 @@ def write_report(lv, a3, res, shift, reg, ext, z_ring, z02, z_floor, links, stop
     L += ["", "## Heights (DEM, m AHD)",
           f"- footprint outline (1 m steps): min {np.nanmin(z_ring):.2f}, median {np.nanmedian(z_ring):.2f}, "
           f"max {np.nanmax(z_ring):.2f}",
-          f"- L02 floor = median DEM at the external doors = {z02} m AHD; L03 {z_floor[3]}, L04 {z_floor[4]} "
+          f"- main L02 floor {z02} m AHD = street DEM + risers at the entry flights (median); check: DEM at the ramp "
+          f"top {acc['est']['ramp_top']} (inside the building, interpolated ground; "
+          f"{(acc['est']['ramp_top'] or z02) - z02:+.2f} m); "
+          f"median DEM at the external doors {acc['z_door']} (previous rule); L03 {z_floor[3]}, L04 {z_floor[4]} "
           f"(+ n x {STOREY_HEIGHT_M} m storey_height_m)",
+          *[f"- ramp {rid}: DEM at its top {z} m" for rid, z in acc["ramp_tops"]],
+          *[f"- entry {rid} flight {k}: DEM at its foot {zf} + {n} risers x {RISER_M} m = {e} m"
+            for rid, k, n, zf, e in acc["flights"]],
+          *[f"- zone {z['zone']} (L02, reached only through {z['entry']}): {z['z_m_ahd']} m AHD (DEM at the entry); "
+            f"{len(z['rooms'])} rooms ({', '.join(z['rooms'])}); link to the main floor: {z['link_to_main']}"
+            for z in acc["zones"]],
+          *[f"- ramp {rp['room_id']}: {rp['length_m']} m, foot {rp['z_foot']} (DEM) -> top {rp['z_top']} m "
+            f"(rise {rp['z_top'] - rp['z_foot']:+.2f} m, 1:{rp['length_m'] / max(abs(rp['z_top'] - rp['z_foot']), 1e-6):.0f}); "
+            f"top in {rp['top_room']} ({rp['top_room_m']} m)" for rp in acc["ramps"]],
+          *[f"- walkway overlay end -> ramp {x['room_id']} foot: {x['length_m']} m{' (> 5 m, flag)' if x['flag'] else ''}"
+            for x in acc["indoor_links"]],
           "", "External doors: entry = facade of an ENTRY room (sliding doors, no swing drawn; facade m = its edge on "
           "the outline); door = swing door with one side outside the plan outline and a named room inside. DEM "
           "range = min / max within 2 m.", "",
@@ -1309,6 +1489,12 @@ def write_report(lv, a3, res, shift, reg, ext, z_ring, z02, z_floor, links, stop
     L += ["", "Printed-area match (labelled indoor rooms with a printed area, lifts / stairs aside, within 5 %): "
           + "; ".join(f"L{q['level']:02d} {q['match']} of {q['match_of']} ({100 * q['match'] / max(q['match_of'], 1):.0f} %)"
                       for q in qa_rows)]
+    L += ["", "## Step-free reach (labelled indoor rooms; slice 1 target: all of L02-L04 from the step-free entrances)",
+          "| level | " + " | ".join(acc["sf_reach"][2]) + " | any step-free entrance |",
+          "|---|" + "---|" * (len(acc["sf_reach"][2]) + 1)]
+    for lvl in sorted(acc["sf_reach"]):
+        L.append(f"| L{lvl:02d} | " + " | ".join(f"{a} / {n}" for a, n in acc["sf_reach"][lvl].values())
+                 + f" | {acc['sf_any'][lvl][0]} / {acc['sf_any'][lvl][1]} |")
     L += ["", "Unlabelled faces (wall slivers < 1 m2 or < 0.5 m mean width dropped):"]
     for q in qa_rows:
         L.append(f"- L{q['level']:02d}: " + ", ".join(f"{k} {v}" for k, v in sorted(q["unlabelled"].items()))
@@ -1351,8 +1537,11 @@ def write_report(lv, a3, res, shift, reg, ext, z_ring, z02, z_floor, links, stop
           "(cubicle, cupboard, joinery; a door closure or neck cut it off) or the label sits in the wrong part; "
           "lift / stair = shaft or flight only (printed area is the core).", "",
           "| level | room | name | polygon m2 | printed m2 | diff % | split | flag | cause |", "|---|---|---|---|---|---|---|---|---|"]
+    fix = []
     for lvl, d in lv.items():
         for r in sorted(d["rooms"], key=lambda r: r["room_id"]):
+            if match_of(r) in ("over", "under", "split") and r["category"] not in ("lift", "stair", "outdoor"):
+                fix.append((lvl, r["room_id"], r["name"], match_of(r), area_off(r)))
             if r["printed_area_m2"]:
                 diff = 100 * (r["area_m2"] - r["printed_area_m2"]) / r["printed_area_m2"]
                 off = abs(diff) > AREA_FLAG_PCT
@@ -1360,6 +1549,11 @@ def write_report(lv, a3, res, shift, reg, ext, z_ring, z02, z_floor, links, stop
                          else "split" if r["split"] else "over" if diff > 0 else "under")
                 L.append(f"| L{lvl:02d} | {r['room_id']} | {r['name']} | {r['area_m2']} | {r['printed_area_m2']} | "
                          f"{diff:+.1f} | {'yes' if r['split'] else ''} | {'> 5 %' if off else ''} | {cause} |")
+    L += ["", "## Rooms to fix (match over / under / split, lifts / stairs / outdoor aside; worst first per level)",
+          "| level | room | name | match | area off % |", "|---|---|---|---|---|"]
+    for lvl in sorted(lv):
+        for _, rid, nm, m, off in sorted((f for f in fix if f[0] == lvl), key=lambda f: -abs(f[4] or 0)):
+            L.append(f"| L{lvl:02d} | {rid} | {nm} | {m} | {off:+.1f} |")
     (OUT / "K_slice1_report.md").write_text("\n".join(L) + "\n", encoding="utf-8")
     print("\n".join(L[:40]))
 

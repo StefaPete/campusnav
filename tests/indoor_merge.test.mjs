@@ -76,6 +76,22 @@ test('mergeIndoor: no step-free route on another building gives the generic mess
   assert.equal(loadGraph({ nodes: [[0, 0, 1]], edges: [], connectors: {}, rooms: {}, entrances: [] }).l3StepFree, false);
 });
 
+test('mergeIndoor: node z kept when given (zones, ramps); overlay indoor_links join a ramp foot as a step-free entrance', () => {
+  // ramp foot (node 8, z 10.5) -> R2 floor (11.2) as 'ramp'; the overlay's west node joins the foot
+  const withRamp = { ...IN, nodes: [...IN.nodes.map((n) => [...n]), [east(20), LAT0 + 6e-5, 2, 10.5]],
+    edges: [...IN.edges, [8, 2, 25, 25, 'ramp']], entrance_links: [] };
+  withRamp.nodes[2].push(11.2);
+  const ov = { ...OV, indoor_links: [{ node: 0, indoor_node: 8, length_m: 3.3, kind: 'entrance' }] };
+  const j = mergeIndoor(OUT, withRamp, ov);
+  assert.equal(j.nodes[8][3], 10.5);
+  assert.equal(j.nodes[0][3], 11.2, 'no z: the floor z of its level');
+  const g = loadIndoor(OUT, withRamp, ov);
+  const r = route(g, snap(g, east(5), LAT0), 'R2', { stepFree: true });
+  assert.ok(r.found && r.pieces.some((p) => p.kind === 'ramp') && r.pieces.some((p) => p.kind === 'entrance'));
+  const p = profileData(g, r);
+  assert.ok(p.pts.some((q) => q.seg === 'ramp'));
+});
+
 // ---------- Kaurna (City West), local files only ----------
 const DIR = new URL('../data/campus/CITY_WEST/indoor/', import.meta.url);
 const HAVE = existsSync(new URL('index.json', DIR));
@@ -97,7 +113,7 @@ test('Kaurna merge: all entrance links and overlay joins placed, outdoor cost ke
   const extra = ov.edges.reduce((s, e) => s + e[2], 0) + ov.joins.reduce((s, j) => s + Math.round(j.length_m / out.walk_speed * 100) / 100, 0);
   assert.ok(Math.abs(mergedOut.reduce((s, e) => s + e[2], 0) - out.edges.filter(notEntrance).reduce((s, e) => s + e[2], 0) - extra) < 0.01);
   assert.equal(g.edges.filter((e) => e[4].startsWith('entrance')).length - out.edges.filter((e) => !notEntrance(e)).length,
-    kg.entrance_links.length);
+    kg.entrance_links.length + (ov.indoor_links ?? []).length);
 });
 
 test('Kaurna: every searchable room reachable from outside (standard); floors and connectors on the way', { skip }, () => {
@@ -125,8 +141,21 @@ test('Kaurna step-free: never steps or stairs; a missing route says so (not P\'s
   }
 });
 
-test('Kaurna step-free reach on L02-L04 from the step-free entrance (slice 1 target)',
-  { skip, todo: HAVE && 'open: needs the ramp K2-02A link (K_edits.gpkg)' }, (t) => {
+test('Kaurna step-free: from outside to an upper floor through the ramp and a lift, ramp sloped in the profile', { skip }, () => {
+  const { b, kg, g } = kaurna();
+  const sfLink = kg.entrance_links.find((l) => l.step_free);
+  const from = snap(g, sfLink.walk_lon, sfLink.walk_lat, { stepFree: true });
+  const top = Math.max(...b.levels.map((l) => l.level));
+  const r = route(g, from, b.search.find((x) => x.level === top && x.category === 'office').id, { stepFree: true });
+  assert.ok(r.found);
+  assert.ok(r.pieces.some((p) => p.kind === 'ramp') && r.vertical.every((v) => v.type === 'lift') && r.vertical.length > 0);
+  const p = profileData(g, r);
+  const ramp = p.pts.filter((q) => q.seg === 'ramp');
+  assert.ok(ramp.length >= 2 && p.pts.some((q) => q.seg === 'lift'));
+  assert.ok(Math.abs(ramp.at(-1).z - ramp[0].z) > 0, 'ramp not flat');
+});
+
+test('Kaurna step-free reach on L02-L04 from the step-free entrances (slice 1 target)', { skip }, (t) => {
     const { b, kg, g } = kaurna();
     const sfLink = kg.entrance_links.find((l) => l.step_free);
     const from = snap(g, sfLink.walk_lon, sfLink.walk_lat, { stepFree: true });
@@ -138,4 +167,4 @@ test('Kaurna step-free reach on L02-L04 from the step-free entrance (slice 1 tar
     }
     t.diagnostic(`step-free reachable per level: ${Object.entries(per).map(([l, [a, n]]) => `L${l} ${a}/${n}`).join(', ')}`);
     assert.ok(Object.values(per).every(([a, n]) => a === n));
-  });
+});

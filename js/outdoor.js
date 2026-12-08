@@ -47,16 +47,16 @@ export function outdoorGraph(outdoor) {
   return g;
 }
 
-// Phase 3a slice 2a: a building's indoor graph from floor plans (K_graph.json: nodes [lon, lat, level], z per level
-// from levels[].z_floor_m_ahd) merged into a campus outdoor network at load. Indoor nodes first (node0 = their
+// Phase 3a slice 2a: a building's indoor graph from floor plans (K_graph.json: nodes [lon, lat, level, z?]; z per node,
+// else levels[].z_floor_m_ahd) merged into a campus outdoor network at load. Indoor nodes first (node0 = their
 // count), then the outdoor nodes (level 0). Each entrance link joins its entrance node to a point on the nearest
 // outdoor edge (split there): kind 'entrance', or 'entrance_steps' (a step kind, skipped step-free) for an entry
 // with steps. The local overlay (plan-derived outdoor paths, e.g. a walkway) joins its nodes to points on the given
-// outdoor edges. Returns the graph JSON for loadGraph (with outdoor: {node0, edge0, edges, missing, entrances}).
+// outdoor edges; its indoor_links join an overlay node to an indoor node (a step-free entrance, e.g. a ramp foot). Returns the graph JSON for loadGraph (with outdoor: {node0, edge0, edges, missing, entrances}).
 export function mergeIndoor(outdoor, indoor, overlay = null) {
   const zf = new Map(indoor.levels.map((l) => [l.level, l.z_floor_m_ahd]));
   const n0 = indoor.nodes.length, e0 = indoor.edges.length, speed = outdoor.walk_speed;
-  const nodes = indoor.nodes.map(([x, y, l]) => [x, y, l, zf.get(l)]).concat(outdoor.nodes.map(([x, y, z]) => [x, y, 0, z]));
+  const nodes = indoor.nodes.map(([x, y, l, z]) => [x, y, l, z ?? zf.get(l)]).concat(outdoor.nodes.map(([x, y, z]) => [x, y, 0, z]));
   const edges = indoor.edges.concat(outdoor.edges.map(([s, t, c, sec, k]) => [s + n0, t + n0, c, sec, k]));
   const geom = new Array(e0).fill(null).concat(outdoor.geom);
   const kx = 6371008.8 * Math.PI / 180 * Math.cos(outdoor.nodes[0][1] * Math.PI / 180), ky = 6371008.8 * Math.PI / 180;
@@ -128,6 +128,7 @@ export function mergeIndoor(outdoor, indoor, overlay = null) {
       const a = nodes[j.node + o0], b = nodes[at.node];
       link(j.node + o0, at.node, j.length_m, 'walk', [[a[0], a[1], a[3]], [b[0], b[1], b[3]]]);
     }
+    for (const l of overlay.indoor_links ?? []) link(l.node + o0, l.indoor_node, l.length_m, l.kind ?? 'entrance');
   }
   return {
     nodes, edges, geom, step_kinds: ['steps', 'entrance_steps'], connectors: indoor.connectors, rooms: indoor.rooms,

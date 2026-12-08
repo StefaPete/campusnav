@@ -6,7 +6,7 @@ import { cutLine, edgeLine } from './router.js';
 const piece = (g, p) => cutLine(g, edgeLine(g, p.edge), p.a, p.b);
 
 const SEG_KIND = (g, kind, level) => (g.connectors[kind] === 'lift' ? 'lift'
-  : g.isStair(kind) ? 'stairs' : level > 0 ? 'indoor' : 'outdoor');
+  : g.isStair(kind) ? 'stairs' : kind === 'ramp' ? 'ramp' : level > 0 ? 'indoor' : 'outdoor');
 
 // [{d, z, lon, lat, seg}] along the route pieces (seg of the stretch ending at the point), climb / descent
 // (sums of the positive / negative z deltas), length
@@ -31,7 +31,7 @@ export function profileData(g, r) {
   return { pts, climb, descent, length: d };
 }
 
-const COLOURS = { outdoor: '#5a8f4e', indoor: '#c2185b', stairs: '#e08a00', lift: '#1a73e8' };
+const COLOURS = { outdoor: '#5a8f4e', indoor: '#c2185b', stairs: '#e08a00', lift: '#1a73e8', ramp: '#7b1fa2' };
 export const PROFILE_KINDS = COLOURS;
 
 // draw into an <svg> (viewBox width x height); onHover(point | null) on pointer move / leave
