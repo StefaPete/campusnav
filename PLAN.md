@@ -725,7 +725,7 @@ campus only. Switching campus is a view change; it clears From / To.
 
 ## Phase 2e - City East on 3D terrain
 
-### Status (2026-12-08): implemented locally (one slice), not pushed
+### Status (2026-12-08): COMPLETE (pushed f45475c, checked live: live_check 39/39 incl. City East 3D on / off and the folded attribution)
 
 ### Objective
 3D terrain for CITY_EAST like WAITE (terrain_3d: {WAITE, CITY_EAST}); basemap,

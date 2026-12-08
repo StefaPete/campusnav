@@ -1,18 +1,21 @@
 // Browser check of the web app (PLAN.md acceptance items) in headless Chrome via
 // the DevTools protocol. No packages: Node >= 22 (global WebSocket) + installed Chrome.
-//   node tests/ui_check.mjs http://127.0.0.1:8765/
-// Chrome: $CHROME_PATH, else the standard Windows install folders. Profile and
-// screenshots go to the system temp folder. Exit code 0 = all checks passed,
+//   node tests/ui_check.mjs http://127.0.0.1:8765/ [screenshot folder]
+// Chrome: $CHROME_PATH, else the standard Windows install folders. Profile in the
+// system temp folder; screenshots to gis/footprints/qa/app/p2e_live/ (gitignored) by default. Exit code 0 = all checks passed,
 // 1 = a check failed, 2 = could not run (no Chrome / no WebSocket).
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { bboxCentre, minZoomFor } from '../js/limits.js';
 
 const BASE = process.argv[2] ?? 'http://127.0.0.1:8000/';
 const ORIGIN = new URL(BASE).origin;
+const SHOTS = process.argv[3] ?? fileURLToPath(new URL('../gis/footprints/qa/app/p2e_live/', import.meta.url));
+mkdirSync(SHOTS, { recursive: true });
 const chrome = [process.env.CHROME_PATH,
   join(process.env.ProgramFiles ?? '', 'Google/Chrome/Application/chrome.exe'),
   join(process.env['ProgramFiles(x86)'] ?? '', 'Google/Chrome/Application/chrome.exe'),
@@ -104,7 +107,7 @@ try {
   const shot = async (name) => {
     await sleep(400);
     const { data } = await send('Page.captureScreenshot', { format: 'png' });
-    writeFileSync(join(work, `${name}.png`), Buffer.from(data, 'base64'));
+    writeFileSync(join(SHOTS, `${name}.png`), Buffer.from(data, 'base64'));
   };
   // the remembered campus (localStorage) is cleared before each page load unless keep (Phase 2d)
   const open = async (path, { keep = false } = {}) => {
@@ -693,5 +696,5 @@ try {
 for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}${r.detail ? `  [${r.detail}]` : ''}`);
 for (const n of notes) console.log(n);
 const failed = results.filter((r) => !r.ok).length;
-console.log(`ui_check: ${results.length - failed}/${results.length} passed; screenshots in ${work}`);
+console.log(`ui_check: ${results.length - failed}/${results.length} passed; screenshots in ${SHOTS}`);
 process.exit(failed ? 1 : 0);
