@@ -79,6 +79,15 @@ if (-not (Test-Path (Join-Path $root '.git'))) {
     if ($fp.Count) { Add-Result 'footprint data excluded' 'FAIL' ($fp -join ', ') }
     else { Add-Result 'footprint data excluded' 'PASS' 'no map PDFs/renders, 3D model, work files, footprint gpkg, QA reports or web GeoJSON committable' }
 
+    # Phase 3a publication rule (2026-12-09): plan-derived City West indoor app data only (EPSG:4326, tier-2 rooms
+    # generic); never plan PDFs, renders, local plan outputs or plan-sheet coordinates
+    $lst = Join-Path ([IO.Path]::GetTempPath()) 'campusnav_committable.txt'
+    $files | Set-Content -LiteralPath $lst -Encoding utf8
+    $chk = & $Python -I (Join-Path $root 'scripts\plans\check_indoor_publish.py') $lst 2>&1 | Select-Object -Last 1
+    Remove-Item -LiteralPath $lst -ErrorAction SilentlyContinue
+    if ("$chk" -match '^PASS (.*)') { Add-Result 'plan-derived indoor data' 'PASS' $Matches[1] }
+    else { Add-Result 'plan-derived indoor data' 'FAIL' "$chk" }
+
     # Phase 2c public building data (ODbL, committable): every campus file present and committable, allowed fields
     # only (no campus codes / names / statuses), OSM / MS geometry only; gis/p_anchor.json committable
     $pubFields = @('src_id', 'geom_src', 'osm_name', 'floors', 'floors_src', 'height_m', 'height_src', 'ground_m',

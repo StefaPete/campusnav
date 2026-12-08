@@ -790,13 +790,12 @@ try {
     await waitFor(`!document.getElementById('from-pick').hidden && !!campusnav.state.indoor`, 8000).catch(() => {});
     const k = await ev(`(() => { const s = campusnav.state, g = campusnav.graph;
       return { indoor: s.indoor?.code, node0: g.outdoor?.node0, rooms: Object.keys(g.rooms).length, levels: s.indoor?.levels.join(),
-        level: s.level, note: document.getElementById('note').textContent, noteShown: !document.getElementById('note').hidden,
+        level: s.level, noteGone: !document.getElementById('note'),
         to: document.getElementById('to-label').textContent,
         marked: (s.bldgData?.features ?? []).filter((f) => f.properties.has_indoor === 'K').length }; })()`);
     check('Kaurna: City West has its indoor building (local files) merged into the walking network, floors L4-L2, lowest shown',
       k.indoor === 'K' && k.node0 > 0 && k.rooms > 100 && k.levels === '4,3,2' && k.level === 2 && k.marked === 1, JSON.stringify(k));
-    check('Kaurna: demo note from its topology source (floor plan PDFs); room hints', k.noteShown && /floor plan PDFs/.test(k.note)
-      && /tap a room/.test(k.to), `${k.note} | ${k.to}`);
+    check('Kaurna: no demo note on the page (removed everywhere); room hints', k.noteGone && /tap a room/.test(k.to), k.to);
     // building popup and Enter building
     await ev(`(() => { const f = campusnav.state.bldgData.features.find((x) => x.properties.has_indoor === 'K');
       const b = campusnav.state.buildings.find((x) => x.props === f.properties); document.getElementById('q').value = b.code;
@@ -823,18 +822,19 @@ try {
     await ev(`(() => { const q = document.getElementById('q'); q.value = 'P1-10'; q.dispatchEvent(new Event('input')); })()`);
     check('Kaurna: search covers City West only (no P rooms)', await ev(`!document.querySelector('#results li[data-i]')
       || [...document.querySelectorAll('#results li[data-i]')].every((li) => !/^P1-10/.test(li.textContent.trim()))`));
-    // tier rule: a tier-2 room (staff-only / service) is not found by its name, only by its exact room id; drawn in the
-    // services / storage colour
-    const t2 = await ev(`campusnav.state.indoor.rooms.find((r) => r.tier === 2 && r.name && campusnav.state.indoor.rooms
-      .some((x) => x.tier !== 2 && x.name) )`);
+    // publication rule (2026-12-09): tier-2 rooms (staff-only / service) are generic blocks: no room id or name,
+    // drawn in the services / storage colour, not searchable (no search entries, a service name finds nothing)
+    const t2 = await ev(`(async () => { const all = []; for (const b of (await (await fetch('data/campus/CITY_WEST/indoor/index.json')).json()).buildings) {
+      const f = (await (await fetch('data/campus/CITY_WEST/indoor/' + b.rooms)).json()).features.filter((x) => x.properties.tier === 2);
+      all.push(...f.map((x) => x.properties)); } return { n: all.length,
+      generic: all.every((p) => !p.room_id && !p.name && ['services', 'storage'].includes(p.category)),
+      searchable: campusnav.state.indoors.flatMap((i) => i.rooms).filter((r) => r.tier === 2).length }; })()`);
     const listed = async (q) => ev(`(async () => { const q = document.getElementById('q'); q.value = ${JSON.stringify(q)};
       q.dispatchEvent(new Event('input')); await new Promise((r) => setTimeout(r, 150));
       return [...document.querySelectorAll('#results li[data-i]')].map((li) => li.textContent.trim().split(/\\s+/)[0]); })()`);
-    const byName = await listed(t2.name), byId = await listed(t2.id);
-    const t2Colour = await ev(`(async () => { const f = (await (await fetch('data/campus/CITY_WEST/indoor/K_rooms.geojson')).json()).features;
-      return f.filter((x) => x.properties.tier === 2).every((x) => ['services', 'storage'].includes(x.properties.category)); })()`);
-    check('Kaurna tier rule: a tier-2 room is not found by its name, only by its exact id; tier-2 rooms drawn as services / storage',
-      t2 && !byName.includes(t2.id) && byId[0] === t2.id && t2Colour, `${t2?.id} ${t2?.name}: name -> [${byName}], id -> [${byId}]`);
+    const riser = await listed('riser');
+    check('City West tier rule: tier-2 rooms are generic blocks (no id / name, services / storage colour), not searchable',
+      t2.n > 0 && t2.generic && t2.searchable === 0 && riser.every((x) => !/^[A-Z]+\d/.test(x)), `${JSON.stringify(t2)}; riser -> [${riser}]`);
     await ev(`(() => { const q = document.getElementById('q'); q.value = ''; q.dispatchEvent(new Event('input')); })()`);
     // through-room rule: a tier-1 pair whose shortest walk (seconds only) cuts through a small room (factor >= 5)
     // routes around it in the app when a corridor exists
@@ -905,8 +905,8 @@ try {
     await noKaurna(true);
     await open('?campus=CITY_WEST');
     await waitFor(`!document.getElementById('from-pick').hidden`, 8000).catch(() => {});
-    check('Kaurna files missing (as on Pages): City West outdoor only, no indoor note, footprint without has_indoor', await ev(`!campusnav.state.indoor
-      && campusnav.graph.outdoor?.node0 === 0 && document.getElementById('note').hidden
+    check('Kaurna files missing (as on Pages): City West outdoor only, footprint without has_indoor', await ev(`!campusnav.state.indoor
+      && campusnav.graph.outdoor?.node0 === 0
       && !(campusnav.state.bldgData?.features ?? []).some((f) => f.properties.has_indoor)`));
     await noKaurna(false);
   } else notes.push('note: Kaurna checks skipped (no local data/campus/CITY_WEST/indoor/: unpublished)');
@@ -1041,7 +1041,7 @@ try {
   check('no external requests at the end', external.size === 0, [...external].slice(0, 3).join(', '));
   if (missingBuildings.length) console.log(`note: ${new Set(missingBuildings).size} campus building files missing (unpublished; handled)`);
 } catch (e) {
-  check('ui check ran to completion', false, e.message.split('\n')[0]);
+  check('ui check ran to completion', false, e.message.split('\n')[0] + (errors.length ? ` | page errors: ${errors.slice(0, 3).join(' || ')}` : ''));
 } finally {
   ws?.close();
   proc.kill();

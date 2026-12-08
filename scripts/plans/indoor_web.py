@@ -1,0 +1,133 @@
+"""Phase 3a slice 2b - City West indoor web files: every building in BUILDINGS (its targets (a)-(d) met).
+
+Reads each building's outputs (gis/plans/<dir>/<code>_plan.gpkg, <code>_graph.json, optional
+<code>_outdoor_overlay.json) and writes data/campus/CITY_WEST/indoor/: index.json (buildings with levels and
+outlines, bounds, search entries, file names), <code>_graph.json, <code>_outdoor_overlay.json, <code>_rooms.geojson
+and <code>_walls.geojson (EPSG:4326). The app loads index.json and merges every building's graph into the City West
+outdoor graph through its entrances. Publication (2026-12-09): plan-derived City West indoor data may be published;
+never the PDFs, renders or plan-sheet coordinates. Tier-2 rooms (services, storage, plant, comms, risers, unnamed
+voids) are generic blocks: no room id, name or label, category only, not searchable (also not in the graph's room
+index, zones or edge_rooms).
+
+    python -I scripts/plans/indoor_web.py
+"""
+import json
+from pathlib import Path
+
+import geopandas as gpd
+import shapely
+
+ROOT = Path(__file__).resolve().parents[2]
+PLANS = ROOT / "gis" / "plans"
+OUT = ROOT / "data" / "campus" / "CITY_WEST" / "indoor"
+# (code, plan folder, name): order = merge order (Kaurna first: its node indices stay as before)
+BUILDINGS = [("K", "kaurna", "Kaurna Building"), ("DP", "DP", "David Pank Building")]
+ROUND = 7
+
+
+def app_category(row):
+    """The app colour (js/app.js CATEGORY_COLOURS): the room's app_category (room_partition.room_class) for
+    tier-1 rooms; tier-2 rooms (staff-only / service) in the storage or services colour."""
+    if int(row.tier) == 2:
+        return "storage" if row.app_category == "storage" else "services"
+    return row.app_category
+
+
+def geojson(gdf, props):
+    gdf = gdf.to_crs(4326)
+    gdf["geometry"] = shapely.set_precision(gdf.geometry.values, 10 ** -ROUND)
+    return json.loads(gdf[props + ["geometry"]].to_json(drop_id=True))
+
+
+def reachable(graph):
+    """Nodes connected (any edge) to an entrance node."""
+    adj = {}
+    for a, b, *_ in graph["edges"]:
+        adj.setdefault(a, []).append(b)
+        adj.setdefault(b, []).append(a)
+    seen, todo = set(graph["entrances"]), list(graph["entrances"])
+    while todo:
+        for m in adj.get(todo.pop(), []):
+            if m not in seen:
+                seen.add(m)
+                todo.append(m)
+    return seen
+
+
+def export(code, folder, name):
+    src = PLANS / folder
+    graph = json.loads((src / f"{code}_graph.json").read_text())
+    rooms = gpd.read_file(src / f"{code}_plan.gpkg", layer="rooms")
+    walls = gpd.read_file(src / f"{code}_plan.gpkg", layer="walls")
+    outlines = gpd.read_file(src / f"{code}_plan.gpkg", layer="outlines")
+    rooms = rooms[rooms.category != "outdoor"].copy()
+    rooms["category"] = rooms.apply(app_category, axis=1)
+    rooms["name"] = rooms["name"].fillna("")
+    rooms["tier"] = rooms.tier.astype(int)
+    hidden = set(rooms.loc[rooms.tier == 2, "room_id"])
+    levels = {lv["level"]: lv for lv in graph["levels"]}
+    outlines = outlines[outlines.level.isin(levels)].to_crs(4326)
+    # tier 2: generic blocks (no id / name / label), not searchable, not in the graph's room index
+    graph["rooms"] = {k: v for k, v in graph["rooms"].items() if k not in hidden}
+    graph["edge_rooms"] = [None if r in hidden else r for r in graph.get("edge_rooms", [])]
+    for z in graph.get("zones", []):
+        z["rooms"] = [r for r in z["rooms"] if r not in hidden]
+    for lk in graph.get("entrance_links", []):
+        lk["rooms"] = [r for r in lk.get("rooms", []) if r not in hidden]
+    rooms.loc[rooms.tier == 2, ["room_id", "name"]] = ""
+    # search entries: labelled tier-1 rooms with a graph node, at their representative point
+    # (a room no entrance reaches, e.g. an external ramp listed as an exception, is not offered)
+    reach = reachable(graph)
+    cut = sorted(k for k, v in graph["rooms"].items() if v not in reach)
+    if cut:
+        print(f"{code}: not searchable (no route from an entrance): {', '.join(cut)}")
+    lab = rooms[(rooms.label_src != "none") & (rooms.tier == 1) & rooms.room_id.isin(graph["rooms"])
+                & ~rooms.room_id.isin(cut)]
+    pts = lab.geometry.representative_point().to_crs(4326)
+    search = [{"id": r.room_id, "number": r.room_id, "name": r.name, "category": r.category, "level": int(r.level),
+               "lon": round(p.x, ROUND), "lat": round(p.y, ROUND), "bldg": code, "tier": 1}
+              for r, p in zip(lab.itertuples(), pts)]
+    w, s, e, n = outlines.total_bounds
+    entry = {"id": f"CITY_WEST_{code}", "code": code, "name": name, "topology_src": graph["topology_src"],
+             "bounds": [[round(w, ROUND), round(s, ROUND)], [round(e, ROUND), round(n, ROUND)]],
+             "levels": [{"level": int(o.level), "name": f"L{int(o.level)}",
+                         "z_floor_m_ahd": levels[int(o.level)]["z_floor_m_ahd"],
+                         "outline": shapely.geometry.mapping(shapely.set_precision(o.geometry, 10 ** -ROUND))}
+                        for o in outlines.sort_values("level").itertuples()],
+             "graph": f"{code}_graph.json", "rooms": f"{code}_rooms.geojson", "walls": f"{code}_walls.geojson",
+             "search": search}
+    (OUT / f"{code}_graph.json").write_text(json.dumps(graph, separators=(",", ":")))
+    ov = src / f"{code}_outdoor_overlay.json"
+    if ov.exists():
+        o = json.loads(ov.read_text())
+        o["source"] = "plan-derived (Building Records PDFs), schematic"
+        (OUT / ov.name).write_text(json.dumps(o, separators=(",", ":")))
+        entry["overlay"] = ov.name
+    rooms["level"] = rooms.level.astype(int)
+    (OUT / f"{code}_rooms.geojson").write_text(json.dumps(geojson(rooms, ["room_id", "level", "name", "category", "tier"]),
+                                                          separators=(",", ":")))
+    walls["level"] = walls.level.astype(int)
+    (OUT / f"{code}_walls.geojson").write_text(json.dumps(geojson(walls, ["level"]), separators=(",", ":")))
+    print(f"{code}: {len(search)} search entries, {len(rooms)} rooms ({len(hidden)} tier 2 generic), "
+          f"levels {sorted(levels)}, entrances {len(graph['entrances'])}")
+    return entry
+
+
+def main():
+    OUT.mkdir(parents=True, exist_ok=True)
+    keep = set()
+    entries = []
+    for code, folder, name in BUILDINGS:
+        entries.append(export(code, folder, name))
+        keep |= {entries[-1][k] for k in ("graph", "rooms", "walls", "overlay") if k in entries[-1]}
+    index = {"note": "plan-derived (Building Records PDFs), schematic: location and topology, not survey",
+             "buildings": entries}
+    (OUT / "index.json").write_text(json.dumps(index, separators=(",", ":")))
+    for f in OUT.iterdir():  # files of buildings no longer listed
+        if f.name != "index.json" and f.name not in keep:
+            f.unlink()
+    print(f"{OUT.relative_to(ROOT)}: {len(entries)} buildings")
+
+
+if __name__ == "__main__":
+    main()

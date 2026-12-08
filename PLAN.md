@@ -1089,7 +1089,7 @@ Pages) City West works as in Phase 2h.
 - ui_check and route fixtures for Kaurna (skipped when the local files are
   absent); verify.ps1 passes; Mawson Lakes / P unchanged.
 
-Status (2026-12-08, local, not pushed): built. scripts\plans\kaurna_web.py
+Status (2026-12-08, local, not pushed): built. scripts\plans\kaurna_web.py (now indoor_web.py)
 writes data\campus\CITY_WEST\indoor\ (gitignored); the app fetches
 campus/<ID>/indoor/index.json at City East / West (404 on Pages, accepted by
 ui_check and live_check) and merges with js/outdoor.js mergeIndoor (outdoor
@@ -1128,6 +1128,44 @@ merged into the City West outdoor graph through its entrances (doors on the
 ground-floor outline within 3 m of the outline -> nearest walk edge, as the
 P connectors); search covers City West rooms; the demo note per building
 (topology_src).
+
+Publication (decision 2026-12-09, overrides the earlier local-only rule for
+City West): plan-derived City West indoor app data is published (repo and
+Pages); never the PDFs, renders or plan-sheet coordinates (app files are
+EPSG:4326 only). Tier-2 rooms (services, storage, plant, comms, risers,
+unnamed voids) are generic blocks: no room id, name or label, category only,
+not searchable, not in the graph's room index (scripts\plans\indoor_web.py;
+checked by scripts\project_check.ps1 via scripts\plans\check_indoor_publish.py).
+The page-bottom demo note is removed everywhere (topology_src stays in the data).
+
+Pipeline (2026-12-09): scripts\plans\build_building.py <code> runs the Kaurna
+steps (kaurna_slice1.py, configured per building by the local, gitignored
+gis\plans\<code>\config.yaml: sheets, scale, ground / fit level, PScript
+levels). Entrances: ENTRY facades and external doors on the ground-floor
+outline (steps when stair line work outside / across the outline lies within
+3 m, else walk); floor z = median street DEM at the entrances + n x 3.8 m.
+Short tread runs inside a floor (split levels) are 'steps' rooms (walkable,
+never step-free). Listed exceptions by rule: a label outside the outline or
+in its external wall band (<= 0.75 m), and a RAMP room within 1.5 m of the
+outline with no door / opening (external ramp); such rooms are not offered in
+search. Kaurna unchanged (K_graph.json byte-identical after the refactor).
+scripts\plans\indoor_web.py exports every building in its list; the app
+loads all of them (js/outdoor.js combineIndoor, the first keeps its node
+indices), search covers all City West rooms, a room or footprint of another
+building switches the floor rail to it.
+
+Status per building (targets per level; (b) internal doors resolved, (d)
+floor covered / overlaps; (e) soft):
+
+| building | levels | rooms | tier 1 | (a) | (b) | (c) | (d) | status |
+|---|---|---|---|---|---|---|---|---|
+| K Kaurna | L02-L04 | 212 | 140 | 48/48, 52/52, 51/51 | 98 / 96 / 96 % | 49/49, 48/48, 43/43 | 96.0 / 99.2 / 99.2 % / 0 | published |
+| DP David Pank | L01, L02 | 120 | 90 | 48/48, 52/52 | 96 / 95 % | 40/40, 48/48 | 98.5 / 99.5 % / 0 | published |
+
+DP: car-park mezzanine (A717PL1M) skipped as asked; L01 labels pre-filled
+from the renders (text as outlines), L02 from the text layer; exceptions
+DP1-92 (entry vestibule label in the external wall band), DP1-52 / DP1-53
+(external ramps along the east facade, no door to the rooms).
 
 ### Acceptance criteria (thresholds after slice 0)
 - Per building and level: targets (a)-(d) of slice 1 met, (e) reported;

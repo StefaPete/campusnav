@@ -139,6 +139,39 @@ export function mergeIndoor(outdoor, indoor, overlay = null) {
   };
 }
 
+// Phase 3a slice 2b: the indoor graphs of several buildings of one campus as one graph for mergeIndoor: each
+// building's nodes and edges after the previous ones (the first keeps its indices), node references offset
+// (rooms, entrances, entrance links, overlay indoor links); overlays concatenated. parts: [{graph, overlay}].
+export function combineIndoor(parts) {
+  if (parts.length === 1) return parts[0];
+  const g = { nodes: [], edges: [], edge_rooms: [], connectors: {}, rooms: {}, entrances: [], entrance_links: [], levels: [],
+    topology_src: parts[0].graph.topology_src };
+  const ov = { nodes: [], edges: [], geom: [], joins: [], indoor_links: [] };
+  let any = false;
+  for (const { graph: b, overlay: o } of parts) {
+    const n0 = g.nodes.length, e0 = g.edges.length;
+    g.nodes.push(...b.nodes);
+    g.edges.push(...b.edges.map(([s, t, c, sec, k]) => [s + n0, t + n0, c, sec, k]));
+    g.edge_rooms.length = e0;
+    g.edge_rooms.push(...(b.edge_rooms ?? new Array(b.edges.length).fill(null)));
+    Object.assign(g.connectors, b.connectors);
+    for (const [id, n] of Object.entries(b.rooms)) g.rooms[id] = n + n0;
+    g.entrances.push(...b.entrances.map((n) => n + n0));
+    g.entrance_links.push(...(b.entrance_links ?? []).map((l) => ({ ...l, node: l.node + n0 })));
+    g.levels.push(...b.levels);
+    if (o) {
+      any = true;
+      const o0 = ov.nodes.length;
+      ov.nodes.push(...o.nodes);
+      ov.edges.push(...o.edges.map(([s, t, c, sec, k]) => [s + o0, t + o0, c, sec, k]));
+      ov.geom.push(...o.geom);
+      ov.joins.push(...o.joins.map((j) => ({ ...j, node: j.node + o0 })));
+      ov.indoor_links.push(...(o.indoor_links ?? []).map((l) => ({ ...l, node: l.node + o0, indoor_node: l.indoor_node + n0 })));
+    }
+  }
+  return { graph: g, overlay: any ? ov : null };
+}
+
 export const loadIndoor = (outdoor, indoor, overlay) => {
   const json = mergeIndoor(outdoor, indoor, overlay);
   const g = loadGraph(json);

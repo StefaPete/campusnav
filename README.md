@@ -291,13 +291,17 @@ and the edit layers, with snapping on walls and split lines. Rooms are built
 automatically (PLAN.md Phase 3a targets); the edit layers are only for
 future manual overrides.
 
-Slice 2a puts Kaurna into the City West app from local files:
+Other City West buildings use the same steps, configured per building in
+the local `gis\plans\<code>\config.yaml` (sheets, scale, ground and fit level,
+sheets with text as outlines):
 ```
-python scripts\plans\kaurna_web.py
+python scripts\plans\build_building.py DP --labels-csv   # label CSV skeletons (text-as-outline sheets)
+python scripts\plans\build_building.py DP                # rooms, doors, graph, targets report
+python scripts\plans\indoor_web.py                       # app files of all listed buildings
 ```
-writes `data\campus\CITY_WEST\indoor\` (gitignored). The app loads it as an
-optional file and merges the indoor graph into the City West walking network
-at load; without it (as on GitHub Pages) City West is outdoor only.
+`indoor_web.py` writes `data\campus\CITY_WEST\indoor\` (published, EPSG:4326
+only; tier-2 rooms as generic blocks without id or name). The app merges every
+building's graph into the City West walking network through its entrances.
 
 ## Licence
 MIT - see [LICENSE](LICENSE). MapLibre GL JS: BSD-3-Clause, see

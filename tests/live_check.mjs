@@ -333,14 +333,38 @@ try {
     && !JSON.stringify(campusnav.map.getPaintProperty('campus-bldg-3d', 'fill-extrusion-height')).includes('roof_ahd')`));
   await shot('live_CITY_EAST_flat');
 
+  // ---------- Phase 3a slice 2b: City West indoor buildings (published plan-derived data) ----------
+  {
+    await open('?campus=CITY_WEST');
+    await waitFor('campusnav.state.indoors?.length >= 2', 20000).catch(() => {});
+    const pair = await ev(`(() => { const L = campusnav.state.indoors; if (L.length < 2) return null;
+      const pick = (b) => b.rooms.find((r) => r.level === Math.min(...b.levels) && !['circulation', 'stair', 'lift'].includes(r.category) && r.tier === 1);
+      return [pick(L[0]).id, pick(L[1]).id, L.map((b) => b.code).join(',')]; })()`);
+    check('CITY_WEST: indoor buildings published and loaded (two or more)', !!pair, pair?.[2] ?? 'none');
+    for (const sf of [false, true]) {
+      if (!pair) break;
+      await open(`?campus=CITY_WEST&from=${pair[0]}&to=${pair[1]}${sf ? '&stepfree=1' : ''}`);
+      await waitFor('campusnav.state.result?.found === true', 20000).catch(() => {});
+      await tiles();
+      ri = await routeInfo();
+      const kinds = await ev(`(() => { const r = campusnav.state.result, g = campusnav.graph; return r?.found ? r.pieces.map((x) => x.kind) : []; })()`);
+      check(`CITY_WEST indoor route ${pair[0]} -> ${pair[1]}${sf ? ' step-free' : ''}: via the outdoor network, leave and enter steps`,
+        ri.found && ri.levels.split(',').includes('0') && ri.steps.some((x) => /^Leave /.test(x)) && ri.steps.some((x) => /^Enter /.test(x))
+          && (!sf || !kinds.some((k) => /^stair|^steps$|^entrance_steps$/.test(k))),
+        `${ri.summary}; ${ri.steps.length} steps`);
+      await shot(`live_CITY_WEST_indoor${sf ? '_sf' : ''}`);
+    }
+  }
+
   // ---------- network ----------
   const pm = [...statuses].filter(([u]) => u.endsWith('.pmtiles'));
   check('pmtiles served with HTTP Range (206)', pm.length >= 3 && pm.every(([, s]) => s.has(206) && [...s].every((x) => x === 206 || x === 200)),
     pm.map(([u, s]) => `${u.replace(/.*\/data\//, '')}: ${[...s].join('/')}`).join(', '));
   const bad = [...statuses].filter(([u, s]) => [...s].some((x) => x >= 400));
-  // full buildings.geojson per campus; Phase 3a slice 2a: local indoor files (campus/<ID>/indoor/index.json, never published)
-  const expected404 = ([u, s]) => /\/data\/campus\/[A-Z_]+\/(buildings\.geojson|indoor\/index\.json)$/.test(u) && [...s].every((x) => x === 404);
-  check('only the expected 404s (full buildings.geojson per campus, local indoor index)', bad.every(expected404)
+  // full buildings.geojson per campus; indoor index of campuses without published indoor data (City West: published)
+  const expected404 = ([u, s]) => (/\/data\/campus\/[A-Z_]+\/buildings\.geojson$/.test(u)
+    || (/\/data\/campus\/[A-Z_]+\/indoor\/index\.json$/.test(u) && !/CITY_WEST/.test(u))) && [...s].every((x) => x === 404);
+  check('only the expected 404s (full buildings.geojson per campus, indoor index outside City West)', bad.every(expected404)
     && bad.filter(([u]) => /buildings\.geojson$/.test(u)).length === 6,
     bad.map(([u, s]) => `${u} ${[...s].join('/')}`).join(', '));
   check('no requests outside the github.io origin', external.size === 0, [...external].slice(0, 5).join(', '));

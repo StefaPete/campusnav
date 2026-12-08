@@ -73,7 +73,6 @@ header .sub { color: var(--muted); font-size: 13px; }
 .legend ul { list-style: none; padding: 0; margin: 6px 0 0; display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
 .legend li { display: flex; gap: 6px; align-items: center; font-size: 13px; }
 .legend i { width: 14px; height: 14px; border-radius: 3px; border: 1px solid rgb(0 0 0 / 15%); }
-.note { margin: auto 0 0; color: var(--muted); font-size: 12px; }
 
 /* Floor rail and tilt toggle */
 .rail { position: absolute; top: 12px; right: 12px; z-index: 2; display: flex; flex-direction: column;
@@ -132,7 +131,7 @@ header .sub { color: var(--muted); font-size: 13px; }
 @media (max-width: 700px) {
   #panel {
     top: auto; left: 0; right: 0; bottom: 0; width: auto; border-radius: 14px 14px 0 0;
-    max-height: 46vh; padding: 6px 14px calc(12px + env(safe-area-inset-bottom)); gap: 8px;
+    min-height: 46vh; max-height: 46vh; padding: 6px 14px calc(12px + env(safe-area-inset-bottom)); gap: 8px;
     transition: max-height .2s ease;
   }
   #panel.open { max-height: 82vh; }

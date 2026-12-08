@@ -12,7 +12,7 @@ import * as maplibregl from '../vendor/maplibre-gl/maplibre-gl.mjs';
 import { basemapStyle, contourLayers, HILLSHADE_EXAGGERATION } from './basemap.js';
 import { bboxCentre, createLimits, startCampus } from './limits.js';
 import { cutLine, edgeLine, loadGraph, route } from './router.js';
-import { loadIndoor, loadMerged, outdoorGraph, snap, snapFootprint } from './outdoor.js';
+import { combineIndoor, loadIndoor, loadMerged, outdoorGraph, snap, snapFootprint } from './outdoor.js';
 import { PROFILE_KINDS, profileData, renderProfile } from './profile.js';
 import { search, findRoom } from './search.js';
 
@@ -71,9 +71,16 @@ function routingFor(c) {
     const dir = `campus/${c.id}/indoor/`;
     routingCache.set(c.id, Promise.all([optionalJson(c.outdoor_graph), optionalJson(`${dir}index.json`)]).then(async ([json, idx]) => {
       if (!json) return { json: null, graph: PILOT_ROUTING.graph };
-      const b = idx?.buildings?.[0]; // one indoor building per campus for now (slice 2a)
-      const [kg, ov] = b ? await Promise.all([optionalJson(dir + b.graph), b.overlay ? optionalJson(dir + b.overlay) : null]) : [];
-      return kg ? { json, graph: loadIndoor(json, kg, ov), indoor: indoorOf(b, dir, kg) } : { json, graph: outdoorGraph(json) };
+      // slice 2b: every indoor building of the campus, merged through its entrances (the first keeps its indices)
+      const bs = idx?.buildings ?? [];
+      const parts = await Promise.all(bs.map(async (b) => ({ b, graph: await optionalJson(dir + b.graph),
+        overlay: b.overlay ? await optionalJson(dir + b.overlay) : null })));
+      const ok = parts.filter((x) => x.graph);
+      if (!ok.length) return { json, graph: outdoorGraph(json), indoors: [] };
+      const { graph: kg, overlay: ov } = combineIndoor(ok);
+      let n0 = 0; // each building's indoor node range in the merged graph (step texts name its building)
+      const indoors = ok.map((x) => ({ ...indoorOf(x.b, dir), nodeRange: [n0, (n0 += x.graph.nodes.length)] }));
+      return { json, graph: loadIndoor(json, kg, ov), indoors };
     }));
   }
   return routingCache.get(c.id);
@@ -85,24 +92,23 @@ const duplicateNumbers = new Set(rooms.map((r) => r.number).filter((n, i, a) => 
 const LEVELS = levelsJson.levels.map((l) => l.level).sort((a, b) => b - a); // top floor first
 for (const r of rooms) r.bldg ??= 'P';
 // indoor building of the selected campus (state.indoor): P at the pilot campus, a local plan-derived one elsewhere
-// (indoorOf), else none. The demo note follows the building's topology source.
-const NOTE_P = 'Demo: door and stair topology is approximated, not surveyed.';
-const NOTES = { plans: (name) => `Demo: ${name} rooms, doors and floor heights traced from floor plan PDFs (local data); approximate, not surveyed.` };
-const INDOOR_P = { code: 'P', name: 'P Building', levels: LEVELS, bounds: levelsJson.bounds, rooms, note: NOTE_P,
+// (indoorOf), else none.
+const INDOOR_P = { code: 'P', name: 'P Building', levels: LEVELS, bounds: levelsJson.bounds, rooms,
   outlines: levelsJson.levels.map((l) => ({ level: l.level, outline: l.outline })),
   roomsUrl: dataUrl('rooms.geojson'), wallsUrl: dataUrl('walls.geojson') };
-function indoorOf(b, dir, kg) {
+const P_LIST = [INDOOR_P], NO_INDOOR = []; // the pilot campus's indoor buildings (its files are the map sources at start)
+function indoorOf(b, dir) {
   const rs = b.search.map((r) => ({ ...r, bldg: b.code }));
   for (const r of rs) byId.set(r.id, r);
   addLabels(rs);
   return { id: b.id, code: b.code, name: b.name, levels: b.levels.map((l) => l.level).sort((x, y) => y - x), bounds: b.bounds,
-    rooms: rs, outlines: b.levels, roomsUrl: dataUrl(dir + b.rooms), wallsUrl: dataUrl(dir + b.walls),
-    note: NOTES[kg.topology_src]?.(b.name) ?? NOTE_P };
+    rooms: rs, outlines: b.levels, roomsUrl: dataUrl(dir + b.rooms), wallsUrl: dataUrl(dir + b.walls) };
 }
 
 // from / to: {id} a room, {node, label} a graph node (entrance), {at: [lon, lat], label, footprint?, note?} a point
 // (snapped to the outdoor network when routing; footprint: a building without indoor data)
 const state = { level: 1, from: null, to: null, selected: null, stepFree: false, result: null, tilt: false, indoor: INDOOR_P,
+  indoors: P_LIST, // all indoor buildings of the selected campus (state.indoor: the one entered, its floors in the rail)
   contours: false, buildings: [], campus: CAMPUSES.has(campusesJson?.default) ? campusesJson.default : CAMPUSES.keys().next().value ?? null };
 
 const metres = ([x0, y0], [x1, y1]) => Math.hypot((x1 - x0) * graph.kx, (y1 - y0) * graph.ky);
@@ -303,9 +309,17 @@ async function setCampus(id, { move }) {
   const buildings = full ?? (c.buildings_public ? await optionalJson(c.buildings_public) : null);
   if (state.campus !== id) return; // switched again meanwhile
   ({ graph, json: outdoorJson } = rt);
-  const indoor = c.pilot ? INDOOR_P : rt.indoor ?? null;
-  if (indoor && indoor !== INDOOR_P && buildings) markIndoor(buildings, indoor);
-  setIndoor(indoor);
+  const indoors = c.pilot ? P_LIST : rt.indoors?.length ? rt.indoors : NO_INDOOR;
+  if (buildings) for (const ind of indoors) if (ind !== INDOOR_P) markIndoor(buildings, ind);
+  if (indoors !== state.indoors) {
+    state.indoors = indoors;
+    const d = indoors.length > 1 ? await campusIndoorData(indoors) : { rooms: indoors[0]?.roomsUrl ?? empty, walls: indoors[0]?.wallsUrl ?? empty };
+    if (state.campus !== id) return;
+    map.getSource('rooms').setData(d.rooms);
+    map.getSource('walls').setData(d.walls);
+    map.getSource('outline').setData(outlineData(indoors));
+  }
+  setIndoor(indoors[0] ?? null);
   // walking network (with any local overlay paths and the splits at its joins)
   map.getSource('walk-net').setData(outdoorJson ? { type: 'FeatureCollection', features: graph.geom.flatMap((g, i) => (g ? [{
     type: 'Feature', properties: { kind: graph.edges[i][4] },
@@ -325,22 +339,33 @@ async function setCampus(id, { move }) {
   history.replaceState(null, '', u.href.replace(/%2C/gi, ',')); // readable lat,lng (Phase 2f)
 }
 
-// indoor building of the campus: rooms, walls and outlines of its floors, its demo note; the lowest floor shown
+// rooms and walls of all the campus's indoor buildings (one building: its files as URLs)
+async function campusIndoorData(list) {
+  if (list.length <= 1) return { rooms: list[0]?.roomsUrl ?? empty, walls: list[0]?.wallsUrl ?? empty };
+  const fc = async (urls) => ({ type: 'FeatureCollection',
+    features: (await Promise.all(urls.map((u) => fetch(u).then((r) => r.json())))).flatMap((x) => x.features) });
+  const [rooms, walls] = await Promise.all([fc(list.map((i) => i.roomsUrl)), fc(list.map((i) => i.wallsUrl))]);
+  return { rooms, walls };
+}
+// the indoor building entered (state.indoor): its floors in the rail, its name in the steps; the lowest floor shown
 function setIndoor(ind) {
   if (ind !== state.indoor) {
     state.indoor = ind;
-    map.getSource('rooms').setData(ind?.roomsUrl ?? empty);
-    map.getSource('walls').setData(ind?.wallsUrl ?? empty);
-    map.getSource('outline').setData(outlineData(ind));
     if (ind) state.level = Math.min(...ind.levels);
   }
-  $('note').hidden = !ind;
-  $('note').textContent = ind?.note ?? '';
   applyLevel();
 }
-function outlineData(ind) {
-  return { type: 'FeatureCollection', features: (ind?.outlines ?? []).map((l) => ({ type: 'Feature',
-    properties: { level: l.level }, geometry: l.outline })) };
+// switch to the campus indoor building with this code (a room or footprint of another building chosen)
+function useBuilding(code) {
+  const ind = state.indoors.find((i) => i.code === code);
+  if (ind && ind !== state.indoor) setIndoor(ind);
+}
+const allRooms = () => state.indoors.flatMap((i) => i.rooms); // search: all buildings of the selected campus
+const indoorAt = (lon, lat) => state.indoors.find((i) => insidePolygon(lowest(i).outline, lon, lat)) ?? null;
+function outlineData(list) {
+  if (list && !Array.isArray(list)) list = [list];
+  return { type: 'FeatureCollection', features: (list ?? []).flatMap((ind) => ind.outlines.map((l) => ({ type: 'Feature',
+    properties: { level: l.level }, geometry: l.outline }))) };
 }
 // footprint of a plan-derived indoor building: has_indoor (its code) on the feature with its bldg_uid (full data),
 // else on the one containing the centre of its lowest floor outline (public data)
@@ -404,7 +429,7 @@ function updateLabels() {
   map.getContainer().classList.toggle('hide-labels', map.getZoom() < LABEL_MIN_ZOOM);
   $('rail').hidden = map.getZoom() < INDOOR_SWITCH_ZOOM; // floor rail only in building view
   for (const l of labels) {
-    const show = l.room.level === state.level && l.room.bldg === state.indoor?.code;
+    const show = l.room.level === state.level && state.indoors.some((i) => i.code === l.room.bldg);
     if (show !== l.shown) { show ? l.marker.addTo(map) : l.marker.remove(); l.shown = show; }
   }
 }
@@ -434,7 +459,7 @@ const isPublic = (p) => 'src_id' in p; // public data: OSM / MS footprint, OSM n
 
 function floorsText(p) {
   if (p.has_indoor) {
-    const ind = state.indoor;
+    const ind = state.indoors.find((i) => i.code === p.has_indoor) ?? state.indoor;
     return ind && ind !== INDOOR_P ? `Indoor map: L${Math.min(...ind.levels)}–L${Math.max(...ind.levels)} (local plan data)`
       : `${LEVELS.length} floors (indoor map)`;
   }
@@ -481,12 +506,13 @@ function centre(g) { // bbox centre of a (Multi)Polygon's outer rings
 }
 
 function selectBuilding(b) {
-  if (b.props.has_indoor) { enterBuilding(); return; }
+  if (b.props.has_indoor) { useBuilding(b.props.has_indoor); enterBuilding(); return; }
   map.flyTo({ center: b.center, zoom: Math.min(Math.max(map.getZoom(), 17), 17.4), offset: visibleOffset() });
   openBuilding(b.props, b.center);
 }
 
 function selectRoom(room) {
+  useBuilding(room.bldg);
   setLevel(room.level);
   map.flyTo({ center: [room.lon, room.lat], zoom: Math.max(map.getZoom(), 19.3), padding: padding() });
   openCard(room, [room.lon, room.lat]);
@@ -496,7 +522,7 @@ function selectRoom(room) {
 let hits = [];
 function renderResults() {
   const q = $('q').value;
-  hits = search(state.indoor?.rooms ?? [], state.buildings, q); // selected campus only
+  hits = search(allRooms(), state.buildings, q); // selected campus only
   const list = $('results');
   list.hidden = !q.trim();
   list.innerHTML = hits.length
@@ -627,7 +653,11 @@ function drawRoute(r) {
 const connName = (via) => CONNECTOR_NAMES[via] ?? (graph.connectors[via] === 'lift' ? 'lift' : 'stairs');
 const isDoor = (k) => k === 'entrance' || k === 'entrance_steps'; // entrance_steps: an entry with steps (Phase 3a)
 function buildSteps(r) {
-  const bname = state.indoor?.name ?? 'P Building';
+  const bname0 = state.indoor?.name ?? 'P Building';
+  const bnameOf = (edge) => { // the building of an entrance edge's indoor node
+    const n = Math.min(graph.edges[edge][0], graph.edges[edge][1]);
+    return state.indoors.find((i) => i.nodeRange && n >= i.nodeRange[0] && n < i.nodeRange[1])?.name ?? bname0;
+  };
   const start = r.coords[0][2];
   const steps = [{ text: `Start at ${placeLabel(state.from)}${start > 0 ? ` (L${start})` : ''}`, level: start }];
   const runs = [];
@@ -647,6 +677,7 @@ function buildSteps(r) {
       continue;
     }
     runs.push({ type, m, level: lvA, to: lvB, via: p.kind, steps: p.kind === 'steps' || p.kind === 'entrance_steps',
+      bname: type === 'door' ? bnameOf(p.edge) : bname0,
       z0: cs[0][3], z1: cs[cs.length - 1][3] });
   }
   runs.forEach((run, i) => {
@@ -658,11 +689,11 @@ function buildSteps(r) {
       steps.push({ text: `Take the ramp ${run.z1 < run.z0 ? 'down' : 'up'} (about ${roundTo5(run.m)} m)`, level: run.level, metres: run.m });
     } else if (run.type === 'door') {
       const st = run.steps ? ', with steps' : '';
-      steps.push(run.to > 0 ? { text: `Enter ${bname} (L${run.to}${st})`, level: run.to, floorChange: true }
-        : { text: `Leave ${bname}${st ? ' (with steps)' : ''}`, level: 0, floorChange: true });
+      steps.push(run.to > 0 ? { text: `Enter ${run.bname} (L${run.to}${st})`, level: run.to, floorChange: true }
+        : { text: `Leave ${run.bname}${st ? ' (with steps)' : ''}`, level: 0, floorChange: true });
     } else if (run.m > 0 || !next) {
       const target = !next ? placeLabel(state.to) : next.type === 'conn' ? `the ${connName(next.via)}`
-        : next.type === 'door' ? (run.type === 'out' ? `the ${bname} entrance` : 'the exit') : next.type === 'ramp' ? 'the ramp' : '';
+        : next.type === 'door' ? (run.type === 'out' ? `the ${next.bname} entrance` : 'the exit') : next.type === 'ramp' ? 'the ramp' : '';
       steps.push({ text: `Walk about ${roundTo5(run.m)} m${run.type === 'out' ? ' outside' : ''}${run.steps ? ' (with steps)' : ''}`
         + `${target ? ` to ${target}` : ''}`, level: run.level, metres: run.m });
     }
@@ -770,8 +801,9 @@ let roomsGeo = null;
 // point of that floor); inside another building its OSM entrance if mapped, else the network point nearest its
 // footprint; else the point
 async function placeAt({ lng, lat }) {
-  const ind = state.indoor;
-  if (ind && insideOutline(lng, lat)) {
+  const ind = indoorAt(lng, lat);
+  if (ind) {
+    useBuilding(ind.code);
     roomsGeo = roomsGeo?.url === ind.roomsUrl ? roomsGeo : { url: ind.roomsUrl, fc: await fetch(ind.roomsUrl).then((r) => r.json()) };
     const f = roomsGeo.fc.features.find((x) => x.properties.level === state.level && insidePolygon(x.geometry, lng, lat));
     if (f && byId.has(f.properties.room_id)) return { id: f.properties.room_id };
@@ -843,7 +875,7 @@ const COORD = /^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/;
 function urlPlace(v) {
   const m = v ? COORD.exec(v) : null;
   if (m && outdoorJson) return { at: [Number(m[2]), Number(m[1])], label: `Point ${Number(m[1]).toFixed(5)}, ${Number(m[2]).toFixed(5)}` };
-  const r = findRoom(state.indoor?.rooms ?? [], v);
+  const r = findRoom(allRooms(), v);
   return r ? { id: r.id } : null;
 }
 function initFromUrl() {
@@ -858,6 +890,7 @@ function initFromUrl() {
   const only = from && !to ? from : !from && to ? to : null;
   if (only?.id) {
     const room = byId.get(only.id);
+    useBuilding(room.bldg);
     setLevel(room.level);
     map.flyTo({ center: [room.lon, room.lat], zoom: 19.3, padding: padding(), duration: 0 });
   } else if (only?.at) map.flyTo({ center: only.at, zoom: 18, padding: padding(), duration: 0 });
@@ -935,8 +968,8 @@ async function onPosition(pos) {
   showMessage(`Starting from the L1 entrance nearest to you (${Math.round(d)} m away, ±${Math.round(accuracy)} m).`);
 }
 
-function insideOutline(lon, lat) { // lowest floor of the campus's indoor building
-  return !!state.indoor && insidePolygon(lowest(state.indoor).outline, lon, lat);
+function insideOutline(lon, lat) { // lowest floor of one of the campus's indoor buildings
+  return !!indoorAt(lon, lat);
 }
 // campus whose outer boundary (dem_coverage.geojson: aoi_dem ∩ DEM, published) contains the point, else null
 let coverage = null;

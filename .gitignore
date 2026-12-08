@@ -74,5 +74,7 @@ data/campus/*/buildings.geojson
 # Phase 3a plan inventory (local only)
 gis/plans/
 
-# Phase 3a slice 2a: plan-derived indoor web files (local only, never published)
+# Phase 3a: plan-derived indoor web files: local only, except City West (published from 2026-12-09:
+# app data only, tier-2 rooms as generic blocks; never the PDFs, renders or plan-sheet coordinates)
 data/campus/*/indoor/
+!data/campus/CITY_WEST/indoor/

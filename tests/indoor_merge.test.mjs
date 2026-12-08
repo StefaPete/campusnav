@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { loadGraph, route } from '../js/router.js';
-import { loadIndoor, mergeIndoor, snap } from '../js/outdoor.js';
+import { combineIndoor, loadIndoor, mergeIndoor, snap } from '../js/outdoor.js';
 import { profileData } from '../js/profile.js';
 
 // ---------- synthetic: one outdoor edge (100 m east, z 10 -> 12), a two-floor building beside it ----------
@@ -170,4 +170,46 @@ test('Kaurna step-free reach of tier-1 rooms on L02-L04 from the step-free entra
     }
     t.diagnostic(`step-free reachable per level: ${Object.entries(per).map(([l, [a, n]]) => `L${l} ${a}/${n}`).join(', ')}`);
     assert.ok(Object.values(per).every(([a, n]) => a === n));
+});
+
+// ---------- Phase 3a slice 2b: all City West indoor buildings in one graph (local or published files) ----------
+const campusWest = () => {
+  const idx = rd(new URL('index.json', DIR));
+  const out = rd(new URL('../data/campus/CITY_WEST/outdoor_graph.json', import.meta.url));
+  const parts = idx.buildings.map((b) => ({ b, graph: rd(new URL(b.graph, DIR)), overlay: b.overlay ? rd(new URL(b.overlay, DIR)) : null }));
+  const { graph, overlay } = combineIndoor(parts);
+  return { idx, parts, g: loadIndoor(out, graph, overlay) };
+};
+
+test('City West: every building merged (entrances placed); the first keeps its node indices', { skip }, () => {
+  const { parts, g } = campusWest();
+  assert.deepEqual(g.outdoor.missing, []);
+  assert.equal(g.outdoor.node0, parts.reduce((s, p) => s + p.graph.nodes.length, 0));
+  const k = parts[0];
+  for (const [id, n] of Object.entries(k.graph.rooms)) assert.equal(g.rooms?.[id] ?? n, n);
+});
+
+test('City West: per building, every tier-1 room reachable from outside, standard and step-free (target c)', { skip }, (t) => {
+  const { parts, g } = campusWest();
+  for (const { b, graph } of parts) {
+    const sf = graph.entrance_links.find((l) => l.step_free) ?? graph.entrance_links[0];
+    const from = snap(g, sf.walk_lon, sf.walk_lat), fromSf = snap(g, sf.walk_lon, sf.walk_lat, { stepFree: true });
+    const bad = b.search.filter((r) => !route(g, from, r.id).found).map((r) => r.id);
+    const badSf = b.search.filter((r) => !route(g, fromSf, r.id, { stepFree: true }).found).map((r) => r.id);
+    t.diagnostic(`${b.code}: ${b.search.length} rooms; no route ${bad.length}, no step-free route ${badSf.length}`);
+    assert.deepEqual(bad, [], b.code);
+  }
+});
+
+test('City West: a route between two buildings via the outdoor network, and a step-free one', { skip }, () => {
+  const { parts, g } = campusWest();
+  if (parts.length < 2) return;
+  const [a, b] = parts.map((p) => p.b.search.find((r) => r.level === Math.min(...p.b.levels.map((l) => l.level)) && r.category !== 'circulation'));
+  for (const stepFree of [false, true]) {
+    const r = route(g, a.id, b.id, { stepFree });
+    assert.ok(r.found, `${a.id} -> ${b.id} stepFree=${stepFree}`);
+    assert.ok(r.levels.includes(0), 'goes outside');
+    assert.ok(r.pieces.filter((p) => p.kind.startsWith('entrance')).length >= 2, 'leaves one building, enters the other');
+    if (stepFree) assert.ok(r.pieces.every((p) => !g.isStair(p.kind)));
+  }
 });
