@@ -191,19 +191,23 @@ def door_sides(chord: LineString, regions: list, probes=(0.25, 0.5, 0.9, 1.4)):
     return tuple(sides)
 
 
-def topology_qa(rooms: list[dict], doors: list[LineString], tier_of=lambda r: r.get("tier", 2), cubicle=lambda r: False):
+def topology_qa(rooms: list[dict], doors: list[LineString], tier_of=lambda r: r.get("tier", 2), cubicle=lambda r: False,
+                closet=lambda ch: False):
     """rooms: [{"room_id", "geometry", "tier", "label_xy"}]; doors: closure chords. Returns a dict with:
     doors_resolved (share joining two different rooms), doors_outside (one side outside), label_inside
     (share of labelled rooms whose polygon holds the label point, tier 1 / all), and the door pairs. cubicle(room):
-    a door with both sides in such a room (toilet / shower / change block) is a cubicle door, not counted."""
+    a door with both sides in such a room (toilet / shower / change block) is a cubicle door, not counted;
+    closet(chord): a same-room door onto a closed space with no room shape (cupboard / riser box), not counted."""
     geoms = [r["geometry"] for r in rooms]
-    pairs, same, outside, cub = [], 0, 0, 0
+    pairs, same, outside, cub, clo = [], 0, 0, 0, 0
     for ch in doors:
         a, b = door_sides(ch, geoms)
         if a is None or b is None:
             outside += 1
         elif a == b and cubicle(rooms[a]):
             cub += 1
+        elif a == b and closet(ch):
+            clo += 1
         elif a == b:
             same += 1
         else:
@@ -212,7 +216,7 @@ def topology_qa(rooms: list[dict], doors: list[LineString], tier_of=lambda r: r.
     inside = [r for r in lab if r["geometry"] is not None and r["geometry"].buffer(0.05).contains(Point(*r["label_xy"]))]
     t1 = [r for r in lab if tier_of(r) == 1]
     t1_in = [r for r in inside if tier_of(r) == 1]
-    return {"doors": len(doors), "doors_resolved": len(pairs) / max(1, len(doors) - outside - cub), "doors_cubicle": cub,
+    return {"doors": len(doors), "doors_resolved": len(pairs) / max(1, len(doors) - outside - cub - clo), "doors_cubicle": cub, "doors_closet": clo,
             "doors_same_room": same, "doors_outside": outside,
             "label_inside_all": len(inside) / max(1, len(lab)), "label_inside_tier1": len(t1_in) / max(1, len(t1)),
             "pairs": pairs}
