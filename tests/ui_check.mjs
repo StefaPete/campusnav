@@ -828,7 +828,7 @@ try {
         const p = m.project(k);
         if (m.queryRenderedFeatures([p.x, p.y]).some((x) => x.properties.has_indoor === '${code}')) return [p.x, p.y]; }
       const p = m.project(c); return [p.x, p.y]; })()`);
-    for (const [code, rail, lowest] of [['DP', 'L2,L1', 1], ['L', 'L1', 1], ['LB', 'L2,L1', 1], ['JS', 'L2,L1', 1], ['K', 'L4,L3,L2', 2]]) {
+    for (const [code, rail, lowest] of [['DP', 'L2,L1', 1], ['L', 'L1', 1], ['LB', 'L2,L1', 1], ['JS', 'L7,L6,L5,L4,L2,L1', 1], ['K', 'L4,L3,L2', 2]]) {
       await ev(`void campusnav.map.setPadding({ top: 0, right: 0, bottom: 0, left: 0 })`);
       await bldgClick(code);
       await tilesReady().catch(() => {});
@@ -965,6 +965,18 @@ try {
     check('City West route K2-08 -> JS2-09A step-free: found, no stairs or steps, enters Jeffrey Smart',
       kjSf.found && kjSf.noStairs && /Enter Jeffrey Smart Building/.test(kjSf.steps), JSON.stringify(kjSf));
     await shot('p3a_k_to_js');
+    await ev(`document.getElementById('stepfree').click()`);
+    // Jeffrey Smart upper floor (L06, over the missing L03): standard and step-free (lift)
+    await open('?campus=CITY_WEST&from=K2-08&to=JS6-17');
+    await waitFor('campusnav.state.result !== null', 8000).catch(() => {});
+    const ju = await kjs();
+    check('City West route K2-08 -> JS6-17 (Jeffrey Smart L6): found, enters Jeffrey Smart, ends on L6',
+      ju.found && /Enter Jeffrey Smart Building/.test(ju.steps) && /JS6-17/.test(ju.steps), JSON.stringify(ju));
+    await ev(`document.getElementById('stepfree').click()`);
+    await sleep(400);
+    const juSf = await kjs();
+    check('City West route K2-08 -> JS6-17 step-free: found, no stairs or steps, takes a lift',
+      juSf.found && juSf.noStairs && /lift/i.test(juSf.steps), JSON.stringify(juSf));
     await ev(`document.getElementById('stepfree').click()`);
     // the room links: a Kaurna room link with ?campus= opens City West
     await open('?campus=CITY_WEST&to=K3-01');
