@@ -1260,6 +1260,30 @@ DP1-92 (entry vestibule label in the external wall band), DP1-52 / DP1-53
 - App: room to room, room to outdoor point and point to room across City West
   with the profile; Mawson Lakes / P unchanged. verify.ps1 passes.
 
+Preprocessed models (2026-12-11, slice 3): data/building_models_json/CW/<code>/ holds nine models (BH, CS, DB, EH, GK, H,
+HB, RR, Y) from another preprocessing pipeline: graph (nodes / edges as dicts), rooms (+ rooms_public, tier-2 as service
+blocks), walls (lines), index (levels, z_base), qa_report, summary; plus labels/ CSVs and qa/ PNGs (local only, gitignored,
+never published). scripts/plans/import_models.py <code> converts one to the app's indoor files (rooms: room_partition.
+room_class, unnamed = circulation; walls buffered to polygons; entrances joined to the nearest City West walk edge; mezzanine
+levels such as BH 2M not imported; tier-2 generic) and gates it on the model's own per-level QA counts with the same
+single-exception rule; synthetic tests in scripts/plans/tests/test_import_models.py (run by verify.ps1). The conversion was
+checked on Y (727 nodes, 15 entrances all linked within 14 m, 177 search entries) in a scratch folder only.
+No model passes (a)-(d), none published:
+| code | levels | entrances | failing levels (target) |
+|---|---|---|---|
+| Y Yungondi | L0-L5 | 15 | L1, L2 (b 83 %, 6 / 5 same-room doors), L3 (b 92 %, 5), L5 (b 31 %, 11); L4 (c) 2 misses (limit 1) |
+| DB Dorrit Black | L3-L8 | 2 | (b) 45-79 % on L3-L7 (7-12 same-room doors each) |
+| EH Lloyd Building | L0-L2 | 0 | no entrance, no connectors; L1 (b) 62 %, (c) 0 / 16 reachable |
+| RR Rowland Rees | L2-L6 | 7 | (c) 2-7 misses, (b) 81 %, L6 covered 0 % |
+| BH Barbara Hanrahan | L1-L6 + 2M | 8 | (a) 2-3 misses and (b) 33-55 % on L2-L5; 2M covered 87 % |
+| CS Catherine Helen Spence | L2-L6 | 18 | (b) 50-90 %, (a) 8-11 misses and (c) on L4, L5 |
+| GK Sir George Kingston | L2-L6 | 19 | (b) 33-76 %, (a) 6-7 misses, (c) 3-5 misses on L4, L5 |
+| H Hawke | L2-L7 | 4 | (b) 75-87 % on L2-L7, (c) 5-10 misses on L2, L3, L6 |
+| HB Bradley | L0-L14 | 1 | (b) and (c) fail on 13 of 15 levels, (a) 6 misses on L0 |
+The common blocker is (b): the models carry one node per door and no door-closure geometry, so the cubicle / closet /
+toilet-lobby rules cannot be applied to them; the fix is in the preprocessing (door closures, same rules) or a plan build
+with build_building.py. Y is the nearest (5 of 6 levels fail: (b) on four, (c) on L4).
+
 ## Phase 3 - Detailed building plans (stub, not started; plans expected mid-December 2026)
 ### Objective
 Georeference the detailed building floor plans onto the campus footprints

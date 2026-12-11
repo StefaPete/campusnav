@@ -49,8 +49,16 @@ if ($hasNode) {
 
     # 4. Unit tests (router fixtures, search)
     $out = node --test 2>&1 | Out-String
+    $nodeOk = ($LASTEXITCODE -eq 0)
     $pass = Get-LastLine $out '^\S+ pass \d+'; $fail = Get-LastLine $out '^\S+ fail \d+'
-    Add-Result 'node --test' $(if ($LASTEXITCODE -eq 0) { 'passed' } else { 'failed' }) "$($pass -replace '^\S+ ','') $($fail -replace '^\S+ ','')"
+    $pyBad = @()  # Python plan tests (synthetic, no plan data): room_partition, import_models
+    if ($hasPython) {
+        foreach ($t in 'test_room_partition', 'test_import_models') {
+            & $Python -I "scripts/plans/tests/$t.py" *> $null
+            if ($LASTEXITCODE -ne 0) { $pyBad += $t }
+        }
+    }
+    Add-Result 'node --test' $(if ($nodeOk -and -not $pyBad) { 'passed' } else { 'failed' }) "$($pass -replace '^\S+ ','') $($fail -replace '^\S+ ','')$(if ($hasPython) { '; python plan tests ' + $(if ($pyBad) { 'failed: ' + ($pyBad -join ', ') } else { '2/2' }) })"
 
     # 5. UI check against a local static server (scripts/serve.py: Range requests for PMTiles)
     if ($hasPython) {

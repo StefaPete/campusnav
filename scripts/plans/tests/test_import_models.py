@@ -1,0 +1,69 @@
+"""Synthetic tests for scripts/plans/import_models.py (a small two-level model, no plan data).
+Run: python scripts/plans/tests/test_import_models.py"""
+import sys
+from pathlib import Path
+
+from shapely.geometry import box, mapping
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import import_models as im  # noqa: E402
+
+FAILS = []
+
+
+def check(name, ok, detail=""):
+    print(f"{'PASS' if ok else 'FAIL'}  {name}{f'  [{detail}]' if detail else ''}")
+    if not ok:
+        FAILS.append(name)
+
+
+D = 1e-4  # ~9 m of longitude: rooms ~20 m
+
+
+def room(lv, rid, name, x0, y0, x1, y1, cat="room", tier=1):
+    return {"type": "Feature", "properties": {"building": "T", "level": lv, "room_id": rid, "name": name, "category": cat, "tier": tier},
+            "geometry": mapping(box(138.59 + x0 * D, -34.92 + y0 * D, 138.59 + x1 * D, -34.92 + y1 * D))}
+
+
+def node(i, lv, x, y, kind, room_, ent=False):
+    return {"i": i, "level": lv, "z": 10.0 if lv == "1" else 13.8, "lon": 138.59 + x * D, "lat": -34.92 + y * D, "kind": kind,
+            "entrance": ent, "steps": False, "room": room_}
+
+
+def edge(a, b, kind="walk", sf=True):
+    return {"a": a, "b": b, "dist": 5.0, "time": 4.0, "cost": 9.0, "kind": kind, "step_free": sf}
+
+
+rooms = [room("1", "T1-01", "OFFICE", 0, 0, 2, 2), room("1", "T1-02", "STORE", 2, 0, 3, 2, tier=2), room("1", None, "", 0, 2, 3, 3, "unnamed", 0),
+         room("1", "T1-LIFT", "LIFT 1", 3, 0, 4, 1, "lift", 0), room("2", "T2-01", "MEETING", 0, 0, 2, 2),
+         room("2M", "T2M-01", "MEZZ", 0, 0, 1, 1), room("2", "T2-LIFT", "LIFT 1", 3, 0, 4, 1, "lift", 0)]
+nodes = [node(0, "1", 1, 1, "room", "1:T1-01"), node(1, "1", 1, 2, "opening", "1:T1-01"), node(2, "1", 1, 2.5, "room", None),
+         node(3, "1", 1, 3, "entrance", None, True), node(4, "1", 3.5, 0.5, "room", "1:T1-LIFT"), node(5, "2", 3.5, 0.5, "room", "2:T2-LIFT"),
+         node(6, "2", 1, 1, "room", "2:T2-01"), node(7, "2M", 0.5, 0.5, "room", "2M:T2M-01")]
+edges = [edge(0, 1), edge(1, 2), edge(2, 3), edge(2, 4, sf=False), edge(4, 5, "lift"), edge(5, 6), edge(6, 7)]
+model = {"graph": {"nodes": nodes, "edges": edges}, "rooms": {"features": rooms}, "walls": {"features": [
+    {"type": "Feature", "properties": {"level": "1"}, "geometry": {"type": "LineString", "coordinates": [[138.59, -34.92], [138.5902, -34.92]]}}]},
+    "index": {"name": "Test", "storey_height_m": 3.8, "levels": [{"level": "1", "z_base": 10.0}, {"level": "2", "z_base": 13.8}, {"level": "2M", "z_base": 12.0}]}}
+g, rj, wj, e = im.convert("T", "Test", model)
+ids = [f["properties"]["room_id"] for f in rj["features"]]
+check("mezzanine level dropped; unnamed space gets an id; tier 2 generic", len(rj["features"]) == 6 and "T1-U01" in ids
+      and sum(1 for f in rj["features"] if f["properties"]["room_id"] == "" and f["properties"]["tier"] == 2) == 1, str(ids))
+check("graph: 7 nodes on levels 1-2, lift connector, entrance, steps edge", len(g["nodes"]) == 7 and g["connectors"]["lift"] == "lift"
+      and g["entrances"] == [3] and any(x[4] == "steps" for x in g["edges"]) and any(x[4] == "lift" for x in g["edges"]))
+check("room index holds tier-1 rooms only; the unnamed room node is found by position", "T1-02" not in g["rooms"] and "T1-01" in g["rooms"]
+      and "T1-U01" in g["rooms"], str(sorted(g["rooms"])))
+check("search: named tier-1 rooms reachable from the entrance", sorted(s["id"] for s in e["search"]) == ["T1-01", "T1-LIFT", "T2-01", "T2-LIFT"],
+      str(sorted(s["id"] for s in e["search"])))
+check("walls: line -> polygon per level", len(wj["features"]) == 1 and wj["features"][0]["geometry"]["type"] in ("Polygon", "MultiPolygon"))
+check("index entry: levels 1-2 with z", [(l["level"], l["z_floor_m_ahd"]) for l in e["levels"]] == [(1, 10.0), (2, 13.8)])
+
+ok = {"a_location": {"ok": 10, "of": 11}, "b_doors": {"joined": 18, "total": 20, "same_room": 1}, "c_reach": {"tier1": 9, "with_door": 9, "reach_std": 8, "reach_stepfree": 9},
+      "d_geometry": {"overlap_m2": 0, "coverage_pct": 97}}
+bad = {"a_location": {"ok": 8, "of": 11}, "b_doors": {"joined": 10, "total": 20, "same_room": 5, "pct": 50}, "c_reach": {"tier1": 9, "with_door": 9, "reach_std": 5, "reach_stepfree": 5},
+       "d_geometry": {"overlap_m2": 0, "coverage_pct": 90}}
+r = im.gate({"1": ok, "2": bad, "2M": bad}, 3)
+check("gate: single exceptions per level pass; failures listed; mezzanine ignored", r["1"] == [] and len(r["2"]) == 4 and "2M" not in r, str(r))
+check("gate: no entrance fails the building", im.gate({"1": ok}, 0)["all"] == ["no entrance in the model"])
+
+print(f"import_models tests: {'all passed' if not FAILS else f'{len(FAILS)} failed'}")
+sys.exit(1 if FAILS else 0)
