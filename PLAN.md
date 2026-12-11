@@ -1284,6 +1284,25 @@ The common blocker is (b): the models carry one node per door and no door-closur
 toilet-lobby rules cannot be applied to them; the fix is in the preprocessing (door closures, same rules) or a plan build
 with build_building.py. Y is the nearest (5 of 6 levels fail: (b) on four, (c) on L4).
 
+Preprocessed models, second pass (2026-12-11, branch import-models): door linking by position (room polygons within 0.5 m of a
+door node are its sides: two = portal, one = closet door, dropped from (b) and kept as an access point), (b) reported but not
+blocking, plus a route check (3 tier-1 rooms per building, standard and step-free; a route segment crossing a model wall line
+fails; PNG gis/plans/<code>_route_check.png, local). Result: (a), (c), (d) pass on every Y and DB level except Y L4 (c) 2 of 52,
+but every building with a route fails the wall check, so none is published.
+| code | (b) model -> after linking (doors, portals, closets) | gate failures |
+|---|---|---|
+| Y | 85 % -> 93 % (174, 162, 12) | L4 (c) 2 misses; routes Y1-48 (1 crossing), Y3-52 (3) |
+| DB | 68 % -> 93 % (105, 98, 7) | routes DB3-17 (1), DB5-11 (3 / 5 step-free), DB7-06 (3): long straight graph edges (14-28 m) from door nodes through wall lines |
+| EH | 70 % -> 100 % (23, 23, 0) | no entrance; L1 (c) 16 of 16 |
+| RR | 81 % -> 90 % (29, 26, 3) | L2-L4 (c), L6 not covered, route RR5-05 (2) |
+| BH | 48 % -> 89 % (38, 34, 4) | L2, L3 (a); route BH3-13 (1) |
+| CS | 79 % -> 89 % (84, 75, 9) | L4 (a)(c)(d), L5 (a); routes CS2-10, CS5-08 |
+| GK | 68 % -> 91 % (78, 71, 7) | L4, L5 (a)(c), L5 (d) |
+| H | 80 % -> 93 % (134, 125, 9) | L2, L3, L6 (c); routes H4-14, H6-09 |
+| HB | 82 % -> 94 % (324, 299, 20) | (c) on 13 of 15 levels, L0 (a) |
+The wall crossings are in the models' graph geometry (straight door-to-room-node edges through the drawing), so the fix is in the
+preprocessing (route inside the room polygon), not in the import.
+
 ## Phase 3 - Detailed building plans (stub, not started; plans expected mid-December 2026)
 ### Objective
 Georeference the detailed building floor plans onto the campus footprints

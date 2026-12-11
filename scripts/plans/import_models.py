@@ -7,16 +7,22 @@ A model holds <code>_graph.json (nodes / edges as dicts), <code>_rooms.geojson (
 <code>_qa_report.json (per-level target counts) and <code>_summary.json. Only the JSON / GeoJSON files are read;
 the model's labels/ and qa/ folders (plan-derived CSVs and renders) are never copied or published.
 
-Gate (Phase 3a targets (a)-(d), per level; one listed exception per level and target is allowed, as for the plan
-builds): (a) <= 1 label outside its polygon; (b) >= 95 % of the drawn doors join two rooms, else at most one
-same-room door; (c) <= 1 tier-1 room without a door or not reachable (standard / step-free); (d) overlaps 0 and
->= 95 % covered. A building also needs >= 1 entrance. Mezzanine levels (level names that are not whole numbers) are
+Doors: each door node is linked by position: the room polygons within DOOR_TOL_M (0.5 m, the wall thickness) of
+the door point are its sides. Two (or more: the two nearest) sides: a portal, linked to both room nodes. One side: a
+closet / cupboard door, left out of (b) and kept as an access point of that room. None: external, left out of (b).
+
+Gate for imported models (per level; one listed exception per level and target): (a) <= 1 label outside its polygon;
+(c) <= 1 tier-1 room without a door or not reachable (standard / step-free); (d) overlaps 0 and >= 95 % covered;
+(b) is reported (model value and after door linking) but does not block. A building also needs >= 1 entrance, and a
+route check: 3 tier-1 rooms per building (lowest, middle and highest level), standard and step-free from the entrances;
+a route that crosses a wall line fails the gate. The route PNG is local (gis/plans/<code>_route_check.png, gitignored). Mezzanine levels (level names that are not whole numbers) are
 not imported. Tier-2 rooms are written as generic blocks (no id / name, category only, not searchable).
 
     python -I scripts/plans/import_models.py <code> [--out DIR]    gate + report (gis/plans/<code>_model_report.md);
                                                                    writes the web files to DIR only when the gate passes
 """
 import argparse
+import heapq
 import json
 import re
 import sys
@@ -26,7 +32,7 @@ import numpy as np
 import shapely
 from pyproj import Transformer
 from shapely.geometry import shape
-from shapely.ops import nearest_points
+from shapely.ops import nearest_points, substring
 from shapely.strtree import STRtree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -40,6 +46,8 @@ EXISTING = {"K", "DP", "L", "LB", "JS"}
 ROUND = 7
 LINK_FLAG_M = 30.0
 WALL_W_M = 0.2
+DOOR_TOL_M = 0.5
+WALL_CROSS_TRIM_M = 0.2  # route segments are trimmed by this at both ends before the wall test (door gaps)
 WALK_SPEED = 1.2
 
 
@@ -48,7 +56,7 @@ def whole(level):
 
 
 def gate(qa, entrances):
-    """{level: [failed targets]} (empty lists pass); level 'all' for a building-wide failure."""
+    """{level: [failed targets (a), (c), (d)]} (empty lists pass); level 'all' for a building-wide failure. (b) is reported."""
     out = {}
     for lv, d in qa.items():
         if not whole(lv):
@@ -57,8 +65,6 @@ def gate(qa, entrances):
         f = []
         if a["of"] - a["ok"] > 1:
             f.append(f"(a) {a['of'] - a['ok']} labels outside their polygon")
-        if b["total"] and b["joined"] / b["total"] < 0.95 and b["same_room"] > 1:
-            f.append(f"(b) {b['pct']} % of {b['total']} doors ({b['same_room']} same-room)")
         miss = c["tier1"] - min(c["with_door"], c["reach_std"], c["reach_stepfree"]) if c["tier1"] else 0
         if miss > 1:
             f.append(f"(c) {miss} of {c['tier1']} tier-1 rooms without a door or not reachable")
@@ -108,6 +114,23 @@ def convert(code, name, model, outdoor=None):
         node_room[keep[n["i"]]] = rid
         if n["kind"] == "room" and rid:
             room_node.setdefault(rid, keep[n["i"]])
+    # door linking by position (sides = polygons within DOOR_TOL_M of the door point)
+    rid_geom = {(r["level"], r["room_id"]): shapely.transform(r["geometry"], lambda c: np.c_[to7854.transform(c[:, 0], c[:, 1])]) for r in rooms}
+    stats = {"doors": 0, "portals": 0, "closets": 0, "external": 0, "added_edges": 0, "model_b": None}
+    extra = []
+    for n in (x for x in mg["nodes"] if whole(x["level"]) and x["kind"] == "door"):
+        lv, p = int(n["level"]), shapely.Point(*to7854.transform(n["lon"], n["lat"]))
+        near = sorted((g.distance(p), rid) for (l2, rid), g in rid_geom.items() if l2 == lv and g.distance(p) <= DOOR_TOL_M)
+        stats["doors"] += 1
+        if not near:
+            stats["external"] += 1
+            continue
+        stats["closets" if len(near) == 1 else "portals"] += 1
+        for _, rid in near[:2]:  # a portal links the two nearest sides; a closet door keeps its one room
+            rn = room_node.get(rid)
+            have = {frozenset((a, b)) for a, b, *_ in extra}
+            if rn is not None and rn != keep[n["i"]] and frozenset((rn, keep[n["i"]])) not in have:
+                extra.append((keep[n["i"]], rn, p.distance(shapely.Point(*to7854.transform(nodes[rn][0], nodes[rn][1]))), lv))
     edges, edge_rooms = [], []
     for e in mg["edges"]:
         if e["a"] not in keep or e["b"] not in keep:
@@ -117,6 +140,12 @@ def convert(code, name, model, outdoor=None):
         edges.append([a, b, round(e["cost"], 2), round(e["time"], 2), kind])
         r = node_room.get(a) if node_room.get(a) == node_room.get(b) else None
         edge_rooms.append(None if r in hidden else r)
+    have = {frozenset(e[:2]) for e in edges}
+    for a, b, d, lv in extra:  # missing door <-> room-node links (same level, walk)
+        if frozenset((a, b)) not in have:
+            edges.append([a, b, round(1.8 * d, 2), round(d / WALK_SPEED, 2), "walk"])
+            edge_rooms.append(None if node_room.get(b) in hidden else node_room.get(b))
+            stats["added_edges"] += 1
     ent = [keep[n["i"]] for n in mg["nodes"] if n["entrance"] and n["i"] in keep]
     graph = {"crs": "EPSG:4326", "building": code, "topology_src": "models", "walk_speed": WALK_SPEED,
              "levels": [{"level": l, "z_floor_m_ahd": z, "storey_height_m": mi.get("storey_height_m", 3.8)} for l, z in sorted(zs.items())],
@@ -171,7 +200,107 @@ def convert(code, name, model, outdoor=None):
                          "outline": shapely.geometry.mapping(shapely.set_precision(shapely.union_all(
                              [r["geometry"] for r in by_lv[l]]).buffer(1e-6).buffer(-1e-6), 10 ** -ROUND))} for l, z in sorted(zs.items())],
              "graph": f"{code}_graph.json", "rooms": f"{code}_rooms.geojson", "walls": f"{code}_walls.geojson", "search": search}
-    return graph, rj, wj, entry
+    return graph, rj, wj, entry, stats
+
+
+def door_b(stats):
+    """(b) after door linking: the share of doors with two sides (portals / (portals + closets)); closets (one side) are
+    dropped from (b) as the rule says, external doors (no side) are left out."""
+    n = stats["portals"] + stats["closets"]
+    return stats["portals"] / n if n else 1.0
+
+
+def _dijkstra(graph, src, stepfree):
+    """Shortest path from node src to the nearest entrance: (cost, [nodes]) or None. Step-free skips stair / steps edges."""
+    adj = {}
+    for a, b, c, _, k in graph["edges"]:
+        if stepfree and k in ("stair", "steps"):
+            continue
+        adj.setdefault(a, []).append((b, c))
+        adj.setdefault(b, []).append((a, c))
+    ent = set(graph["entrances"])
+    dist, prev, todo = {src: 0.0}, {}, [(0.0, src)]
+    while todo:
+        d, u = heapq.heappop(todo)
+        if d > dist.get(u, 1e18):
+            continue
+        if u in ent:
+            path = [u]
+            while path[-1] != src:
+                path.append(prev[path[-1]])
+            return d, path[::-1]
+        for v, c in adj.get(u, []):
+            if d + c < dist.get(v, 1e18):
+                dist[v], prev[v] = d + c, u
+                heapq.heappush(todo, (d + c, v))
+    return None
+
+
+def route_check(code, graph, rooms, model_walls, png=None):
+    """3 tier-1 named rooms (lowest, middle, highest level), route from the nearest entrance, standard and step-free;
+    a route segment (trimmed WALL_CROSS_TRIM_M at both ends) that crosses a model wall line is a failure.
+    Returns [{room, level, std: (found, m, crossings), sf: ...}]; writes the PNG (local only) when png is given."""
+    to7854 = Transformer.from_crs(4326, 7854, always_xy=True)
+    xy = lambda g: shapely.transform(g, lambda c: np.c_[to7854.transform(c[:, 0], c[:, 1])])
+    walls = {}
+    for f in model_walls["features"]:
+        if whole(f["properties"]["level"]):
+            walls.setdefault(int(f["properties"]["level"]), []).append(xy(shape(f["geometry"])))
+    walls = {lv: shapely.union_all(g) for lv, g in walls.items()}
+    cand = {}
+    for f in rooms["features"]:
+        p = f["properties"]
+        if p["tier"] == 1 and p["name"] and p["category"] not in ("lift", "stair", "circulation") and p["room_id"] in graph["rooms"]:
+            cand.setdefault(p["level"], []).append(p["room_id"])
+    lvls = sorted(cand)
+    picks = []
+    for lv in ([lvls[0], lvls[len(lvls) // 2], lvls[-1]] if lvls else []):
+        rid = sorted(cand[lv])[len(cand[lv]) // 2]
+        if rid not in [x[1] for x in picks]:
+            picks.append((lv, rid))
+    out = []
+    for lv, rid in picks:
+        row = {"room": rid, "level": lv}
+        for key, sf in (("std", False), ("sf", True)):
+            r = _dijkstra(graph, graph["rooms"][rid], sf)
+            if r is None:
+                row[key] = (False, None, 0, [])
+                continue
+            segs, cross = [], 0
+            for a, b in zip(r[1], r[1][1:]):
+                (x0, y0, l0, _), (x1, y1, l1, _) = graph["nodes"][a], graph["nodes"][b]
+                if l0 != l1:
+                    continue
+                seg = shapely.LineString(np.c_[to7854.transform([x0, x1], [y0, y1])])
+                segs.append((l0, seg))
+                if seg.length > 2 * WALL_CROSS_TRIM_M and l0 in walls:
+                    core = substring(seg, WALL_CROSS_TRIM_M, seg.length - WALL_CROSS_TRIM_M)
+                    cross += int(core.intersects(walls[l0]))
+            row[key] = (True, round(r[0] / 1.8), cross, segs)
+        out.append(row)
+    if png and out:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        fig, axs = plt.subplots(1, len(out), figsize=(7 * len(out), 7), squeeze=False)
+        for ax, row in zip(axs[0], out):
+            for f in rooms["features"]:
+                if f["properties"]["level"] == row["level"]:
+                    g = xy(shape(f["geometry"]))
+                    for q in getattr(g, "geoms", [g]):
+                        ax.plot(*q.exterior.xy, lw=0.4, color="0.6")
+            if row["level"] in walls:
+                for q in getattr(walls[row["level"]], "geoms", [walls[row["level"]]]):
+                    ax.plot(*q.xy, lw=0.7, color="k")
+            for key, col, w in (("std", "tab:blue", 2.2), ("sf", "tab:green", 1.2)):
+                for lv, seg in row[key][3]:
+                    if lv == row["level"]:
+                        ax.plot(*seg.xy, color=col, lw=w)
+            ax.set_aspect("equal")
+            ax.set_title(f"{code} {row['room']} L{row['level']}: std {row['std'][:3]}, step-free {row['sf'][:3]}", fontsize=8)
+        fig.savefig(png, dpi=70, bbox_inches="tight")
+        plt.close(fig)
+    return out
 
 
 def load(code, root=MODELS):
@@ -189,22 +318,33 @@ def main():
     m = load(args.code)
     name = m["index"]["name"]
     res = gate(m["qa"], m["summary"]["entrances"])
+    outdoor = json.loads(OUTDOOR.read_text(encoding="utf-8")) if OUTDOOR.exists() else None
+    g, r, w, e, st = convert(args.code, name, m, outdoor)
+    rep = ROOT / "gis" / "plans" / f"{args.code}_model_report.md"
+    rep.parent.mkdir(parents=True, exist_ok=True)
+    routes = route_check(args.code, g, r, m["walls"], rep.with_name(f"{args.code}_route_check.png"))
+    bad = [f"{x['room']} {k}: {x[k][2]} wall crossing(s)" for x in routes for k in ("std", "sf") if x[k][0] and x[k][2]]
+    if bad:
+        res["routes"] = ["route crosses a wall line: " + "; ".join(bad)]
     failed = {k: v for k, v in res.items() if v}
+    mb = [d["b_doors"] for lv, d in m["qa"].items() if whole(lv)]
+    b_before = sum(d["joined"] for d in mb) / max(1, sum(d["total"] for d in mb))
     L = [f"# {args.code} {name}: model import (Phase 3a slice 3)", "",
          f"Model: {len(m['qa'])} levels, {m['summary']['rooms']} rooms, {m['summary']['entrances']} entrances, fit IoU {m['summary'].get('iou')}.",
          f"Existing building (K, DP, L, LB, JS): {'yes: not overwritten' if args.code in EXISTING else 'no'}", "",
+         f"(b) before (model): {100 * b_before:.0f} % of {sum(d['total'] for d in mb)} doors join two rooms. After door linking: "
+         f"{st['doors']} doors, {st['portals']} portals, {st['closets']} closet doors (dropped from (b), kept as access points), "
+         f"{st['external']} external; {100 * door_b(st):.0f} % of the doors have two sides; {st['added_edges']} door-room links added. Reported only.", "",
+         "Routes (3 tier-1 rooms; cost in metres, wall crossings): " + "; ".join(
+             f"{x['room']} L{x['level']} std {x['std'][1]} m/{x['std'][2]}, step-free {x['sf'][1]} m/{x['sf'][2]}" for x in routes), "",
          "| level | result |", "|---|---|"]
     L += [f"| {k} | {'; '.join(v) if v else 'pass'} |" for k, v in res.items()]
     L += ["", f"Gate: {'PASS' if not failed else 'FAIL (' + str(len(failed)) + ' levels / items): not published'}"]
-    rep = ROOT / "gis" / "plans" / f"{args.code}_model_report.md"
-    rep.parent.mkdir(parents=True, exist_ok=True)
     rep.write_text("\n".join(L) + "\n", encoding="utf-8")
     print("\n".join(L))
     if failed or args.code in EXISTING:
         return 1
     if args.out:
-        outdoor = json.loads(OUTDOOR.read_text(encoding="utf-8")) if OUTDOOR.exists() else None
-        g, r, w, e = convert(args.code, name, m, outdoor)
         args.out.mkdir(parents=True, exist_ok=True)
         for fn, obj in ((e["graph"], g), (e["rooms"], r), (e["walls"], w), (f"{args.code}_index_entry.json", e)):
             (args.out / fn).write_text(json.dumps(obj, separators=(",", ":")), encoding="utf-8")

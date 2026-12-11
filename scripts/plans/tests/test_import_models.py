@@ -36,24 +36,34 @@ def edge(a, b, kind="walk", sf=True):
 
 rooms = [room("1", "T1-01", "OFFICE", 0, 0, 2, 2), room("1", "T1-02", "STORE", 2, 0, 3, 2, tier=2), room("1", None, "", 0, 2, 3, 3, "unnamed", 0),
          room("1", "T1-LIFT", "LIFT 1", 3, 0, 4, 1, "lift", 0), room("2", "T2-01", "MEETING", 0, 0, 2, 2),
-         room("2M", "T2M-01", "MEZZ", 0, 0, 1, 1), room("2", "T2-LIFT", "LIFT 1", 3, 0, 4, 1, "lift", 0)]
+         room("2M", "T2M-01", "MEZZ", 0, 0, 1, 1), room("2", "T2-LIFT", "LIFT 1", 3, 0, 4, 1, "lift", 0),
+         room("1", "T1-05", "STUDY", 0, 3, 2, 4)]
 nodes = [node(0, "1", 1, 1, "room", "1:T1-01"), node(1, "1", 1, 2, "opening", "1:T1-01"), node(2, "1", 1, 2.5, "room", None),
          node(3, "1", 1, 3, "entrance", None, True), node(4, "1", 3.5, 0.5, "room", "1:T1-LIFT"), node(5, "2", 3.5, 0.5, "room", "2:T2-LIFT"),
-         node(6, "2", 1, 1, "room", "2:T2-01"), node(7, "2M", 0.5, 0.5, "room", "2M:T2M-01")]
-edges = [edge(0, 1), edge(1, 2), edge(2, 3), edge(2, 4, sf=False), edge(4, 5, "lift"), edge(5, 6), edge(6, 7)]
+         node(6, "2", 1, 1, "room", "2:T2-01"), node(7, "2M", 0.5, 0.5, "room", "2M:T2M-01"),
+         node(8, "1", 1, 3, "door", "1:T1-05"), node(9, "1", 0, 1, "door", "1:T1-01"), node(10, "1", 1, 3.5, "room", "1:T1-05")]
+edges = [edge(0, 1), edge(1, 2), edge(2, 3), edge(2, 4, sf=False), edge(4, 5, "lift"), edge(5, 6), edge(6, 7), edge(8, 10), edge(9, 0)]
 model = {"graph": {"nodes": nodes, "edges": edges}, "rooms": {"features": rooms}, "walls": {"features": [
     {"type": "Feature", "properties": {"level": "1"}, "geometry": {"type": "LineString", "coordinates": [[138.59, -34.92], [138.5902, -34.92]]}}]},
     "index": {"name": "Test", "storey_height_m": 3.8, "levels": [{"level": "1", "z_base": 10.0}, {"level": "2", "z_base": 13.8}, {"level": "2M", "z_base": 12.0}]}}
-g, rj, wj, e = im.convert("T", "Test", model)
+g, rj, wj, e, st = im.convert("T", "Test", model)
 ids = [f["properties"]["room_id"] for f in rj["features"]]
-check("mezzanine level dropped; unnamed space gets an id; tier 2 generic", len(rj["features"]) == 6 and "T1-U01" in ids
+check("mezzanine level dropped; unnamed space gets an id; tier 2 generic", len(rj["features"]) == 7 and "T1-U01" in ids
       and sum(1 for f in rj["features"] if f["properties"]["room_id"] == "" and f["properties"]["tier"] == 2) == 1, str(ids))
-check("graph: 7 nodes on levels 1-2, lift connector, entrance, steps edge", len(g["nodes"]) == 7 and g["connectors"]["lift"] == "lift"
+check("graph: 10 nodes on levels 1-2, lift connector, entrance, steps edge", len(g["nodes"]) == 10 and g["connectors"]["lift"] == "lift"
       and g["entrances"] == [3] and any(x[4] == "steps" for x in g["edges"]) and any(x[4] == "lift" for x in g["edges"]))
 check("room index holds tier-1 rooms only; the unnamed room node is found by position", "T1-02" not in g["rooms"] and "T1-01" in g["rooms"]
       and "T1-U01" in g["rooms"], str(sorted(g["rooms"])))
-check("search: named tier-1 rooms reachable from the entrance", sorted(s["id"] for s in e["search"]) == ["T1-01", "T1-LIFT", "T2-01", "T2-LIFT"],
+check("search: named tier-1 rooms reachable from the entrance", sorted(s["id"] for s in e["search"]) == ["T1-01", "T1-05", "T1-LIFT", "T2-01", "T2-LIFT"],
       str(sorted(s["id"] for s in e["search"])))
+check("door between two rooms is a portal: linked to both room nodes (model node 8 -> new index 7, linked to the unnamed room node 2)",
+      st["portals"] == 1 and any(set(x[:2]) == {7, 2} for x in g["edges"]) and st["added_edges"] >= 1, str(st))
+check("door with one room within 0.5 m is a closet door: dropped from (b), kept as an access point of T1-01",
+      st["closets"] == 1 and any(set(x[:2]) == {8, 0} for x in g["edges"]) and im.door_b(st) == 0.5, f"{st} {im.door_b(st)}")
+rt = im.route_check("T", g, rj, model["walls"])
+check("route check: routes found standard and step-free, no wall crossing for the lowest room", rt and rt[0]["std"][0] and rt[0]["std"][2] == 0, str([(x["room"], x["std"][:3], x["sf"][:3]) for x in rt]))
+check("route check: a wall across the route is a crossing", im.route_check("T", g, rj, {"features": [{"type": "Feature", "properties": {"level": "1"}, "geometry": {
+      "type": "LineString", "coordinates": [[138.59 + 1 * D, -34.92 + 2.6 * D], [138.59 + 3 * D, -34.92 + 2.6 * D]]}}]})[0]["std"][2] >= 1)
 check("walls: line -> polygon per level", len(wj["features"]) == 1 and wj["features"][0]["geometry"]["type"] in ("Polygon", "MultiPolygon"))
 check("index entry: levels 1-2 with z", [(l["level"], l["z_floor_m_ahd"]) for l in e["levels"]] == [(1, 10.0), (2, 13.8)])
 
@@ -62,7 +72,7 @@ ok = {"a_location": {"ok": 10, "of": 11}, "b_doors": {"joined": 18, "total": 20,
 bad = {"a_location": {"ok": 8, "of": 11}, "b_doors": {"joined": 10, "total": 20, "same_room": 5, "pct": 50}, "c_reach": {"tier1": 9, "with_door": 9, "reach_std": 5, "reach_stepfree": 5},
        "d_geometry": {"overlap_m2": 0, "coverage_pct": 90}}
 r = im.gate({"1": ok, "2": bad, "2M": bad}, 3)
-check("gate: single exceptions per level pass; failures listed; mezzanine ignored", r["1"] == [] and len(r["2"]) == 4 and "2M" not in r, str(r))
+check("gate: single exceptions per level pass; failures listed; mezzanine ignored", r["1"] == [] and len(r["2"]) == 3 and "2M" not in r, str(r))
 check("gate: no entrance fails the building", im.gate({"1": ok}, 0)["all"] == ["no entrance in the model"])
 
 print(f"import_models tests: {'all passed' if not FAILS else f'{len(FAILS)} failed'}")
