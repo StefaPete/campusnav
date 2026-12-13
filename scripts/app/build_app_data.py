@@ -679,7 +679,8 @@ def campuses(cfg, R):
               "| campus | footprint | action | area m2 | kept m2 | overlapped |", "|---|---|---|---|---|---|"]
         L += [f"| {k} | {c['src_id']} | {c['action']} | {c['area_m2']} | {c['kept_m2']} | {c['against']} |"
               for k, v in bs.items() for c in v.get("public", {}).get("overlap_fix", [])]
-    doc = {"default": cfg["default_campus"], "min_zoom_extra_levels": cfg["min_zoom_extra_levels"], "campuses": out,
+    doc = {"default": cfg["default_campus"], "min_zoom_extra_levels": cfg["min_zoom_extra_levels"],
+           "floor_gap_m": cfg["floor_gap_m"], "campuses": out,
            "attribution": {"basemap": "© OpenStreetMap contributors, Protomaps",
                            "terrain": "Elevation: ELVIS / Geoscience Australia; © Government of South Australia (DEW / Location SA)"}}
     (cfg["data_dir"] / "campuses.json").write_text(json.dumps(doc, indent=1, ensure_ascii=False), encoding="utf-8")

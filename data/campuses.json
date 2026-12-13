@@ -1,6 +1,7 @@
 {
  "default": "MAWSON_LAKES",
  "min_zoom_extra_levels": 2.0,
+ "floor_gap_m": 6.0,
  "campuses": [
   {
    "id": "CITY_EAST",

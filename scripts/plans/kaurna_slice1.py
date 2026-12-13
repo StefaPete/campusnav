@@ -156,6 +156,8 @@ def configure(cfg):
              OUT=Path(cfg["out"]), ENTRY_ACCESS={k: tuple(v) for k, v in (cfg.get("entry_access") or {}).items()},
              OPEN_STAIRS=set(cfg.get("open_stairs", [])), TARGET_EXCEPTIONS=dict(cfg.get("exceptions") or {}),
              FACADE_BUF=float(cfg.get("facade_buf", 0.8)), MIN_STEPS=int(cfg.get("min_steps", 4)), ID_RE=re.compile(rf"^{re.escape(code)}\d+-[0-9A-Z]+$"), ROLE="build")
+    if cfg.get("footprint"):  # a building outside the AU footprint file (e.g. an OSM way): gpkg, layer buildings, bldg_no
+        g["FOOTPRINT"] = Path(cfg["footprint"])
     if cfg.get("wall_widths"):
         g["L02_WALL_WIDTHS"] = set(cfg["wall_widths"])
     o = g["OUT"]
