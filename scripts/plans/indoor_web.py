@@ -119,9 +119,14 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     keep = set()
     entries = []
+    old = json.loads((OUT / "index.json").read_text()) if (OUT / "index.json").exists() else {"buildings": []}
+    models = [b for b in old["buildings"] if b.get("topology_src") == "models"]  # imported models (import_models.py --publish)
     for code, folder, name in BUILDINGS:
         entries.append(export(code, folder, name))
         keep |= {entries[-1][k] for k in ("graph", "rooms", "walls", "overlay") if k in entries[-1]}
+    for b in models:
+        entries.append(b)
+        keep |= {b[k] for k in ("graph", "rooms", "walls", "overlay") if k in b}
     index = {"note": "plan-derived (Building Records PDFs), schematic: location and topology, not survey",
              "buildings": entries}
     (OUT / "index.json").write_text(json.dumps(index, separators=(",", ":")))

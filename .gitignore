@@ -78,3 +78,6 @@ gis/plans/
 # app data only, tier-2 rooms as generic blocks; never the PDFs, renders or plan-sheet coordinates)
 data/campus/*/indoor/
 !data/campus/CITY_WEST/indoor/
+
+# preprocessed building models (plan-derived: label CSVs, QA renders): local only
+data/building_models_json/
