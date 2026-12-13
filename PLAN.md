@@ -1444,3 +1444,4 @@ TASK SUMMARY / FILES CHANGED (created, modified, deleted) / VERIFICATION
 (commands run, passed, failed, not run) / DATA SAFETY (original data changed?
 external uploads?) / KNOWN ISSUES / HOW TO RUN / STATUS (criteria met:
 yes / partly / no)
+BE (2026-12-14): gate PASS (1 level, 34 rooms, 5 entrances, rebuilt graph 1733 edges, route BE1-07 clean); published. Footprint fit IoU is only 0.258 (location is approximate). CC passes the gate too (1 level, 55 rooms, 7 entrances, IoU 0.549). 7B AU EM HC HH LS N PH WL EH RR BH CS GK H HB fail the gate (levels/items: 7B 1, AU 5, EM 5, HC 2, HH 4, LS 3, N 3, PH 4, WL 6, EH 5, RR 5, BH 6, CS 4, GK 3, H 4, HB 16): not published.
