@@ -449,17 +449,149 @@ def load(code, root=MODELS):
             "qa": rd("qa_report.json")["qa"], "summary": rd("summary.json")}
 
 
+def fit_model(m, code, only=None, scale=1.0, tol=0.25, radius=150.0):
+    """Georeference check: rigid fit (fit_plan.fit, scale fixed unless `scale`) of the model's largest level outline to the
+    footprint (AU buildings.geojson + OSM_CW) within `radius` m whose area is within +-tol of it, best IoU after the fit.
+    Transforms rooms, walls and graph nodes of `m` in place. Returns info: footprint, iou_before, iou, median_m, rotation, shift."""
+    import geopandas as gpd
+    import pandas as pd
+    import shapely
+    from pyproj import Transformer
+    from shapely import affinity
+    from shapely.ops import unary_union
+    import fit_plan as FP
+    osm = gpd.read_file(ROOT / "data" / "OSM_CW.gpkg", layer="multipolygons", fid_as_index=True)
+    osm = osm[osm.building.notna()].reset_index()
+    osm = gpd.GeoDataFrame({"label": [f"OSM:{f}:{n or ''}" for f, n in zip(osm["fid"], osm["name"])], "geometry": osm.geometry}, crs=4326)
+    au = gpd.read_file(ROOT / "data" / "campus" / "CITY_WEST" / "buildings.geojson")
+    au = gpd.GeoDataFrame({"label": [f"AU:{b}" for b in au["bldg_no"]], "geometry": au.geometry}, crs=4326)
+    fps = pd.concat([osm, au]).set_crs(4326).to_crs(7854)
+    rooms = gpd.GeoDataFrame.from_features(m["rooms"]["features"], crs=4326).to_crs(7854)
+    rooms["lv"] = rooms["level"].astype(str)
+    outl = {k: unary_union(g.geometry.buffer(0.3)).buffer(-0.3) for k, g in rooms.groupby("lv")}
+    best = None
+    for lv_, o_ in outl.items():  # any level may carry the footprint-sized outline (podium vs tower): best fit wins
+        o_ = max(o_.geoms, key=lambda g: g.area) if o_.geom_type != "Polygon" else o_
+        if o_.is_empty or o_.area < 30:
+            continue
+        o_ = shapely.Polygon(o_.exterior)
+        om = affinity.scale(o_, scale, scale, origin=o_.centroid) if scale != 1 else o_
+        for _, r in fps[fps.distance(om.centroid) < radius].iterrows():
+            if only and only not in r["label"]:
+                continue
+            g = r.geometry if r.geometry.geom_type == "Polygon" else max(r.geometry.geoms, key=lambda x: x.area)
+            if not only and not 1 - tol <= om.area / g.area <= 1 + tol:
+                continue
+            a = FP.fit(om, g)
+            res = FP.residuals(FP.apply_anchor(om, a), g)
+            if best is None or res["iou"] > best[0]["iou"]:
+                best = (res, a, r["label"], om.intersection(g).area / om.union(g).area, lv_, o_)
+    if best is None:
+        return None
+    res, a, label, iou0, lv, o = best
+    to_m, to_ll = Transformer.from_crs(4326, 7854, always_xy=True), Transformer.from_crs(7854, 4326, always_xy=True)
+    ctr = o.centroid
+
+    def xf(lon, lat):
+        x, y = to_m.transform(lon, lat)
+        if scale != 1:
+            x, y = ctr.x + (x - ctr.x) * scale, ctr.y + (y - ctr.y) * scale
+        x, y = FP.transform_xy([[x, y]], a)[0]
+        return to_ll.transform(x, y)
+
+    def walk(c):
+        if isinstance(c[0], (int, float)):
+            lon, lat = xf(c[0], c[1])
+            return [round(lon, 8), round(lat, 8), *c[2:]]
+        return [walk(x) for x in c]
+    for key in ("rooms", "walls"):
+        for f in m[key]["features"]:
+            f["geometry"]["coordinates"] = walk(f["geometry"]["coordinates"])
+    for n in m["graph"]["nodes"]:
+        n["lon"], n["lat"] = (round(v, 8) for v in xf(n["lon"], n["lat"]))
+    return {"footprint": label, "iou_before": round(iou0, 3), "iou": res["iou"], "median_m": res["median_m"],
+            "rotation_deg": a["rotation_deg"], "shift_m": round((a["dx"] ** 2 + a["dy"] ** 2) ** 0.5, 2), "level": lv}
+
+
+def infer_doors(m, rc, graph_rooms):
+    """Inferred doors for tier-1 rooms that (c) finds unreachable (standard): a door node at the midpoint of the longest shared
+    edge with circulation (else with the largest tier-1 neighbour that is reachable), added to the model's nodes with
+    inferred = True. Returns the list of added doors {room_id, level, to, lon, lat}."""
+    from pyproj import Transformer
+    to_m, to_ll = Transformer.from_crs(4326, 7854, always_xy=True), Transformer.from_crs(7854, 4326, always_xy=True)
+    feats = {}
+    for f in m["rooms"]["features"]:
+        pr = f["properties"]
+        if not whole(pr["level"]):
+            continue
+        g = shapely.make_valid(shapely.transform(shape(f["geometry"]), lambda c: np.c_[to_m.transform(c[:, 0], c[:, 1])]))
+        if g.geom_type != "Polygon":
+            g = max((q for q in shapely.get_parts(g) if q.geom_type == "Polygon"), key=lambda q: q.area)
+        feats[(int(pr["level"]), pr["room_id"])] = (pr, g)
+    added, nxt = [], max(n["i"] for n in m["graph"]["nodes"]) + 1
+    for lv, (_, _, _, ids) in rc.items():
+        bad = {i for i in ids if "(step-free)" not in i}
+        for rid in sorted(bad):
+            if (int(lv), rid) not in feats:
+                continue
+            pr, g = feats[(int(lv), rid)]
+            best = {}
+            for (l2, r2), (p2, g2) in feats.items():
+                if l2 != int(lv) or r2 == rid or r2 in bad or r2 not in graph_rooms:
+                    continue
+                sh = g.boundary.intersection(g2.buffer(0.6))
+                if sh.is_empty or sh.length < 0.6:
+                    continue
+                key = (0 if p2["category"] == "circulation" else 1, -sh.length if p2["category"] == "circulation" else -g2.area)
+                if r2 not in best or key < best[r2][0]:
+                    best[r2] = (key, sh, g2)
+            if not best:
+                continue
+            r2 = min(best, key=lambda k: best[k][0])
+            _, sh, g2 = best[r2]
+            part = max(shapely.get_parts(sh), key=lambda q: q.length) if sh.geom_type.startswith("Multi") or sh.geom_type == "GeometryCollection" else sh
+            if part.geom_type != "LineString":
+                part = part.buffer(0.1).boundary if part.geom_type == "Polygon" else part
+            c = part.interpolate(0.5, normalized=True) if part.geom_type == "LineString" else part.centroid
+            q = nearest_points(c, g2)[1]
+            mid = shapely.Point((c.x + q.x) / 2, (c.y + q.y) / 2)
+            lon, lat = to_ll.transform(mid.x, mid.y)
+            m["graph"]["nodes"].append({"i": nxt, "level": str(lv), "z": 0, "lon": lon, "lat": lat, "kind": "door", "entrance": False,
+                                        "steps": False, "room": f"{lv}:{rid}", "inferred": True})
+            nxt += 1
+            added.append({"room_id": rid, "level": int(lv), "to": r2, "lon": round(lon, 7), "lat": round(lat, 7)})
+    return added
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("code")
     ap.add_argument("--out", type=Path, help="write the web files here when the gate passes")
     ap.add_argument("--publish", action="store_true", help="write into data/campus/CITY_WEST/indoor and merge the index.json entry (gate must pass)")
+    ap.add_argument("--fit", action="store_true", help="georeference check: rigid fit to a footprint (IoU >= 0.85, median <= 1 m or the gate fails)")
+    ap.add_argument("--infer", action="store_true", help="add inferred doors for tier-1 rooms (c) finds unreachable (up to 3 rounds); (c) is then judged on the rebuilt graph")
+    ap.add_argument("--fp", help="only footprints whose label contains this (e.g. AU:EH, OSM:747)")
+    ap.add_argument("--scale", type=float, default=1.0, help="sheet-scale factor applied before the fit")
     args = ap.parse_args()
     m = load(args.code)
+    fitinfo = fit_model(m, args.code, args.fp, args.scale) if args.fit else None
     name = m["index"]["name"]
     res = gate(m["qa"], m["summary"]["entrances"])
     outdoor = json.loads(OUTDOOR.read_text(encoding="utf-8")) if OUTDOOR.exists() else None
     g, r, w, e, st = convert(args.code, name, m, outdoor)
+    inferred = []
+    if args.infer:
+        for _ in range(3):
+            rc0 = reach_check(g, r, st["steps_entrances"])
+            new = infer_doors(m, rc0, g["rooms"])
+            if not new:
+                break
+            inferred += new
+            g, r, w, e, st = convert(args.code, name, m, outdoor)
+        if inferred:
+            g["inferred_doors"] = inferred
+        for lv in res:  # (c) from the model's own QA is stale once doors are inferred: the rebuilt graph decides
+            res[lv] = [x for x in res[lv] if not x.startswith("(c) ") or "rebuilt graph" in x]
     rep = ROOT / "gis" / "plans" / f"{args.code}_model_report.md"
     rep.parent.mkdir(parents=True, exist_ok=True)
     routes = route_check(args.code, g, r, m["walls"], rep.with_name(f"{args.code}_route_check.png"), st)
@@ -471,11 +603,21 @@ def main():
     for lv, (n_, ms, mf, ids) in rc.items():
         if max(ms, mf) > 1 and str(lv) in res:
             res[str(lv)].append(f"(c) rebuilt graph: {ms} not reachable, {mf} not step-free of {n_} ({', '.join(ids[:6])})")
+    if args.fit:
+        ok = fitinfo and fitinfo["iou"] >= 0.85 and fitinfo["median_m"] <= 1.0
+        res["georeference"] = [] if ok else [f"fit: {fitinfo}"]
+        ls = [l.get("length_m") or 0 for l in g.get("entrance_links", [])]
+        if ls and min(ls) > 15:  # decided 2026-12-14: at least one entrance within 15 m; the others are reported in the report
+            res["georeference"].append(f"no entrance within 15 m of a walk edge (nearest {min(ls)} m)")
+        fitinfo = dict(fitinfo or {}, entrance_links_m=sorted(ls))
     failed = {k: v for k, v in res.items() if v}
     mb = [d["b_doors"] for lv, d in m["qa"].items() if whole(lv)]
     b_before = sum(d["joined"] for d in mb) / max(1, sum(d["total"] for d in mb))
     L = [f"# {args.code} {name}: model import (Phase 3a slice 3)", "",
          f"Model: {len(m['qa'])} levels, {m['summary']['rooms']} rooms, {m['summary']['entrances']} entrances, fit IoU {m['summary'].get('iou')}.",
+         f"Georeference: {fitinfo}" if fitinfo else "Georeference: not checked",
+         f"Inferred doors (flag: inferred; longest shared edge with circulation, else the largest reachable tier-1 neighbour): {len(inferred)}"
+         + (" - " + "; ".join(f"{d['room_id']} -> {d['to']}" for d in inferred) if inferred else ""),
          f"Existing building (K, DP, L, LB, JS): {'yes: not overwritten' if args.code in EXISTING else 'no'}", "",
          f"(b) before (model): {100 * b_before:.0f} % of {sum(d['total'] for d in mb)} doors join two rooms. After door linking: "
          f"{st['doors']} doors, {st['portals']} portals, {st['closets']} closet doors (dropped from (b), kept as access points), "

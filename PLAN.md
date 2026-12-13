@@ -1460,3 +1460,18 @@ Georeference check (2026-12-14, first pass; scripts: scratch only). Rigid fit (f
 - Unfitted model vs own-code footprint IoU: DB 0.96, EH 0.97, H 0.94, AU 0.87, GK 0.90, LB 0.89, RR 0.86, LS 0.82, EM 0.81; BE 0.26 (model area 27 % of the footprint), CC 0.40 (186 %), 7B 0.32, HC 0.31, N 0.43.
 - BE and CC (live until now) cannot be fitted to a footprint of their own code at scale 1 (IoU < 0.85; the only better fits are other buildings or invented scale factors), so both are taken offline (removed from index.json and the data folder); published again only with a corrected model.
 - DB: fitted IoU 0.935, median 0.47 m (passes); the local render inspection and the other 15 models (fits and re-gate) are NOT done in this pass. Items 2 (Y doors) and 3 (S) of the same request are not started.
+
+Georeference check and inferred doors, second pass (2026-12-14; import_models.py --fit [--fp] [--scale] --infer). Fit = rigid (fit_plan.fit), best level outline vs AU / OSM_CW footprints within 150 m (area +-25 %); accept IoU >= 0.85, median <= 1 m, at least one entrance within 15 m of a walk edge (decided: the other entrance links are only reported); inferred doors = midpoint of the longest shared edge with circulation, else the largest reachable tier-1 neighbour, flagged `inferred_doors` in the graph and the report; (c) judged on the rebuilt graph. No building was published or republished in this pass; render inspection was not done (no building reached the acceptance numbers together with the gate).
+| code | footprint | IoU before -> after | median m | gate | live |
+|---|---|---|---|---|---|
+| DB | AU:DB | 0.962 -> 0.963 (L7) | 0.37 | (entrance link 34 m on one of 2; nearest 4.5 m) | yes, unchanged: the fit moves it 0.46 m, no visible gain |
+| EH | AU:EH | 0.97 -> 0.973 | 0.15 | fails: no entrance in the model, (c) 6 / 21 / 3 unreachable, routes | no |
+| H | AU:H | 0.944 -> 0.943 | 0.28 | fails: L3 / L6 step-free (c), route H6-09 (crossing, no step-free route); 4 doors inferred fixed L2, L4, L5 | no |
+| GK | AU:GK | 0.926 -> 0.927 | 0.28 | fails: (a) 6 / 7 labels outside on L4 / L5, L5 (d) coverage 87.6 %, (c) 2 left; 9 doors inferred | no |
+| AU | AU (no code) | 0.0 -> 0.942 (model 105 m off) | 0.36 | fails: no entrance, (a) / (d) / (c) on all levels | no |
+| RR | AU:RR | 0.863 -> 0.881 | 0.62 | fails: L3 / L4 (c) 8 / 11 unreachable after 1 inferred door, L6 not covered, routes | no |
+| LS | none | 0.0 -> 0.638 (116 m off) | 3.1 | fails the fit; no entrance, (c) 11 | no |
+| EM | AU:L | 0.0 -> 0.802 (126 m off) | 0.64 | fails the fit; entrances 15-28 m, (a) / (c) / (d) | no |
+| Y | AU:Y | 0.686 -> 0.683 | 1.67 | fails the fit (model area 72 % of the footprint); with 3 inferred doors every level passes (a)(c)(d) | no |
+| 7B, HC, N | none within IoU 0.85 (wider candidates, scale 0.67 / 1 / 1.5: best 0.64 / 0.63 / 0.76) | | | fail the fit | no |
+BE and CC stay offline. Y would publish once its footprint or model area is explained (the model covers 72 % of the AU Y footprint).
