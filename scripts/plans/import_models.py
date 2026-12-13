@@ -29,6 +29,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import shapely
 from pyproj import Transformer
 from shapely.geometry import shape
@@ -36,6 +37,8 @@ from shapely.ops import nearest_points, substring
 from shapely.strtree import STRtree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from build_data import LIFT_FLOOR_S, LIFT_S, SHRINK, STAIR_S, Graph, room_graph, through_factor  # noqa: E402
 from room_partition import room_class  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -47,8 +50,53 @@ ROUND = 7
 LINK_FLAG_M = 30.0
 WALL_W_M = 0.2
 DOOR_TOL_M = 0.5
+OPENING_TOL_M = 1.0  # an opening is a passage between two spaces (never a closet): thicker walls are bridged
 WALL_CROSS_TRIM_M = 0.2  # route segments are trimmed by this at both ends before the wall test (door gaps)
+PART_GAP_M = 1.2  # parts of a room closer than this, with no wall line between, are joined (see room_graph_walls)
+WALL_OBSTACLE_M = 0.05  # model wall lines (half width) are obstacles inside the room polygons for the visibility graph
+SIMPLIFY_M = 0.15  # room polygons are simplified by this for the graph (model outlines are jagged)
+DOOR_PASSAGE_M = 0.6  # a wall crossing within this of a door / opening point is the door passage itself
 WALK_SPEED = 1.2
+
+
+def polys_of(g):
+    """Polygonal part of a geometry (a difference can leave lines / points in a collection)."""
+    ps = [q for q in shapely.get_parts(g) if q.geom_type == "Polygon" and not q.is_empty]
+    return shapely.union_all(ps) if ps else shapely.Polygon()
+
+
+def room_graph_walls(g, row, anchors, factor, rid, walls):
+    """build_data.room_graph per part when the wall obstacles split the room's walkable area (shrunk by SHRINK) into parts:
+    anchors go to the nearest part; two parts within PART_GAP_M of each other are joined by a gap node (an anchor in both)
+    when the line between their nearest points crosses no wall line (a passage the shrink closed); a wall between parts is
+    never a passage. The room's node is in the part with most anchors (else the largest)."""
+    area = row.geometry.simplify(0.05).buffer(-SHRINK, join_style="mitre")
+    if area.geom_type != "MultiPolygon":
+        return room_graph(g, row, anchors, factor, rid)
+    parts = sorted(area.geoms, key=lambda a: -a.area)
+    mine = {i: [] for i in range(len(parts))}
+    for n, p in anchors:
+        mine[min(mine, key=lambda i: parts[i].distance(p))].append((n, p))
+    for i in range(len(parts)):
+        for j in range(i + 1, len(parts)):
+            if parts[i].distance(parts[j]) > PART_GAP_M:
+                continue
+            pa, pb = nearest_points(parts[i], parts[j])
+            seg = shapely.LineString([pa, pb])
+            if not seg.intersects(walls):
+                mid = seg.interpolate(0.5, normalized=True)
+                n = g.node(mid, row["level"])
+                mine[i].append((n, mid))
+                mine[j].append((n, mid))
+    order = sorted((i for i in mine if mine[i]), key=lambda i: (-len([1 for n, p in mine[i] if p in [q for _, q in anchors]]), i))
+    if not order:
+        order = [0]
+    sub = lambda i: pd.Series({"level": row["level"], "geometry": parts[i].buffer(SHRINK, join_style="mitre")})
+    main = None
+    for i in order:
+        c = room_graph(g, sub(i), mine[i], factor, rid)
+        main = c if main is None else main
+    return main
 
 
 def whole(level):
@@ -98,72 +146,115 @@ def convert(code, name, model, outdoor=None):
         if p["category"] in ("lift", "stair"):
             cat, tier = p["category"], 1
         rooms.append({"room_id": rid, "level": lv, "name": nm, "category": cat, "tier": tier, "geometry": shape(f["geometry"])})
-    tree = {lv: STRtree([r["geometry"] for r in rooms if r["level"] == lv]) for lv in zs}
     by_lv = {lv: [r for r in rooms if r["level"] == lv] for lv in zs}
     hidden = {r["room_id"] for r in rooms if r["tier"] == 2}
-    # graph: nodes [lon, lat, level, z]; edges [source, target, cost, seconds, kind]
-    keep = {n["i"]: k for k, n in enumerate(x for x in mg["nodes"] if whole(x["level"]))}
-    nodes, room_node, node_room = [], {}, {}
+    # The models' edges are not used. Rooms, doors, entrances, connector stops and levels are kept; the edges are built as the
+    # plan builds do: build_data room_graph per room polygon (EPSG:7854), anchored on the portals, entrance nodes and
+    # connector stops, through_factor costs, connectors between levels.
+    for r in rooms:
+        r["g7"] = shapely.make_valid(shapely.transform(r["geometry"], lambda c: np.c_[to7854.transform(c[:, 0], c[:, 1])]))
+        if r["g7"].geom_type != "Polygon":
+            r["g7"] = max((q for q in shapely.get_parts(r["g7"]) if q.geom_type == "Polygon"), key=lambda q: q.area)
+    wb = {}  # wall lines per level (EPSG:7854), buffered: obstacles in the rooms' walkable area
+    for f in mw["features"]:
+        if whole(f["properties"]["level"]):
+            wb.setdefault(int(f["properties"]["level"]), []).append(shapely.transform(shape(f["geometry"]), lambda c: np.c_[to7854.transform(c[:, 0], c[:, 1])]))
+    wl = {lv: shapely.union_all(v) for lv, v in wb.items()}
+    wb = {lv: v.buffer(WALL_OBSTACLE_M) for lv, v in wl.items()}
+    for r in rooms:
+        r["gw"] = polys_of(r["g7"].simplify(SIMPLIFY_M).difference(wb[r["level"]]) if r["level"] in wb else r["g7"].simplify(SIMPLIFY_M))
+        if r["gw"].is_empty:
+            r["gw"] = r["g7"]
+    G = Graph()
+    anchors = {(r["level"], r["room_id"]): [] for r in rooms}
+    ids7 = {(r["level"], r["room_id"]): r["g7"] for r in rooms}
+    pt7 = lambda n: shapely.Point(*to7854.transform(n["lon"], n["lat"]))
+
+    def sides(lv, p, tol=DOOR_TOL_M):  # room ids whose polygon lies within tol of the point, nearest first
+        return [rid for _, rid in sorted((g.distance(p), rid) for (l2, rid), g in ids7.items() if l2 == lv and g.distance(p) <= tol)]
+
+    def in_room(n, lv, p):  # the room a model node belongs to: its own id, else the polygon holding / nearest the point
+        rid = (n.get("room") or "").split(":", 1)[-1]
+        if (lv, rid) in ids7:
+            return rid
+        return (sides(lv, p, 2.0) or [None])[0]
+
+    stats = {"doors": 0, "portals": 0, "closets": 0, "external": 0, "openings": 0, "door_pts": [], "steps_entrances": set()}
+    ent, ent_room, stop_node = [], {}, {}
     for n in (x for x in mg["nodes"] if whole(x["level"])):
-        lv = int(n["level"])
-        nodes.append([n["lon"], n["lat"], lv, n["z"]])
-        rid = (n.get("room") or "").split(":", 1)[-1] or None
-        if not rid or rid not in {r["room_id"] for r in by_lv[lv]}:  # unnamed room: the polygon holding the node
-            hit = tree[lv].query(shapely.Point(n["lon"], n["lat"]), predicate="within")
-            rid = by_lv[lv][int(hit[0])]["room_id"] if len(hit) else None
-        node_room[keep[n["i"]]] = rid
-        if n["kind"] == "room" and rid:
-            room_node.setdefault(rid, keep[n["i"]])
-    # door linking by position (sides = polygons within DOOR_TOL_M of the door point)
-    rid_geom = {(r["level"], r["room_id"]): shapely.transform(r["geometry"], lambda c: np.c_[to7854.transform(c[:, 0], c[:, 1])]) for r in rooms}
-    stats = {"doors": 0, "portals": 0, "closets": 0, "external": 0, "added_edges": 0, "model_b": None}
-    extra = []
-    for n in (x for x in mg["nodes"] if whole(x["level"]) and x["kind"] == "door"):
-        lv, p = int(n["level"]), shapely.Point(*to7854.transform(n["lon"], n["lat"]))
-        near = sorted((g.distance(p), rid) for (l2, rid), g in rid_geom.items() if l2 == lv and g.distance(p) <= DOOR_TOL_M)
-        stats["doors"] += 1
-        if not near:
-            stats["external"] += 1
+        lv, p = int(n["level"]), pt7(n)
+        if n["kind"] in ("door", "opening"):  # two-room linking by position: two = portal, one = closet door (access point)
+            near = sides(lv, p, DOOR_TOL_M if n["kind"] == "door" else OPENING_TOL_M)
+            stats["doors" if n["kind"] == "door" else "openings"] += 1
+            if not near:
+                stats["external"] += n["kind"] == "door"
+                continue
+            if n["kind"] == "door":
+                stats["closets" if len(near) == 1 else "portals"] += 1
+            stats["door_pts"].append((lv, p.x, p.y))
+            node = G.node(p, lv)
+            for rid in near[:2]:
+                anchors[(lv, rid)].append((node, p))
+        elif n["entrance"]:
+            rid = in_room(n, lv, p)
+            if rid is None:
+                continue
+            node = G.node(p, lv)
+            anchors[(lv, rid)].append((node, p))
+            ent.append(node)
+            ent_room[node] = rid
+            if n.get("steps"):
+                stats["steps_entrances"].add(node)
+    for e in mg["edges"]:  # connectors between levels: the stop nodes by position, anchored in their room
+        if e["kind"] not in ("stair", "lift"):
             continue
-        stats["closets" if len(near) == 1 else "portals"] += 1
-        for _, rid in near[:2]:  # a portal links the two nearest sides; a closet door keeps its one room
-            rn = room_node.get(rid)
-            have = {frozenset((a, b)) for a, b, *_ in extra}
-            if rn is not None and rn != keep[n["i"]] and frozenset((rn, keep[n["i"]])) not in have:
-                extra.append((keep[n["i"]], rn, p.distance(shapely.Point(*to7854.transform(nodes[rn][0], nodes[rn][1]))), lv))
-    edges, edge_rooms = [], []
-    for e in mg["edges"]:
-        if e["a"] not in keep or e["b"] not in keep:
-            continue
-        a, b = keep[e["a"]], keep[e["b"]]
-        kind = e["kind"] if e["kind"] in ("stair", "lift") else ("walk" if e["step_free"] else "steps")
-        edges.append([a, b, round(e["cost"], 2), round(e["time"], 2), kind])
-        r = node_room.get(a) if node_room.get(a) == node_room.get(b) else None
-        edge_rooms.append(None if r in hidden else r)
-    have = {frozenset(e[:2]) for e in edges}
-    for a, b, d, lv in extra:  # missing door <-> room-node links (same level, walk)
-        if frozenset((a, b)) not in have:
-            edges.append([a, b, round(1.8 * d, 2), round(d / WALK_SPEED, 2), "walk"])
-            edge_rooms.append(None if node_room.get(b) in hidden else node_room.get(b))
-            stats["added_edges"] += 1
-    ent = [keep[n["i"]] for n in mg["nodes"] if n["entrance"] and n["i"] in keep]
+        ends = []
+        for k in (e["a"], e["b"]):
+            n = next(x for x in mg["nodes"] if x["i"] == k) if k not in stop_node else None
+            if k not in stop_node:
+                if n is None or not whole(n["level"]):
+                    break
+                lv, p = int(n["level"]), pt7(n)
+                rid = in_room(n, lv, p)
+                if rid is None:
+                    break
+                node = G.node(p, lv)
+                anchors[(lv, rid)].append((node, p))
+                stop_node[k] = (node, lv)
+            ends.append(stop_node[k])
+        if len(ends) == 2 and ends[0][1] != ends[1][1]:
+            fl = abs(ends[1][1] - ends[0][1])
+            G.edge(ends[0][0], ends[1][0], STAIR_S * fl if e["kind"] == "stair" else LIFT_S + LIFT_FLOOR_S * fl, e["kind"])
+    centres = {}
+    for r in rooms:
+        row = pd.Series({"level": r["level"], "geometry": r["gw"]})
+        centres[r["room_id"]] = room_graph_walls(G, row, anchors[(r["level"], r["room_id"])],
+                                                 through_factor(r["category"], r["tier"], r["g7"].area), r["room_id"],
+                                                 wl.get(r["level"], shapely.Polygon()))
+    nodes = []
+    for x, y, lv in G.nodes:
+        lon, lat = to4326.transform(x, y)
+        nodes.append([round(lon, ROUND), round(lat, ROUND), lv, zs[lv]])
+    edges = [[a, b, c, sec, k] for a, b, c, sec, k in G.edges]
+    edge_rooms = [None if r in hidden else r for r in G.edge_rooms]
     graph = {"crs": "EPSG:4326", "building": code, "topology_src": "models", "walk_speed": WALK_SPEED,
              "levels": [{"level": l, "z_floor_m_ahd": z, "storey_height_m": mi.get("storey_height_m", 3.8)} for l, z in sorted(zs.items())],
              "zones": [], "z_note": "node z = floor (model z_base)", "node_fields": ["lon", "lat", "level", "z"], "nodes": nodes,
              "edge_fields": ["source", "target", "cost", "seconds", "kind"], "edges": edges, "edge_rooms": edge_rooms,
              "connectors": {"stair": "stair", "lift": "lift"},
-             "rooms": {k: v for k, v in room_node.items() if k not in hidden}, "entrances": ent, "entrance_links": []}
+             "rooms": {k: v for k, v in centres.items() if k not in hidden}, "entrances": ent, "entrance_links": []}
+    stats["edges"] = len(edges)
     if outdoor:  # entrances joined to the nearest City West walk edge (flag > LINK_FLAG_M)
         walk = [shapely.LineString(np.c_[to7854.transform([v[0] for v in g], [v[1] for v in g])])
                 for g, ed in zip(outdoor["geom"], outdoor["edges"]) if ed[4] == "walk"]
         wt = STRtree(walk)
         for n in ent:
-            p = shapely.Point(*to7854.transform(nodes[n][0], nodes[n][1]))
+            p = shapely.Point(*G.nodes[n][:2])
             q = nearest_points(walk[int(wt.nearest(p))], p)[0]
             lon, lat = to4326.transform(q.x, q.y)
-            steps = any(e[4] == "steps" and n in e[:2] for e in edges)
+            steps = n in stats["steps_entrances"]
             graph["entrance_links"].append({"node": n, "kind": "steps" if steps else "walk", "step_free": not steps,
-                                            "rooms": [node_room.get(n)] if node_room.get(n) not in hidden else [],
+                                            "rooms": [ent_room[n]] if ent_room[n] not in hidden else [],
                                             "walk_lon": round(lon, ROUND), "walk_lat": round(lat, ROUND),
                                             "length_m": round(q.distance(p), 2), "flag": bool(q.distance(p) > LINK_FLAG_M)})
     rj = {"type": "FeatureCollection", "features": [
@@ -210,7 +301,43 @@ def door_b(stats):
     return stats["portals"] / n if n else 1.0
 
 
-def _dijkstra(graph, src, stepfree):
+def reach_check(graph, rooms, no_steps_ent=()):
+    """(c) on the rebuilt graph: {level: (tier-1 named rooms, unreachable standard, unreachable step-free, ids)}; rooms of
+    category stair are not asked to be step-free."""
+    def comps(skip, ents):
+        adj = {}
+        for a, b, _, _, k in graph["edges"]:
+            if k in skip:
+                continue
+            adj.setdefault(a, []).append(b)
+            adj.setdefault(b, []).append(a)
+        seen, todo = set(ents), list(ents)
+        while todo:
+            for m in adj.get(todo.pop(), []):
+                if m not in seen:
+                    seen.add(m)
+                    todo.append(m)
+        return seen
+    std = comps((), graph["entrances"])
+    sf = comps(("stair", "steps"), [e for e in graph["entrances"] if e not in set(no_steps_ent)])
+    out = {}
+    for f in rooms["features"]:
+        p = f["properties"]
+        if p["tier"] != 1 or not p["name"] or p["room_id"] not in graph["rooms"]:
+            continue
+        n = graph["rooms"][p["room_id"]]
+        o = out.setdefault(p["level"], [0, 0, 0, []])
+        o[0] += 1
+        if n not in std:
+            o[1] += 1
+            o[3].append(p["room_id"])
+        if n not in sf and p["category"] != "stair":
+            o[2] += 1
+            o[3].append(p["room_id"] + " (step-free)")
+    return {k: tuple(v) for k, v in out.items()}
+
+
+def _dijkstra(graph, src, stepfree, no_steps_ent=()):
     """Shortest path from node src to the nearest entrance: (cost, [nodes]) or None. Step-free skips stair / steps edges."""
     adj = {}
     for a, b, c, _, k in graph["edges"]:
@@ -218,7 +345,7 @@ def _dijkstra(graph, src, stepfree):
             continue
         adj.setdefault(a, []).append((b, c))
         adj.setdefault(b, []).append((a, c))
-    ent = set(graph["entrances"])
+    ent = set(graph["entrances"]) - (set(no_steps_ent) if stepfree else set())
     dist, prev, todo = {src: 0.0}, {}, [(0.0, src)]
     while todo:
         d, u = heapq.heappop(todo)
@@ -236,9 +363,10 @@ def _dijkstra(graph, src, stepfree):
     return None
 
 
-def route_check(code, graph, rooms, model_walls, png=None):
+def route_check(code, graph, rooms, model_walls, png=None, stats=None, picks=None):
     """3 tier-1 named rooms (lowest, middle, highest level), route from the nearest entrance, standard and step-free;
-    a route segment (trimmed WALL_CROSS_TRIM_M at both ends) that crosses a model wall line is a failure.
+    a route segment (trimmed WALL_CROSS_TRIM_M at both ends) that crosses a model wall line is a failure, except a
+    crossing within DOOR_PASSAGE_M of a door / opening point (stats["door_pts"]): that is the door passage.
     Returns [{room, level, std: (found, m, crossings), sf: ...}]; writes the PNG (local only) when png is given."""
     to7854 = Transformer.from_crs(4326, 7854, always_xy=True)
     xy = lambda g: shapely.transform(g, lambda c: np.c_[to7854.transform(c[:, 0], c[:, 1])])
@@ -253,16 +381,22 @@ def route_check(code, graph, rooms, model_walls, png=None):
         if p["tier"] == 1 and p["name"] and p["category"] not in ("lift", "stair", "circulation") and p["room_id"] in graph["rooms"]:
             cand.setdefault(p["level"], []).append(p["room_id"])
     lvls = sorted(cand)
-    picks = []
-    for lv in ([lvls[0], lvls[len(lvls) // 2], lvls[-1]] if lvls else []):
-        rid = sorted(cand[lv])[len(cand[lv]) // 2]
-        if rid not in [x[1] for x in picks]:
-            picks.append((lv, rid))
+    if picks is None:
+        picks = []
+        for lv in ([lvls[0], lvls[len(lvls) // 2], lvls[-1]] if lvls else []):
+            rid = sorted(cand[lv])[len(cand[lv]) // 2]
+            if rid not in [x[1] for x in picks]:
+                picks.append((lv, rid))
+    stats = stats or {}
+    doors = {}
+    for lv, x, y in stats.get("door_pts", []):
+        doors.setdefault(lv, []).append(shapely.Point(x, y))
+    doors = {lv: shapely.MultiPoint(v) for lv, v in doors.items()}
     out = []
     for lv, rid in picks:
         row = {"room": rid, "level": lv}
         for key, sf in (("std", False), ("sf", True)):
-            r = _dijkstra(graph, graph["rooms"][rid], sf)
+            r = _dijkstra(graph, graph["rooms"][rid], sf, stats.get("steps_entrances", ()))
             if r is None:
                 row[key] = (False, None, 0, [])
                 continue
@@ -275,7 +409,10 @@ def route_check(code, graph, rooms, model_walls, png=None):
                 segs.append((l0, seg))
                 if seg.length > 2 * WALL_CROSS_TRIM_M and l0 in walls:
                     core = substring(seg, WALL_CROSS_TRIM_M, seg.length - WALL_CROSS_TRIM_M)
-                    cross += int(core.intersects(walls[l0]))
+                    hit = core.intersection(walls[l0])
+                    if not hit.is_empty:
+                        pts = [shapely.Point(c) for q in shapely.get_parts(hit) for c in q.coords]
+                        cross += int(not (l0 in doors and all(q.distance(doors[l0]) <= DOOR_PASSAGE_M for q in pts)))
             row[key] = (True, round(r[0] / 1.8), cross, segs)
         out.append(row)
     if png and out:
@@ -322,10 +459,15 @@ def main():
     g, r, w, e, st = convert(args.code, name, m, outdoor)
     rep = ROOT / "gis" / "plans" / f"{args.code}_model_report.md"
     rep.parent.mkdir(parents=True, exist_ok=True)
-    routes = route_check(args.code, g, r, m["walls"], rep.with_name(f"{args.code}_route_check.png"))
+    routes = route_check(args.code, g, r, m["walls"], rep.with_name(f"{args.code}_route_check.png"), st)
     bad = [f"{x['room']} {k}: {x[k][2]} wall crossing(s)" for x in routes for k in ("std", "sf") if x[k][0] and x[k][2]]
+    bad += [f"{x['room']} {k}: no route" for x in routes for k in ("std", "sf") if not x[k][0] and (k == "std" or g["entrances"])]
     if bad:
-        res["routes"] = ["route crosses a wall line: " + "; ".join(bad)]
+        res["routes"] = ["route check: " + "; ".join(bad)]
+    rc = reach_check(g, r, st["steps_entrances"])  # (c) on the rebuilt graph: one exception per level
+    for lv, (n_, ms, mf, ids) in rc.items():
+        if max(ms, mf) > 1 and str(lv) in res:
+            res[str(lv)].append(f"(c) rebuilt graph: {ms} not reachable, {mf} not step-free of {n_} ({', '.join(ids[:6])})")
     failed = {k: v for k, v in res.items() if v}
     mb = [d["b_doors"] for lv, d in m["qa"].items() if whole(lv)]
     b_before = sum(d["joined"] for d in mb) / max(1, sum(d["total"] for d in mb))
@@ -334,9 +476,11 @@ def main():
          f"Existing building (K, DP, L, LB, JS): {'yes: not overwritten' if args.code in EXISTING else 'no'}", "",
          f"(b) before (model): {100 * b_before:.0f} % of {sum(d['total'] for d in mb)} doors join two rooms. After door linking: "
          f"{st['doors']} doors, {st['portals']} portals, {st['closets']} closet doors (dropped from (b), kept as access points), "
-         f"{st['external']} external; {100 * door_b(st):.0f} % of the doors have two sides; {st['added_edges']} door-room links added. Reported only.", "",
+         f"{st['external']} external; {100 * door_b(st):.0f} % of the doors have two sides. Graph rebuilt per room polygon (not the model's edges): {st['edges']} edges. Reported only.", "",
          "Routes (3 tier-1 rooms; cost in metres, wall crossings): " + "; ".join(
              f"{x['room']} L{x['level']} std {x['std'][1]} m/{x['std'][2]}, step-free {x['sf'][1]} m/{x['sf'][2]}" for x in routes), "",
+         "(c) on the rebuilt graph (tier-1 named rooms; not reachable standard / step-free): " + "; ".join(
+             f"L{lv} {v[0]} rooms {v[1]}/{v[2]}" for lv, v in sorted(rc.items())), "",
          "| level | result |", "|---|---|"]
     L += [f"| {k} | {'; '.join(v) if v else 'pass'} |" for k, v in res.items()]
     L += ["", f"Gate: {'PASS' if not failed else 'FAIL (' + str(len(failed)) + ' levels / items): not published'}"]

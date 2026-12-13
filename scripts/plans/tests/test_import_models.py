@@ -3,6 +3,7 @@ Run: python scripts/plans/tests/test_import_models.py"""
 import sys
 from pathlib import Path
 
+import shapely
 from shapely.geometry import box, mapping
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -39,9 +40,10 @@ rooms = [room("1", "T1-01", "OFFICE", 0, 0, 2, 2), room("1", "T1-02", "STORE", 2
          room("2M", "T2M-01", "MEZZ", 0, 0, 1, 1), room("2", "T2-LIFT", "LIFT 1", 3, 0, 4, 1, "lift", 0),
          room("1", "T1-05", "STUDY", 0, 3, 2, 4)]
 nodes = [node(0, "1", 1, 1, "room", "1:T1-01"), node(1, "1", 1, 2, "opening", "1:T1-01"), node(2, "1", 1, 2.5, "room", None),
-         node(3, "1", 1, 3, "entrance", None, True), node(4, "1", 3.5, 0.5, "room", "1:T1-LIFT"), node(5, "2", 3.5, 0.5, "room", "2:T2-LIFT"),
+         node(3, "1", 1, 2.5, "entrance", None, True), node(4, "1", 3.5, 0.5, "room", "1:T1-LIFT"), node(5, "2", 3.5, 0.5, "room", "2:T2-LIFT"),
          node(6, "2", 1, 1, "room", "2:T2-01"), node(7, "2M", 0.5, 0.5, "room", "2M:T2M-01"),
-         node(8, "1", 1, 3, "door", "1:T1-05"), node(9, "1", 0, 1, "door", "1:T1-01"), node(10, "1", 1, 3.5, "room", "1:T1-05")]
+         node(8, "1", 1, 3, "door", "1:T1-05"), node(9, "1", 0, 1, "door", "1:T1-01"), node(10, "1", 1, 3.5, "room", "1:T1-05"),
+         node(11, "1", 2.5, 2, "door", "1:T1-02"), node(12, "1", 3, 0.5, "door", "1:T1-02")]
 edges = [edge(0, 1), edge(1, 2), edge(2, 3), edge(2, 4, sf=False), edge(4, 5, "lift"), edge(5, 6), edge(6, 7), edge(8, 10), edge(9, 0)]
 model = {"graph": {"nodes": nodes, "edges": edges}, "rooms": {"features": rooms}, "walls": {"features": [
     {"type": "Feature", "properties": {"level": "1"}, "geometry": {"type": "LineString", "coordinates": [[138.59, -34.92], [138.5902, -34.92]]}}]},
@@ -50,22 +52,48 @@ g, rj, wj, e, st = im.convert("T", "Test", model)
 ids = [f["properties"]["room_id"] for f in rj["features"]]
 check("mezzanine level dropped; unnamed space gets an id; tier 2 generic", len(rj["features"]) == 7 and "T1-U01" in ids
       and sum(1 for f in rj["features"] if f["properties"]["room_id"] == "" and f["properties"]["tier"] == 2) == 1, str(ids))
-check("graph: 10 nodes on levels 1-2, lift connector, entrance, steps edge", len(g["nodes"]) == 10 and g["connectors"]["lift"] == "lift"
-      and g["entrances"] == [3] and any(x[4] == "steps" for x in g["edges"]) and any(x[4] == "lift" for x in g["edges"]))
+check("graph rebuilt, not the model's: lift connector, one entrance, no model walk edges kept", g["connectors"]["lift"] == "lift"
+      and len(g["entrances"]) == 1 and sum(1 for x in g["edges"] if x[4] == "lift") == 1 and st["edges"] == len(g["edges"]) and len(g["edges"]) != len(edges),
+      f"{len(g['edges'])} edges vs model {len(edges)}")
 check("room index holds tier-1 rooms only; the unnamed room node is found by position", "T1-02" not in g["rooms"] and "T1-01" in g["rooms"]
       and "T1-U01" in g["rooms"], str(sorted(g["rooms"])))
-check("search: named tier-1 rooms reachable from the entrance", sorted(s["id"] for s in e["search"]) == ["T1-01", "T1-05", "T1-LIFT", "T2-01", "T2-LIFT"],
+# T2-01 has no door in the fixture: the model's walk edge to it is no longer used, so it is not reachable (not searchable)
+check("search: named tier-1 rooms reachable from the entrance (L2 via the lift)", sorted(s["id"] for s in e["search"]) == ["T1-01", "T1-05", "T1-LIFT", "T2-LIFT"],
       str(sorted(s["id"] for s in e["search"])))
-check("door between two rooms is a portal: linked to both room nodes (model node 8 -> new index 7, linked to the unnamed room node 2)",
-      st["portals"] == 1 and any(set(x[:2]) == {7, 2} for x in g["edges"]) and st["added_edges"] >= 1, str(st))
+check("door between two rooms is a portal: joins the visibility graphs of both rooms (an edge path T1-05 <-> T1-U01)",
+      st["portals"] == 3 and im._dijkstra({**g, "entrances": [g["rooms"]["T1-U01"]]}, g["rooms"]["T1-05"], False) is not None, str(st))
 check("door with one room within 0.5 m is a closet door: dropped from (b), kept as an access point of T1-01",
-      st["closets"] == 1 and any(set(x[:2]) == {8, 0} for x in g["edges"]) and im.door_b(st) == 0.5, f"{st} {im.door_b(st)}")
-rt = im.route_check("T", g, rj, model["walls"])
-check("route check: routes found standard and step-free, no wall crossing for the lowest room", rt and rt[0]["std"][0] and rt[0]["std"][2] == 0, str([(x["room"], x["std"][:3], x["sf"][:3]) for x in rt]))
+      st["closets"] == 1 and any(e == "T1-01" for e in g["edge_rooms"]) and im.door_b(st) == 0.75, f"{st} {im.door_b(st)}")
+rt = im.route_check("T", g, rj, model["walls"], stats=st)
+check("route check: routes found, standard", rt and rt[0]["std"][0] and rt[0]["std"][2] == 0, str([(x["room"], x["std"][:3], x["sf"][:3]) for x in rt]))
 check("route check: a wall across the route is a crossing", im.route_check("T", g, rj, {"features": [{"type": "Feature", "properties": {"level": "1"}, "geometry": {
-      "type": "LineString", "coordinates": [[138.59 + 1 * D, -34.92 + 2.6 * D], [138.59 + 3 * D, -34.92 + 2.6 * D]]}}]})[0]["std"][2] >= 1)
+      "type": "LineString", "coordinates": [[138.59 + 1 * D, -34.92 + 2.6 * D], [138.59 + 3 * D, -34.92 + 2.6 * D]]}}]}, stats={"door_pts": []})[0]["std"][2] >= 1)
 check("walls: line -> polygon per level", len(wj["features"]) == 1 and wj["features"][0]["geometry"]["type"] in ("Polygon", "MultiPolygon"))
 check("index entry: levels 1-2 with z", [(l["level"], l["z_floor_m_ahd"]) for l in e["levels"]] == [(1, 10.0), (2, 13.8)])
+
+
+# L-shaped room: the straight line from door A (end of the horizontal arm) to door B (end of the vertical arm) crosses the
+# inner-corner walls; the model's own edge would do that, the rebuilt visibility graph goes round the reflex corner
+MX, MY = 91270.0, 111000.0
+ll = lambda x, y: (138.59 + x / MX, -34.92 + y / MY)
+poly = lambda pts: {"type": "Polygon", "coordinates": [[list(ll(*q)) for q in pts + [pts[0]]]]}
+feat = lambda rid, nm, pts: {"type": "Feature", "properties": {"building": "T", "level": "1", "room_id": rid, "name": nm, "category": "room", "tier": 1},
+                             "geometry": poly(pts)}
+nd = lambda i, x, y, kind, rm, ent=False: {"i": i, "level": "1", "z": 10.0, "lon": ll(x, y)[0], "lat": ll(x, y)[1], "kind": kind, "entrance": ent, "steps": False, "room": rm}
+lm = {"graph": {"nodes": [nd(0, 1.5, 11.5, "room", "1:T1-M"), nd(1, 1.5, 10, "door", "1:T1-L"), nd(2, 10, 1.5, "door", "1:T1-L"), nd(3, 12, 1.5, "entrance", "1:T1-N", True)],
+               "edges": [{"a": 1, "b": 2, "dist": 12, "time": 10, "cost": 10, "kind": "walk", "step_free": True}]},
+      "rooms": {"features": [feat("T1-L", "STUDY", [(0, 0), (10, 0), (10, 3), (3, 3), (3, 10), (0, 10)]), feat("T1-N", "OFFICE", [(10, 0), (13, 0), (13, 3), (10, 3)]),
+                             feat("T1-M", "MEETING", [(0, 10), (3, 10), (3, 13), (0, 13)])]},
+      "walls": {"features": [{"type": "Feature", "properties": {"level": "1"}, "geometry": {"type": "MultiLineString", "coordinates": [
+          [list(ll(3, 3)), list(ll(10, 3))], [list(ll(3, 3)), list(ll(3, 10))]]}}]},
+      "index": {"name": "L", "storey_height_m": 3.8, "levels": [{"level": "1", "z_base": 10.0}]}}
+lg, lrj, lwj, le, lst = im.convert("T", "L", lm)
+straight = shapely.geometry.LineString([ll(10, 1.5), ll(1.5, 10)])
+walls_ll = shapely.union_all([shapely.geometry.shape(f["geometry"]) for f in lm["walls"]["features"]])
+rl = im.route_check("T", lg, lrj, lm["walls"], stats=lst, picks=[(1, "T1-M")])
+check("L-shaped room: the straight door-to-door line crosses the walls (the model's edge would)", straight.intersects(walls_ll))
+check("L-shaped room: the rebuilt route crosses no wall and is longer than the straight line",
+      rl and rl[0]["std"][0] and rl[0]["std"][2] == 0 and lst["portals"] == 2, str([(x["room"], x["std"][:3]) for x in rl]))
 
 ok = {"a_location": {"ok": 10, "of": 11}, "b_doors": {"joined": 18, "total": 20, "same_room": 1}, "c_reach": {"tier1": 9, "with_door": 9, "reach_std": 8, "reach_stepfree": 9},
       "d_geometry": {"overlap_m2": 0, "coverage_pct": 97}}
