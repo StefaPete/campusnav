@@ -190,9 +190,27 @@ try {
   check('tilt extrudes active-floor walls', await ev(`(() => { const f = campusnav.map.queryRenderedFeatures({layers:['walls-3d']});
     return campusnav.map.getPitch() > 49.9 && f.length > 0 && f.every((x) => x.properties.level === campusnav.state.level)
       && !campusnav.map.getTerrain(); })()`), 'Mawson Lakes: no 3D terrain (terrain_3d false)');
+  // 2026-12-14 stacked floors: 3D on -> slab / wall layers of the selected floor and the other floors (grey, transparent); the rail switches the filter
+  await ev(`window.__lv0 = campusnav.state.level`);
+  const stackState = () => ev(`(() => { const m = campusnav.map, v = (id) => m.getLayoutProperty(id, 'visibility'), L = campusnav.state.level;
+    const eq = (id, op) => JSON.stringify(m.getFilter(id)).includes(op === '!' ? '["!",["==",["get","level"],' + L + ']]' : '["==",["get","level"],' + L + ']');
+    return { vis: ['rooms-3d', 'rooms-3d-other', 'walls-3d', 'walls-3d-other'].every((id) => v(id) === 'visible'), flatOff: v('rooms-fill') === 'none',
+      cur: eq('rooms-3d', '=') && eq('walls-3d', '='), oth: eq('rooms-3d-other', '!') && eq('walls-3d-other', '!'),
+      grey: m.getPaintProperty('rooms-3d-other', 'fill-extrusion-opacity') < 0.4 && m.getPaintProperty('rooms-3d', 'fill-extrusion-opacity') === 1,
+      baseLevel: JSON.stringify(m.getPaintProperty('rooms-3d', 'fill-extrusion-base')).includes('"*"') }; })()`);
+  const s3 = await stackState();
+  check('3D on: stacked floor layers (current full colour, others grey and transparent), flat layers off', Object.values(s3).every(Boolean), JSON.stringify(s3));
+  await ev(`void document.querySelector('#rail button[data-level="' + (window.__lv0 === 2 ? 3 : 2) + '"]')?.click()`);
+  await sleep(500);
+  const s3b = await stackState();
+  check('3D on: the rail switch moves the highlighted floor (filters follow the selected level)', await ev(`campusnav.state.level !== window.__lv0`) && s3b.cur && s3b.oth, JSON.stringify(s3b));
+  await ev(`void document.querySelector('#rail button[data-level="' + window.__lv0 + '"]')?.click()`);
+  await sleep(500);
   await shot('desktop_tilt');
   await ev(`document.getElementById('tilt').click()`);
   await sleep(900); await idle();
+  check('3D off: stacked layers hidden, 2D plan layers back', await ev(`['rooms-3d', 'rooms-3d-other', 'walls-3d', 'walls-3d-other', 'route-3d'].every((id) => campusnav.map.getLayoutProperty(id, 'visibility') === 'none')
+    && campusnav.map.getLayoutProperty('rooms-fill', 'visibility') !== 'none'`));
   check('flat view restored', await ev(`campusnav.map.getPitch() < 1 && campusnav.map.getLayoutProperty('walls-flat', 'visibility') !== 'none'
     && !campusnav.map.getTerrain()`));
 

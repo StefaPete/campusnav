@@ -30,7 +30,10 @@ const CONNECTOR_NAMES = { lift: 'lift', stair_west: 'west stairs', stair_east: '
 const MAX_ACCURACY_M = 50;    // poorer GPS fixes are not used as a start
 const MAX_DISTANCE_M = 2000;  // further away than this: not "near P Building"
 const LABEL_MIN_ZOOM = 18.6;
-const WALL_HEIGHT_M = 3;
+// 3D on: every floor of the indoor buildings stacked (campuses.json floor_gap_m apart): slab + low walls per floor, the selected
+// floor in full colours, the others grey and transparent (two layer sets filtered on the selected level)
+const SLAB_M = 0.3, STACK_WALL_M = 1.2, DEFAULT_FLOOR_GAP_M = 6;
+const OTHER_FLOOR = { colour: '#aeb3ba', opacity: 0.25 };
 const INDOOR_SWITCH_ZOOM = 17.5; // below: P as a footprint extrusion with its marker; from here: indoor layers
 const STOREY_M = 3.8, DEFAULT_FLOORS = 2; // extrusion fallback for files without extrude_m
 const MIN_EXTRUDE_M = 3;      // display only: no building drawn lower than this (data unchanged)
@@ -195,8 +198,16 @@ map.on('load', () => {
     paint: { 'fill-color': colour, 'fill-opacity': fade(0.5, 1, INDOOR_SWITCH_ZOOM, 18) } });
   add({ id: 'rooms-line', minzoom: INDOOR_SWITCH_ZOOM, type: 'line', source: 'rooms', paint: { 'line-color': '#b9b4aa', 'line-width': 0.6 } });
   add({ id: 'walls-flat', minzoom: INDOOR_SWITCH_ZOOM, type: 'fill', source: 'walls', paint: { 'fill-color': '#5b5f66' } });
-  add({ id: 'walls-3d', minzoom: INDOOR_SWITCH_ZOOM, type: 'fill-extrusion', source: 'walls', layout: { visibility: 'none' },
-    paint: { 'fill-extrusion-color': '#8d929b', 'fill-extrusion-height': WALL_HEIGHT_M, 'fill-extrusion-opacity': 0.9 } });
+  // stacked floors (3D on): selected floor (-3d) and the other floors (-3d-other); heights set in applyStack
+  const stack = (id, source, extra, opacity) => add({ id, minzoom: INDOOR_SWITCH_ZOOM, type: 'fill-extrusion', source,
+    layout: { visibility: 'none' }, paint: { 'fill-extrusion-opacity': opacity, 'fill-extrusion-base': 0, 'fill-extrusion-height': 1, ...extra } });
+  stack('rooms-3d-other', 'rooms', { 'fill-extrusion-color': OTHER_FLOOR.colour }, OTHER_FLOOR.opacity);
+  stack('walls-3d-other', 'walls', { 'fill-extrusion-color': OTHER_FLOOR.colour }, OTHER_FLOOR.opacity);
+  stack('rooms-3d', 'rooms', { 'fill-extrusion-color': colour }, 1);
+  stack('walls-3d', 'walls', { 'fill-extrusion-color': '#8d929b' }, 1);
+  map.addSource('route3d', { type: 'geojson', data: empty });
+  stack('route-3d', 'route3d', { 'fill-extrusion-color': ROUTE }, 0.95);
+  stack('room-hl-3d', 'rooms', { 'fill-extrusion-color': ROUTE }, 0.9);
   add({ id: 'room-hl', minzoom: INDOOR_SWITCH_ZOOM, type: 'line', source: 'rooms', paint: { 'line-width': 3, 'line-color': '#222' } });
   // outdoor walking network (Phase 2f): shown while choosing a point on the map
   add({ id: 'walk-net', type: 'line', source: 'walk-net', layout: { visibility: 'none', 'line-cap': 'round' },
@@ -425,16 +436,41 @@ function setLevel(level) {
   applyLevel();
 }
 
+// stacked floors: floor index = level - the campus's lowest level; floor base = index x floor_gap_m
+function applyStack(f = onLevel()) {
+  if (!map.getLayer('rooms-3d')) return;
+  const gap = campusesJson?.floor_gap_m ?? DEFAULT_FLOOR_GAP_M;
+  const base = ['*', ['max', 0, ['-', ['get', 'level'], Math.min(...campusLevels())]], gap];
+  const ids = [state.from?.id, state.to?.id, state.selected].filter(Boolean);
+  const hl = ['all', f, ['in', ['get', 'room_id'], ['literal', ids]]];
+  for (const [id, filter, lo, hi] of [
+    ['rooms-3d', f, base, ['+', base, SLAB_M]], ['rooms-3d-other', ['!', f], base, ['+', base, SLAB_M]],
+    ['walls-3d', f, ['+', base, SLAB_M], ['+', base, SLAB_M + STACK_WALL_M]],
+    ['walls-3d-other', ['!', f], ['+', base, SLAB_M], ['+', base, SLAB_M + STACK_WALL_M]],
+    ['route-3d', ['>', ['get', 'level'], 0], ['+', base, SLAB_M + 0.1], ['+', base, SLAB_M + 0.7]],
+    ['room-hl-3d', hl, ['+', base, SLAB_M], ['+', base, SLAB_M + 0.2]]]) {
+    map.setFilter(id, filter);
+    map.setPaintProperty(id, 'fill-extrusion-base', lo);
+    map.setPaintProperty(id, 'fill-extrusion-height', hi);
+  }
+  map.setPaintProperty('room-hl-3d', 'fill-extrusion-color', ['case', ['==', ['get', 'room_id'], state.selected ?? ''], '#222222', ROUTE]);
+  if (state.tilt) { // the route lines stay for the outdoor run (level 0); indoors the 3D strips are drawn
+    for (const id of ['route-casing', 'route-active']) map.setFilter(id, ['==', ['get', 'level'], 0]);
+    map.setFilter('route-other', ['==', ['get', 'level'], 0]);
+  }
+}
+
 function applyLevel() {
   if (!map.getLayer('rooms-fill')) return; // before map load
   const f = onLevel();
-  for (const id of ['outline-fill', 'outline-line', 'rooms-fill', 'rooms-line', 'walls-flat', 'walls-3d']) map.setFilter(id, f);
+  for (const id of ['outline-fill', 'outline-line', 'rooms-fill', 'rooms-line', 'walls-flat']) map.setFilter(id, f);
   const none = ['in', ['get', 'has_indoor'], ['literal', noLevelCodes()]];
   for (const id of ['bldg-nolevel-fill', 'bldg-nolevel-line', 'bldg-nolevel-label']) map.setFilter(id, none);
   // route parts on the active floor and outdoors (level 0) are drawn active, other floors dashed
   const active = ['any', f, ['==', ['get', 'level'], 0]];
   for (const id of ['route-casing', 'route-active']) map.setFilter(id, active);
   map.setFilter('route-other', ['!', active]);
+  applyStack(f);
   for (const [prop, on, off] of [['circle-opacity', 1, 0.35], ['circle-stroke-opacity', 1, 0.35]]) {
     map.setPaintProperty('ends', prop, ['case', active, on, off]);
   }
@@ -667,6 +703,20 @@ function computeRoute() {
   applyLevel();
 }
 
+// 3D: a route part as thin quads (MapLibre has no elevated lines), 1.2 m wide, one per segment
+function routeStrips(seg) {
+  const level = seg[0][2], W = 0.6, M_LAT = 111320, out = [];
+  for (let i = 1; i < seg.length; i++) {
+    const [x0, y0] = seg[i - 1], [x1, y1] = seg[i], k = Math.cos((y0 * Math.PI) / 180);
+    const dx = (x1 - x0) * M_LAT * k, dy = (y1 - y0) * M_LAT, L = Math.hypot(dx, dy);
+    if (L < 0.05) continue;
+    const nx = (-dy / L) * W / (M_LAT * k), ny = (dx / L) * W / M_LAT;
+    out.push({ type: 'Feature', properties: { level }, geometry: { type: 'Polygon', coordinates: [[
+      [x0 + nx, y0 + ny], [x1 + nx, y1 + ny], [x1 - nx, y1 - ny], [x0 - nx, y0 - ny], [x0 + nx, y0 + ny]]] } });
+  }
+  return out;
+}
+
 function drawRoute(r) {
   const features = [];
   let seg = [r.coords[0]];
@@ -683,6 +733,8 @@ function drawRoute(r) {
   map.getSource('route').setData({ type: 'FeatureCollection', features: features.filter((s) => s.length > 1).map((s) => ({
     type: 'Feature', properties: { level: s[0][2] },
     geometry: { type: 'LineString', coordinates: s.map(([x, y]) => [x, y]) } })) });
+  map.getSource('route3d').setData({ type: 'FeatureCollection', features: features.filter((s) => s.length > 1 && s[0][2] > 0)
+    .flatMap((s) => routeStrips(s)) });
   const first = r.coords[0], last = r.coords[r.coords.length - 1];
   map.getSource('ends').setData({ type: 'FeatureCollection', features: [['from', first], ['to', last]].map(([role, c]) => ({
     type: 'Feature', properties: { role, level: c[2] }, geometry: { type: 'Point', coordinates: [c[0], c[1]] } })) });
@@ -1049,8 +1101,10 @@ $('tilt').onclick = () => {
   state.tilt = !state.tilt;
   $('tilt').setAttribute('aria-pressed', state.tilt);
   $('tilt').textContent = state.tilt ? '2D' : '3D';
-  map.setLayoutProperty('walls-3d', 'visibility', state.tilt ? 'visible' : 'none');
-  map.setLayoutProperty('walls-flat', 'visibility', state.tilt ? 'none' : 'visible');
+  const vis = (on) => (on ? 'visible' : 'none');
+  for (const id of ['rooms-3d', 'rooms-3d-other', 'walls-3d', 'walls-3d-other', 'route-3d', 'room-hl-3d']) map.setLayoutProperty(id, 'visibility', vis(state.tilt));
+  for (const id of ['outline-fill', 'outline-line', 'rooms-fill', 'rooms-line', 'walls-flat', 'room-hl']) map.setLayoutProperty(id, 'visibility', vis(!state.tilt));
+  applyLevel();
   applyTerrain();
   map.easeTo({ pitch: state.tilt ? TILT_PITCH : 0, bearing: state.tilt ? -20 : 0, duration: 600 });
 };
