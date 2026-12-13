@@ -259,7 +259,9 @@ def convert(code, name, model, outdoor=None):
                                             "length_m": round(q.distance(p), 2), "flag": bool(q.distance(p) > LINK_FLAG_M)})
     rj = {"type": "FeatureCollection", "features": [
         {"type": "Feature", "properties": {"room_id": "" if r["tier"] == 2 else r["room_id"], "level": r["level"],
-                                           "name": "" if r["tier"] == 2 else r["name"], "category": r["category"], "tier": r["tier"]},
+                                           "name": "" if r["tier"] == 2 else r["name"],
+                                           "category": ("storage" if r["category"] == "storage" else "services") if r["tier"] == 2 else r["category"],
+                                           "tier": r["tier"]},
          "geometry": shapely.geometry.mapping(shapely.set_precision(r["geometry"], 10 ** -ROUND))} for r in rooms]}
     wf = []  # model walls are lines: a thin polygon (WALL_W_M) per level, as the plan walls
     for lv in zs:
@@ -451,6 +453,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("code")
     ap.add_argument("--out", type=Path, help="write the web files here when the gate passes")
+    ap.add_argument("--publish", action="store_true", help="write into data/campus/CITY_WEST/indoor and merge the index.json entry (gate must pass)")
     args = ap.parse_args()
     m = load(args.code)
     name = m["index"]["name"]
@@ -488,6 +491,14 @@ def main():
     print("\n".join(L))
     if failed or args.code in EXISTING:
         return 1
+    if args.publish:
+        PUB.mkdir(parents=True, exist_ok=True)
+        for fn, obj in ((e["graph"], g), (e["rooms"], r), (e["walls"], w)):
+            (PUB / fn).write_text(json.dumps(obj, separators=(",", ":")), encoding="utf-8")
+        ix = json.loads((PUB / "index.json").read_text(encoding="utf-8"))
+        ix["buildings"] = [b for b in ix["buildings"] if b["id"] != e["id"]] + [e]
+        (PUB / "index.json").write_text(json.dumps(ix, separators=(",", ":")), encoding="utf-8")
+        print(f"published to {PUB}")
     if args.out:
         args.out.mkdir(parents=True, exist_ok=True)
         for fn, obj in ((e["graph"], g), (e["rooms"], r), (e["walls"], w), (f"{args.code}_index_entry.json", e)):

@@ -1303,6 +1303,13 @@ but every building with a route fails the wall check, so none is published.
 The wall crossings are in the models' graph geometry (straight door-to-room-node edges through the drawing), so the fix is in the
 preprocessing (route inside the room polygon), not in the import.
 
+Third pass (2026-12-14, branch pub-DB): the models' edges are ignored; import_models rebuilds the graph the plan-build way
+(room_graph per room polygon with walls as obstacles, portals and connector stops as anchors, through_factor costs, entrances
+joined to the nearest CW walk edge). Route check ignores crossings within 0.6 m of a door. Gate: (a)(c)(d) one exception per level,
+route check clean, (b) report only. DB: PASS, 0 wall crossings (was 1-5 per route), (c) 0 unreachable on the rebuilt graph, 10,719
+edges (was 91k); published (L3-L8, 216 rooms, 2 entrances). Y: FAIL, L4 (c) 2 unreachable (Y4-62A, Y4-68), skipped. Other models
+are gated one by one in later passes.
+
 ## Phase 3 - Detailed building plans (stub, not started; plans expected mid-December 2026)
 ### Objective
 Georeference the detailed building floor plans onto the campus footprints
