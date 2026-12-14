@@ -363,8 +363,10 @@ async function setCampus(id, { move }) {
   updateHints(); // From / To hints of this campus
   state.campusData = { contours: !!contours, buildings: full ? 'full' : buildings ? 'public' : 'none' };
   const named = (p) => (full ? { code: p.bldg_no ?? '', name: p.bldg_name ?? '' } : { code: '', name: p.osm_name ?? '' });
+  // search aliases: the indoor building's name (e.g. Sports Science Hub) and the OSM name (South Australian Sports Institute)
   state.buildings = (buildings?.features ?? []).map((f) => ({ kind: 'building', ...named(f.properties),
-    props: f.properties, center: centre(f.geometry) })).filter((b) => b.code || b.name);
+    alias: [f.properties.indoor_name, f.properties.osm_name].filter((s) => typeof s === 'string' && s),
+    props: f.properties, center: centre(f.geometry) })).filter((b) => b.code || b.name || b.alias.length);
   applyTerrain();
   const u = new URL(location.href);
   if (id === campusesJson.default) u.searchParams.delete('campus'); else u.searchParams.set('campus', id);

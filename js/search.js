@@ -21,8 +21,8 @@ export function search(rooms, buildings, query, limit = 12) {
   for (const b of buildings) {
     const k = key(b.code);
     const rank = (k && k === q) || key(b.name) === q ? -1 : k && k.startsWith(q) ? 1
-      : b.name && b.name.toLowerCase().includes(words) ? 2 : -2;
-    if (rank > -2) hits.push([rank, 1, b.code || b.name, b]);
+      : (b.name && b.name.toLowerCase().includes(words)) || (b.alias ?? []).some((s) => s.toLowerCase().includes(words)) ? 2 : -2;
+    if (rank > -2) hits.push([rank, 1, b.code || b.name || b.alias[0], b]);
   }
   for (const r of rooms) {
     const k = key(r.number);
