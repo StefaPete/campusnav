@@ -35,7 +35,7 @@ const LABEL_MIN_ZOOM = 18.6;
 // 3D on: every floor of the indoor buildings stacked (campuses.json floor_gap_m apart): slab + low walls per floor, the selected
 // floor in full colours, the others as faint grey walls only (no room fill)
 const SLAB_M = 0.3, STACK_WALL_M = 1.2, DEFAULT_FLOOR_GAP_M = 6;
-const OTHER_FLOOR = { colour: '#aeb3ba', opacity: 0.12 }; // other floors in 3D: grey walls only (no room fill), faint
+const OTHER_FLOOR = { colour: '#aeb3ba', opacity: 0.22 }; // other floors in 3D: grey walls only (no room fill), faint (0.12 + 0.1, 2026-12-14)
 const INDOOR_SWITCH_ZOOM = 17.5; // below: P as a footprint extrusion with its marker; from here: indoor layers
 const STOREY_M = 3.8, DEFAULT_FLOORS = 2; // extrusion fallback for files without extrude_m
 const MIN_EXTRUDE_M = 3;      // display only: no building drawn lower than this (data unchanged)
@@ -203,7 +203,7 @@ map.on('load', () => {
   // university buildings darker (full data); public data has no au_building: all darker
   const bcol = ['case', ['any', ['to-boolean', ['get', 'au_building']], ['has', 'src_id']], '#d6d3cc', '#e4e2dd'];
   add({ id: 'campus-bldg-3d', type: 'fill-extrusion', source: 'campus-bldg', filter: ['!', indoor], layout: { visibility: 'none' }, // 3D mode
-    paint: { 'fill-extrusion-color': bcol, 'fill-extrusion-height': height, 'fill-extrusion-opacity': fade(0.85, 0.35, 17, 18) } });
+    paint: { 'fill-extrusion-color': bcol, 'fill-extrusion-height': height, 'fill-extrusion-opacity': fade(0.51, 0.21, 17, 18) } }); // 0.6 x (0.85, 0.35): more transparent (2026-12-14)
   // 2D mode: the non-modelled buildings flat (fill + outline); modelled buildings keep their extrusion (campus-bldg-indoor)
   add({ id: 'campus-bldg-flat', type: 'fill', source: 'campus-bldg', filter: ['!', indoor],
     paint: { 'fill-color': bcol, 'fill-opacity': fade(0.9, 0.4, 17, 18) } });

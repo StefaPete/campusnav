@@ -198,10 +198,10 @@ try {
     const eq = (id, op) => JSON.stringify(m.getFilter(id)).includes(op === '!' ? '["!",["==",["get","level"],' + L + ']]' : '["==",["get","level"],' + L + ']');
     return { vis: ['rooms-3d', 'walls-3d', 'walls-3d-other'].every((id) => v(id) === 'visible'), flatOff: v('rooms-fill') === 'none',
       cur: eq('rooms-3d', '=') && eq('walls-3d', '='), oth: eq('walls-3d-other', '!'), noOtherFill: !m.getLayer('rooms-3d-other'),
-      grey: m.getPaintProperty('walls-3d-other', 'fill-extrusion-opacity') <= 0.13 && m.getPaintProperty('rooms-3d', 'fill-extrusion-opacity') === 1,
+      grey: m.getPaintProperty('walls-3d-other', 'fill-extrusion-opacity') === 0.22 && m.getPaintProperty('rooms-3d', 'fill-extrusion-opacity') === 1,
       baseLevel: JSON.stringify(m.getPaintProperty('rooms-3d', 'fill-extrusion-base')).includes('"*"') }; })()`);
   const s3 = await stackState();
-  check('3D on: stacked floors (selected floor full colour; other floors: no room fill, grey walls at half the former opacity), flat layers off', Object.values(s3).every(Boolean), JSON.stringify(s3));
+  check('3D on: stacked floors (selected floor full colour; other floors: no room fill, grey walls at opacity 0.22), flat layers off', Object.values(s3).every(Boolean), JSON.stringify(s3));
   await ev(`void ((l) => { const s = document.getElementById('floor'); s.value = String(l); s.dispatchEvent(new Event('change')); })((window.__lv0 === 2 ? 3 : 2))`);
   await sleep(500);
   const s3b = await stackState();
@@ -257,10 +257,10 @@ try {
         && q('campus-bldg-indoor-label').length === 1; })()`));
   check('campus view z16: floor rail hidden', await ev(`document.getElementById('floorsel').hidden === true
     && getComputedStyle(document.getElementById('floorsel')).display === 'none'`));
-  check('buildings: min display extrusion 3 m; zoom fades (others to 35 %, P out)', await ev(`(() => {
+  check('buildings: min display extrusion 3 m; zoom fades (non-modelled 0.51 -> 0.21, 0.6 x the former 0.85 -> 0.35; P out)', await ev(`(() => {
     const g = (l, k) => JSON.stringify(campusnav.map.getPaintProperty(l, k));
     return g('campus-bldg-3d', 'fill-extrusion-height').startsWith('["max",3,') && g('campus-bldg-indoor', 'fill-extrusion-height').startsWith('["max",3,')
-      && g('campus-bldg-3d', 'fill-extrusion-opacity') === '["interpolate",["linear"],["zoom"],17,0.85,18,0.35]'
+      && g('campus-bldg-3d', 'fill-extrusion-opacity') === '["interpolate",["linear"],["zoom"],17,0.51,18,0.21]'
       && g('campus-bldg-indoor', 'fill-extrusion-opacity').includes('"interpolate"'); })()`));
   check('layer order: buildings, indoor, route under basemap labels; building labels, ends, dot above', await ev(`(() => {
     const ids = campusnav.map.getStyle().layers.map((l) => l.id), at = (i) => ids.indexOf(i), lab = at('road-labels-o');
@@ -624,7 +624,8 @@ try {
     check(`selector -> ${c.id}: relaxed while flying, limits on arrival, URL, From / To cleared`,
       mid.moving && near(mid.min, 10, 1e-9) && v2.campus === c.id && near(v2.min, zMin, 0.005) && near(v2.zoom, zStart, 0.01)
       && url === c.id && await ev(`!campusnav.state.from && !campusnav.state.to && !new URLSearchParams(location.search).has('from')`),
-      `mid-flight min ${mid.min.toFixed(2)} moving ${mid.moving}; arrival zoom ${v2.zoom.toFixed(2)} / ${zStart.toFixed(2)}`);
+      `mid-flight min ${mid.min.toFixed(2)} moving ${mid.moving}; arrival zoom ${v2.zoom.toFixed(2)} / ${zStart.toFixed(2)}, `
+      + `min ${v2.min.toFixed(3)} / ${zMin.toFixed(3)}, campus ${v2.campus}, url ${url}`);
   }
   await open('', { keep: true });
   check('last campus remembered across reloads (localStorage)', await ev(`campusnav.state.campus`) === CS.filter((x) => !x.pilot).at(-1).id);

@@ -41,6 +41,7 @@ import import_models as IM
 
 ROOT = IM.ROOT
 OUT = ROOT / "gis" / "plans" / "fixlist"
+PLANS = ROOT / "gis" / "plans"
 TO_M = Transformer.from_crs(4326, 7854, always_xy=True)
 TO_LL = Transformer.from_crs(7854, 4326, always_xy=True)
 SCALES = sorted({round(a / b, 4) for a in (100, 200, 250, 300, 500) for b in (100, 200, 250, 300, 500)})
@@ -164,6 +165,12 @@ def footprints():
                        for g, c in zip(fps.geometry, fps.code)]
     fps["geometry"] = [g if g.geom_type == "Polygon" else max(g.geoms, key=lambda x: x.area) for g in fps.geometry]
     fps = split_footprints(fps)
+    op = PLANS / "osm_points.gpkg"  # osm_points.py (Overpass, local): the OSM building at the user's point, per code
+    if op.exists():
+        o = gpd.read_file(op, layer="footprints").to_crs(7854)
+        fps = pd.concat([fps, gpd.GeoDataFrame({"label": [f"OSMP:{a}:{n or ''}" for a, n in zip(o.osm, o["name"])], "code": "",
+                                                "names": [[n] if n else [] for n in o["name"]], "osmp": o.code, "geometry": o.geometry},
+                                               crs=7854)]).reset_index(drop=True)
     return gpd.GeoDataFrame(fps, geometry="geometry", crs=7854)
 
 
@@ -261,6 +268,26 @@ def outlines(m):
     return out
 
 
+def similarity_fit(r, outl, diag):
+    """Similarity fit (scale and rotation free) of each level outline to footprint row r: pre-scaled by the area ratio, then
+    ICP with a free scale; accepted at IoU >= 0.80 with a total scale within 0.3-3."""
+    import fit_plan as FP
+    best = None
+    g = r.geometry
+    for lv, o in outl.items():
+        s0 = min(max((g.area / o.area) ** 0.5, SIM_SCALE[0]), SIM_SCALE[1])
+        om = shapely.affinity.scale(o, s0, s0, origin=o.centroid)
+        a = FP.fit(om, g, free_scale=True)
+        tot = s0 * a.get("scale", 1.0)
+        res = FP.residuals(FP.apply_anchor(om, a), g)
+        diag.append({"label": r["label"], "similarity": True, "level": lv, "scale": round(tot, 3), "iou": res["iou"]})
+        print("fit candidate:", diag[-1])
+        if SIM_SCALE[0] <= tot <= SIM_SCALE[1] and res["iou"] >= SIM_IOU and (best is None or res["iou"] > best["key"]):
+            best = {"key": res["iou"], "res": res, "a": a, "scale": s0, "o": o, "level": lv, "label": r["label"], "g": g,
+                    "street_m": 0.0, "over_modelled": 0.0, "contain": False}
+    return best
+
+
 def autofit(m, code, log):
     """Search and apply the fit; returns info (accepted True / False, reason)."""
     import fit_plan as FP
@@ -330,7 +357,36 @@ def autofit(m, code, log):
                 print("fit candidate:", top[1])
         return best
 
-    if code in FP_POINTS:  # the user's point: the footprint containing it, else the nearest within 20 m (2026-12-14); nothing else
+    if code in FIT_ENTRANCE_OSM and "osmp" in fps and (fps.osmp == code).any():  # round 5 item 5 (H): the entrance level alone
+        r = fps[fps.osmp == code].iloc[0]
+        elv = sorted(entrance_levels(m), key=int)[0]
+        a, inside, edge = IM.partial_anchor(outl[elv], r.geometry)
+        diag.append({"label": r["label"], "contain": True, "scale": 1.0, "level": elv, "inside": inside, "edge": edge})
+        print("fit candidate:", diag[-1])
+        if inside < 0.90:
+            why = (f"needs model fix: the entrance level L{elv} alone is {inside:.0%} inside the OSM footprint {r['label']} "
+                   "(containment, scale 1; >= 90 % needed)")
+            log.add(elv, "", "georeference", "building skipped: " + why, "low", r.geometry.centroid)
+            return {"accepted": False, "reason": why, "diag": diag}
+        best = {"key": inside, "res": {"inside": inside, "edge_within_1m": edge, **FP.residuals(FP.apply_anchor(outl[elv], a), r.geometry)},
+                "a": a, "scale": 1.0, "o": outl[elv], "level": elv, "label": r["label"], "g": r.geometry, "street_m": 0.0,
+                "over_modelled": 0.0, "contain": True}
+        how = f"OSM footprint, containment of the entrance level L{elv} alone"
+        mine = rest = named = fps.iloc[0:0]
+    elif code in FP_OSM and "osmp" in fps and (fps.osmp == code).any():  # round 5 (2026-12-14): the OSM building at the user's point
+        at = fps[fps.osmp == code]
+        print("OSM footprint at the point:", list(at.label), [round(g.area) for g in at.geometry])
+        best, how = tries(at, False, named=True), "OSM footprint at the given point, IoU"
+        if best is None:
+            best, how = tries(at, True, named=True), "OSM footprint at the given point, containment"
+        if best is None:  # no sheet scale fits: similarity fit (scale 0.3-3, rotation free), IoU >= 0.80 only
+            best, how = similarity_fit(at.iloc[0], outl, diag), "OSM footprint at the given point, similarity fit"
+        if best is None:
+            why = f"OSM footprint at the given point ({at.label.iloc[0]}) does not fit (sheet scales; similarity IoU < 0.80)"
+            log.add("", "", "georeference", "building skipped: " + why, "low", at.geometry.iloc[0].centroid)
+            return {"accepted": False, "reason": why, "diag": diag}
+        mine = rest = named = at.iloc[0:0]
+    elif code in FP_POINTS:  # the user's point: the footprint containing it, else the nearest within 20 m (2026-12-14); nothing else
         lat, lon = FP_POINTS[code]
         P = shapely.Point(*TO_M.transform(lon, lat))
         at = fps[fps.contains(P)]
@@ -350,7 +406,8 @@ def autofit(m, code, log):
         best, how = tries(mine, False), "code match, IoU"
         if best is None and len(mine):
             best, how = tries(mine, True), "code match, containment"
-    named = name_matches(fps, m["index"].get("name") or "", code) if code not in FP_POINTS else named
+    named = (name_matches(fps, m["index"].get("name") or "", code)
+             if code not in FP_POINTS and code not in FP_OSM and code not in FIT_ENTRANCE_OSM else named)
     if best is None and len(named):  # name match: any distance within the campus extent, sheet-scale factors (2026-12-14)
         best, how = tries(named, False, named=True), "name match, IoU"
         if best is None:
@@ -373,11 +430,11 @@ def autofit(m, code, log):
     transform_model(m, xf)
     m["_fp"] = best["g"]
     conf = "high" if how.startswith("code") and not best["contain"] and res["iou"] >= 0.85 else "medium" if how.startswith("code") else "low"
-    info = {"accepted": True, "footprint": best["label"], "how": how, "scale": s, "iou": res["iou"], "median_m": res["median_m"],
+    info = {"accepted": True, "footprint": best["label"], "how": how, "scale": round(s * a.get("scale", 1.0), 4), "iou": res["iou"], "median_m": res["median_m"],
             "inside": res.get("inside"), "rotation_deg": a["rotation_deg"], "shift_m": round((a["dx"] ** 2 + a["dy"] ** 2) ** 0.5, 2),
             "level": best["level"], "street_m": best["street_m"], "over_modelled": best["over_modelled"]}
     fitted = FP.apply_anchor(shapely.affinity.scale(o, s, s, origin=c0), a)
-    log.add(best["level"], "", "georeference", f"fit to {best['label']} ({how}): scale {s}, IoU {res['iou']}, inside {res.get('inside')}, "
+    log.add(best["level"], "", "georeference", f"fit to {best['label']} ({how}): scale {info['scale']}, IoU {res['iou']}, inside {res.get('inside')}, "
             f"rotation {a['rotation_deg']:.1f} deg, shift {info['shift_m']} m", conf, fitted.boundary)
     return info
 
@@ -468,6 +525,10 @@ CLIP_MAX_SHARE = 0.15  # clipping more of a level than this fails the building
 FP_POINTS = {"7B": (-34.925303238526915, 138.59102018304523), "HH": (-34.92276836116742, 138.59198665352045),  # lat, lon (user)
              "HC": (-34.92233538563005, 138.58950630939833), "CC": (-34.92600254213908, 138.59145705417728),
              "ER": (-34.92215416713355, 138.5916211579012), "SA": (-34.921210, 138.589690)}
+FP_OSM = {"SA", "HH", "HC", "EM", "CC"}  # round 5 (2026-12-14): OSM building at the point (osm_points.py) instead of the AU record
+FIT_ENTRANCE_OSM = {"H"}  # round 5 item 5: the entrance level alone, containment in the OSM footprint; else "needs model fix"
+SIM_SCALE = (0.3, 3.0)
+SIM_IOU = 0.80
 FIT_MIN = {"N": 0.75}  # fit level share inside its footprint (+2 m), default 0.85 (N: 2026-12-14, render decides)
 
 
