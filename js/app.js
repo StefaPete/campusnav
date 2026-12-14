@@ -1411,11 +1411,11 @@ async function sendFeedback(e) {
   const desc = $('fb-desc').value.trim();
   if (desc.length < 5 || desc.length > 4000) { fbStatus('Please describe it in 5 to 4000 characters.', 'err'); $('fb-desc').focus(); return; }
   if ($('fb-email').value && !$('fb-email').checkValidity()) { fbStatus('Please check the email address (or leave it empty).', 'err'); return; }
-  const token = tsWidget !== null ? window.turnstile?.getResponse(tsWidget) : '';
-  if (!token) { fbStatus('Please wait for the spam check to finish, then send again.', 'err'); return; }
+  const tsResponse = tsWidget !== null ? window.turnstile?.getResponse(tsWidget) : '';
+  if (!tsResponse) { fbStatus('Please wait for the spam check to finish, then send again.', 'err'); return; }
   const body = Object.fromEntries(new FormData(f));
   body.description = desc;
-  body['cf-turnstile-response'] = token;
+  body['cf-turnstile-response'] = tsResponse;
   $('fb-send').disabled = true;
   fbStatus('Sending…');
   try {
