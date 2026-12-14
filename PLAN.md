@@ -1556,3 +1556,12 @@ the two atrium-void labels left out; 12 leader ends misread on partitions replac
 fails the fit gate: the L8 sheet covers only part of SAHMRI (65 x 47 m vs a 110 x 55 m footprint), rigid fit IoU 0.23 (gate 0.85),
 median 4.8 m (gate 1.0 m); 32 of 43 labels placed, printed areas 2 of 11 within 5 %. The invented ground entrance and lift to L8
 wait for a fit rule for partial sheets (a gate change: user decision).
+SA published (2026-12-15, partial-sheet gate approved): kaurna_slice1.py `fit: containment` (contain_fit: rigid, sheet scale, the
+drawn plan, concave hull of the line work, >= 95 % inside the footprint + 2 m, then best edge match: 100 % inside, diagrid along
+the footprint's NE edge, render checked); `floor_from_footprint` clipped to the drawn extent (the sheet's floor ring is open: walls
+are 0.72 pt only at the core / offices, facade and atrium edges are fine lines); atria / voids labelled SA8-E01..E04 (not in the
+graph). `invented_access` (low, approximate): ground entrance (L0, DEM 38.67 m) at the footprint edge point nearest the North
+Terrace walk edges (where an OSM footway meets the SW edge, 0 m), ground walk 54 m to below the L8 lift core, lift_approx L0 -> L8
+(route step "Take the lift from L0 to L8 (approximate)"); L8 at 38.67 + 8 x 3.8 = 69.07 m AHD; L0 published as the footprint outline
+(no rooms); the sheet's 2 doors onto atria / bridges dropped. Targets: (a) 40/40, (b) 100 % of 66, (c) 151/151 standard + step-free,
+(d) 95.3 % covered / 0 overlaps; connectors on L8 only (single sheet; GAP by construction); (e) 6/14. index.json approximate: true.

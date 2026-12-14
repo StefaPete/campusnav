@@ -159,6 +159,12 @@ def configure(cfg):
     if cfg.get("dem"):  # site outside the local DEM: a terrain GeoTIFF in EPSG:7854 (terrain_tiles.py), flagged in the report
         g["DEM"] = ROOT / cfg["dem"]
     g["INFER_ENTRANCES"] = bool(cfg.get("infer_entrances"))
+    # partial sheets (2026-12-15, approved): fit "containment" = the drawn plan >= CONTAIN_MIN inside the footprint + CONTAIN_BUF,
+    # rigid, sheet scale, position by best edge match; invented_access: {lift_room, toward: [[x, y], [x, y]] (MGA line of the
+    # street whose walk edges the entrance faces)}: one ground entrance at the footprint edge point nearest those walk edges, a ground
+    # walk to below the lift core and an invented lift to it (kind lift_approx), all approximate; the sheet's own external doors dropped
+    g["FIT_MODE"] = cfg.get("fit", "rigid")
+    g["INVENTED"] = cfg.get("invented_access") or None
     if cfg.get("footprint"):  # a building outside the AU footprint file (e.g. an OSM way): gpkg, layer buildings, bldg_no
         g["FOOTPRINT"] = Path(cfg["footprint"])
     if cfg.get("wall_widths"):
@@ -1348,9 +1354,64 @@ def footprint_ref():
     return max(shapely.get_parts(fp[fp["bldg_no"] == BLDG_NO].geometry.iloc[0]), key=lambda g: g.area)
 
 
+CONTAIN_MIN, CONTAIN_BUF = 0.95, 2.0  # partial sheets: share of the drawn plan inside the footprint buffered by this (m)
+
+
+def drawn_extent(d):
+    """The drawn plan of a level (plan frame): concave hull of all its line work (a partial sheet's floor ring is open)."""
+    pts = shapely.get_coordinates(shapely.segmentize(d["wall_ink"].boundary, 1.0))
+    return shapely.make_valid(shapely.concave_hull(shapely.MultiPoint(pts), ratio=0.05))
+
+
+def contain_fit(plan, ref):
+    """Containment fit for a sheet showing part of the building: rigid (rotation about the centroid + shift, sheet scale), >= CONTAIN_MIN
+    of `plan` inside ref + CONTAIN_BUF, then the best edge match (share of the plan outline within 1 m of the footprint outline).
+    Returns (anchor, {inside, edge_within_1m, iou, median_m})."""
+    from scipy.optimize import minimize
+    origin = np.array(plan.centroid.coords[0])
+    pts = boundary_points(plan)
+    rb, rbuf = ref.boundary, ref.buffer(CONTAIN_BUF)
+
+    def anchor(x):
+        return {"rotation_deg": round(float(x[0]), 4), "origin": [round(float(v), 3) for v in origin],
+                "dx": round(float(x[1]), 3), "dy": round(float(x[2]), 3)}
+
+    def stats(x):
+        a = anchor(x)
+        s = apply_anchor(plan, a)
+        d = shapely.distance(shapely.points(transform_xy(pts, a)), rb)
+        return s.intersection(rbuf).area / s.area, float(np.mean(d <= 1.0)), float(np.mean(np.minimum(d, 8)))
+
+    def score(x):
+        inside, edge, md = stats(x)
+        return -(edge - 0.02 * md) + 50 * max(0.0, CONTAIN_MIN - inside)
+    t0 = np.array(ref.centroid.coords[0]) - origin
+    best = None
+    for rot in range(-180, 180, 10):
+        for dx in (-10, 0, 10):
+            for dy in (-10, 0, 10):
+                r = minimize(score, [rot, t0[0] + dx, t0[1] + dy], method="Nelder-Mead",
+                             options={"xatol": 0.02, "fatol": 1e-5, "maxiter": 300})
+                if best is None or r.fun < best.fun:
+                    best = r
+    a = anchor(best.x)
+    inside, edge, _ = stats(best.x)
+    return a, {"inside": round(inside, 3), "edge_within_1m": round(edge, 3), **residuals(apply_anchor(plan, a), ref)}
+
+
+def level_fit(lv, ref):
+    """(fit-level -> MGA anchor, residuals): rigid outline fit, or containment of the drawn plan (FIT_MODE containment)."""
+    if FIT_MODE == "containment":
+        a3, res = contain_fit(drawn_extent(lv[FIT_LEVEL]), ref)
+        return a3, {**res, "note": f"containment (partial sheet): {res['inside']:.1%} of the drawn plan inside the footprint "
+                                   f"+ {CONTAIN_BUF:g} m (>= {CONTAIN_MIN:.0%}), {res['edge_within_1m']:.1%} of its outline within 1 m of the footprint edge"}
+    a3 = fit(lv[FIT_LEVEL]["outline"], ref)
+    return a3, residuals(apply_anchor(lv[FIT_LEVEL]["outline"], a3), ref)
+
+
 def anchors(lv):
     """(L03 -> MGA fit, {level: (registration to L03, rows)}, {level: plan -> MGA function})."""
-    a3 = fit(lv[FIT_LEVEL]["outline"], footprint_ref())
+    a3 = level_fit(lv, footprint_ref())[0]
     reg = register(lv)
     to_mga = {L: (lambda g, L=L: apply_anchor(apply_anchor(g, reg[L][0]), a3)) for L in lv if reg[L][0] is not None}
     return a3, reg, to_mga
@@ -1509,9 +1570,8 @@ def build(lv, backgrounds=False):
     fp = fp[fp["bldg_no"] == BLDG_NO]
     ref = max(shapely.get_parts(fp.geometry.iloc[0]), key=lambda g: g.area)
     # fit L03 to the footprint (rigid, scale from the bar), register L02 / L04 to L03 on the cores
-    a3 = fit(lv[FIT_LEVEL]["outline"], ref)
-    res = residuals(apply_anchor(lv[FIT_LEVEL]["outline"], a3), ref)
-    if ROLE == "build" and res["iou"] < FIT_IOU_MIN:  # sheet outline holds yards / decks: fit the indoor rooms
+    a3, res = level_fit(lv, ref)
+    if ROLE == "build" and res["iou"] < FIT_IOU_MIN and FIT_MODE != "containment":  # sheet outline holds yards / decks: fit the indoor rooms
         ind = shapely.union_all([r["geometry"].buffer(0.4, join_style="mitre") for r in lv[FIT_LEVEL]["rooms"]
                                  if r["category"] != "outdoor"]).buffer(-0.1, join_style="mitre")
         ind = shapely.Polygon(max(shapely.get_parts(ind), key=lambda g: g.area).exterior)
@@ -1618,6 +1678,21 @@ def build(lv, backgrounds=False):
                 ext.append({"geometry": q, "kind": "door", "rooms": [rooms2[k]["room_id"]], "room": k, "facade_m": None,
                             "rule": f"approximate (inferred: {walk.distance(q):.1f} m from the walk network)"})
         print(f"  inferred {len(ext)} approximate entrances")
+    inv = None
+    if INVENTED:  # partial sheet without the street level: the sheet's doors (onto atria / bridges) are no entrances
+        og = json.loads(OUTDOOR.read_text(encoding="utf-8"))
+        tm = Transformer.from_crs(4326, 7854, always_xy=True)
+        street = LineString(INVENTED["toward"])
+        walk = [LineString(np.c_[tm.transform(*np.array([q[:2] for q in ge]).T)]) for ge in og["geom"] if ge]
+        near = shapely.union_all([w for w in walk if w.distance(street) < 15.0 and w.distance(ref) < 60.0])
+        fp_edge = ref.exterior
+        p_ent = nearest_points(fp_edge, near)[0]
+        k_lift = next(i for i, r in enumerate(rooms2) if r["room_id"] == INVENTED["lift_room"])
+        p_core = rooms2[k_lift]["geometry_mga"].representative_point()
+        inv = {"pt": p_ent, "core": p_core, "street_m": round(p_ent.distance(near), 2), "lift_room": INVENTED["lift_room"]}
+        print(f"  invented ground entrance {inv['street_m']} m from the street's walk edges; ground walk "
+              f"{p_ent.distance(p_core):.1f} m to below {INVENTED['lift_room']}; dropped {len(ext)} sheet doors")
+        ext = []
     lv[G]["ext_rooms"] = {e["room"] for e in ext}
     # heights: DEM at the external doors; spread along the footprint outline
     dem = rasterio.open(DEM)
@@ -1643,6 +1718,10 @@ def build(lv, backgrounds=False):
                   "ramp_top": round(float(np.median([z for _, z in acc["ramp_tops"]])), 2) if acc["ramp_tops"] else None}
     z02 = acc["est"]["flights"] or acc["est"]["ramp_top"] or z_door
     z_floor = {L: round(z02 + (L - G) * STOREY_HEIGHT_M, 2) for L in lv}
+    if inv:  # ground (L0) at the DEM of the invented entrance, the sheet's levels n x storey above it
+        inv["z"] = round(float(zs([inv["pt"]])[0]), 2)
+        z02 = inv["z"]
+        z_floor = {0: inv["z"], **{L: round(inv["z"] + L * STOREY_HEIGHT_M, 2) for L in lv}}
     # graph (build_data.py room_graph; nodes EPSG:7854 + level)
     g = Graph()
     anchors = {(L, i): [] for L, d in lv.items() for i in range(len(d["rooms"]))}
@@ -1757,6 +1836,17 @@ def build(lv, backgrounds=False):
             centres[r["room_id"]] = room_graph_parts(g, row, anchors[(L, i)], factor, r["room_id"])
             if r["category"] == "steps":  # in-level steps: not step-free (router step_kinds)
                 g.edges[n0:] = [(a_, b_, c_, s_, "steps") for a_, b_, c_, s_, _ in g.edges[n0:]]
+    if inv:  # invented: entrance (L0) -> ground walk -> below the lift core -> lift_approx to the sheet's lift room
+        n_e, n_c = g.node(inv["pt"], 0), g.node(inv["core"], 0)
+        g.edge(n_e, n_c, inv["pt"].distance(inv["core"]) / WALK_SPEED, "walk")
+        g.edge(n_c, centres[inv["lift_room"]], LIFT_S + LIFT_FLOOR_S * G, "lift_approx")
+        conn_kinds["lift_approx"] = "lift"  # not in stops (L0 has no sheet): reported as invented access
+        ext.append({"geometry": inv["pt"], "kind": "door", "rooms": [inv["lift_room"]], "room": None, "facade_m": None,
+                    "node": n_e, "access": "walk", "access_note": "invented ground entrance (no street level on the sheets)",
+                    "z": inv["z"], "z_range": (inv["z"], inv["z"]),
+                    "rule": f"approximate (invented: footprint edge nearest the street, {inv['street_m']} m; lift to "
+                            f"L{G} invented at the L{G} lift core)"})
+        entrances.append(n_e)
     # L02 zones: parts of the graph (all edges) without the main floor (the ramp top, else the first entry with
     # steps, else the first entry) that hold an external entry: a zone at the DEM of that entry (dining wing)
     comp0 = components(len(g.nodes), g.edges)
@@ -1933,12 +2023,14 @@ def build(lv, backgrounds=False):
     sdf[sdf["kind"] == "stair"].to_file(gpkg, layer="stairs", mode="a")
     sdf[sdf["kind"] == "lift"].to_file(gpkg, layer="lifts", mode="a")
     gpd.GeoDataFrame([{"level": L, "geometry": to_mga[L](d["outline"])} for L, d in lv.items()]
-                     + [{"level": -1, "geometry": ref}], crs=7854).to_file(gpkg, layer="outlines", mode="a")
+                     + [{"level": -1, "geometry": ref}] + ([{"level": 0, "geometry": ref}] if inv else []),  # invented L0: the footprint
+                     crs=7854).to_file(gpkg, layer="outlines", mode="a")
     xyz = np.array(g.nodes)
     lon, lat = back.transform(xyz[:, 0], xyz[:, 1])
     (OUT / f"{PREFIX}_graph.json").write_text(json.dumps({
         "crs": "EPSG:4326", "building": f"CITY_WEST_{CODE}", "topology_src": "plans", "walk_speed": WALK_SPEED,
-        "levels": [{"level": L, "z_floor_m_ahd": z_floor[L], "storey_height_m": STOREY_HEIGHT_M} for L in sorted(lv)],
+        "levels": [{"level": L, "z_floor_m_ahd": z_floor[L], "storey_height_m": STOREY_HEIGHT_M}
+                   for L in sorted(set(lv) | ({0} if inv else set()))],
         "zones": acc["zones"], "z_note": "node z = floor (main L02 from the ramp top / entry flights, zones at their "
         "entry DEM, L03 / L04 + n x storey), ramps sloped",
         "node_fields": ["lon", "lat", "level", "z"],

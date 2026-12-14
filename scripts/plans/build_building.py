@@ -80,8 +80,9 @@ def main():
             if reg[L][0] is None:
                 continue
             fp = eng.inverse_anchor(eng.inverse_anchor(ref, a3), reg[L][0])
-            lv[L] = eng.process_level(L, *sheets[L], door_pts=op.get(L, ()),
-                                       extra_floor=fp.intersection(shapely.box(*lv[L]["wall_ink"].bounds)))
+            # partial sheet (fit: containment): the drawn extent within the footprint, not the footprint's undrawn rest
+            clip = eng.drawn_extent(lv[L]) if eng.FIT_MODE == "containment" else shapely.box(*lv[L]["wall_ink"].bounds)
+            lv[L] = eng.process_level(L, *sheets[L], door_pts=op.get(L, ()), extra_floor=fp.intersection(clip))
             print(f"L{L:02d}: floor outline extended by the fitted footprint ({lv[L]['outline'].area:.0f} m2)")
     eng.build(lv, backgrounds=args.backgrounds)
 
