@@ -208,7 +208,7 @@ for (const c of cs.filter((x) => x.outdoor_routing)) {
 
 // City West indoor: entrance links per building (regression guard for the entrance rules); JS1-90 (Hindley St)
 // is an entrance but not step-free (street DEM 1.08 m off its floor, no ramp / steps drawn)
-const ENTRANCES_CW = { K: 2, DP: 6, L: 2, LB: 7, JS: 6, DB: 2, Y: 15, S: 3, EH: 2, PH: 5 };
+const ENTRANCES_CW = { K: 2, DP: 6, L: 2, LB: 7, JS: 6, DB: 2, Y: 15, S: 3, EH: 2, PH: 5, AU: 3 };
 const cwIndex = (() => { try { return JSON.parse(readFileSync(file('campus/CITY_WEST/indoor/index.json'), 'utf8')); } catch { return null; } })();
 if (cwIndex) {
   const got = {};
