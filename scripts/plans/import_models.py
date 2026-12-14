@@ -449,7 +449,38 @@ def load(code, root=MODELS):
             "qa": rd("qa_report.json")["qa"], "summary": rd("summary.json")}
 
 
-def fit_model(m, code, only=None, scale=1.0, tol=0.25, radius=150.0):
+def partial_anchor(om, g):
+    """Containment fit for a model that covers only part of its footprint: rigid (rotation about the centroid + shift) maximising the
+    model area inside `g`, then the share of the model outline within 1 m of the footprint outline (street-facing edges)."""
+    import fit_plan as FP
+    from scipy.optimize import minimize
+    origin = np.array(om.centroid.coords[0])
+    pts = FP.boundary_points(om)
+    gb = g.boundary
+
+    def anchor(x):
+        return {"rotation_deg": float(x[0]), "origin": [float(v) for v in origin], "dx": float(x[1]), "dy": float(x[2])}
+
+    def score(x):
+        s = FP.apply_anchor(om, anchor(x))
+        inside = s.intersection(g).area / s.area
+        d = shapely.distance(shapely.points(FP.transform_xy(pts, anchor(x))), gb)
+        return -(inside * 10 - np.mean(np.minimum(d, 8)) * 0.3 - np.mean(d <= 1.0))
+    cy = np.array(g.centroid.coords[0]) - origin
+    best = None
+    for rot in range(-180, 180, 15):
+        for dx in (-8, 0, 8):
+            for dy in (-8, 0, 8):
+                r = minimize(score, [rot, cy[0] + dx, cy[1] + dy], method="Nelder-Mead", options={"xatol": 0.02, "fatol": 1e-4, "maxiter": 400})
+                if best is None or r.fun < best.fun:
+                    best = r
+    a = anchor(best.x)
+    s = FP.apply_anchor(om, a)
+    d = shapely.distance(shapely.points(FP.transform_xy(pts, a)), gb)
+    return a, round(float(s.intersection(g).area / s.area), 3), round(float(np.mean(d <= 1.0)), 3)
+
+
+def fit_model(m, code, only=None, scale=1.0, tol=0.25, radius=150.0, partial=False):
     """Georeference check: rigid fit (fit_plan.fit, scale fixed unless `scale`) of the model's largest level outline to the
     footprint (AU buildings.geojson + OSM_CW) within `radius` m whose area is within +-tol of it, best IoU after the fit.
     Transforms rooms, walls and graph nodes of `m` in place. Returns info: footprint, iou_before, iou, median_m, rotation, shift."""
@@ -482,13 +513,19 @@ def fit_model(m, code, only=None, scale=1.0, tol=0.25, radius=150.0):
             g = r.geometry if r.geometry.geom_type == "Polygon" else max(r.geometry.geoms, key=lambda x: x.area)
             if not only and not 1 - tol <= om.area / g.area <= 1 + tol:
                 continue
-            a = FP.fit(om, g)
-            res = FP.residuals(FP.apply_anchor(om, a), g)
-            if best is None or res["iou"] > best[0]["iou"]:
-                best = (res, a, r["label"], om.intersection(g).area / om.union(g).area, lv_, o_)
+            if partial:
+                a, inside, edge = partial_anchor(om, g)
+                res = FP.residuals(FP.apply_anchor(om, a), g)
+                res["inside"], res["edge"] = inside, edge
+            else:
+                a = FP.fit(om, g)
+                res = FP.residuals(FP.apply_anchor(om, a), g)
+            key = res["inside"] + res["edge"] if partial else res["iou"]
+            if best is None or key > best[6]:
+                best = (res, a, r["label"], om.intersection(g).area / om.union(g).area, lv_, o_, key)
     if best is None:
         return None
-    res, a, label, iou0, lv, o = best
+    res, a, label, iou0, lv, o, _ = best
     to_m, to_ll = Transformer.from_crs(4326, 7854, always_xy=True), Transformer.from_crs(7854, 4326, always_xy=True)
     ctr = o.centroid
 
@@ -510,7 +547,7 @@ def fit_model(m, code, only=None, scale=1.0, tol=0.25, radius=150.0):
     for n in m["graph"]["nodes"]:
         n["lon"], n["lat"] = (round(v, 8) for v in xf(n["lon"], n["lat"]))
     return {"footprint": label, "iou_before": round(iou0, 3), "iou": res["iou"], "median_m": res["median_m"],
-            "rotation_deg": a["rotation_deg"], "shift_m": round((a["dx"] ** 2 + a["dy"] ** 2) ** 0.5, 2), "level": lv}
+            "inside": res.get("inside"), "edge_within_1m": res.get("edge"), "rotation_deg": a["rotation_deg"], "shift_m": round((a["dx"] ** 2 + a["dy"] ** 2) ** 0.5, 2), "level": lv}
 
 
 def infer_doors(m, rc, graph_rooms):
@@ -532,7 +569,7 @@ def infer_doors(m, rc, graph_rooms):
     for lv, (_, _, _, ids) in rc.items():
         bad = {i for i in ids if "(step-free)" not in i}
         for rid in sorted(bad):
-            if (int(lv), rid) not in feats:
+            if (int(lv), rid) not in feats or (int(lv), rid) in m.setdefault("_inferred", set()):  # one try per room
                 continue
             pr, g = feats[(int(lv), rid)]
             best = {}
@@ -559,8 +596,41 @@ def infer_doors(m, rc, graph_rooms):
             m["graph"]["nodes"].append({"i": nxt, "level": str(lv), "z": 0, "lon": lon, "lat": lat, "kind": "door", "entrance": False,
                                         "steps": False, "room": f"{lv}:{rid}", "inferred": True})
             nxt += 1
+            m["_inferred"].add((int(lv), rid))
             added.append({"room_id": rid, "level": int(lv), "to": r2, "lon": round(lon, 7), "lat": round(lat, 7)})
     return added
+
+
+def fit_png(m, code, label, path):
+    """Local render for the georeference check: model outlines (per level) over the footprint, neighbouring footprints and the
+    OSM streets / paths (gis/footprints/_work/app/CITY_WEST_osm_paths.json). Not published."""
+    import geopandas as gpd
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from shapely.ops import unary_union
+    au = gpd.read_file(ROOT / "data" / "campus" / "CITY_WEST" / "buildings.geojson")
+    fp = au[au["bldg_no"].astype(str) == label.split(":", 1)[-1]] if label.startswith("AU:") else None
+    rooms = gpd.GeoDataFrame.from_features(m["rooms"]["features"], crs=4326)
+    walls = gpd.GeoDataFrame.from_features(m["walls"]["features"], crs=4326)
+    c = rooms.union_all().centroid
+    fig, ax = plt.subplots(figsize=(9, 9))
+    au.plot(ax=ax, color="#e8e6e0", edgecolor="#bbb", linewidth=0.5)
+    if fp is not None and len(fp):
+        fp.plot(ax=ax, facecolor="none", edgecolor="#1565c0", linewidth=2.5)
+    osm = ROOT / "gis" / "footprints" / "_work" / "app" / "CITY_WEST_osm_paths.json"
+    if osm.exists():
+        for w in json.loads(osm.read_text(encoding="utf-8"))["elements"]:
+            if w["type"] == "way" and "geometry" in w:
+                ax.plot([q["lon"] for q in w["geometry"]], [q["lat"] for q in w["geometry"]], color="#7cb342" if w["tags"].get("highway") in ("footway", "path", "pedestrian", "steps") else "#999", linewidth=1)
+    for lv, g in rooms.groupby("level"):
+        gpd.GeoSeries([unary_union(g.geometry.buffer(0.00001)).boundary]).plot(ax=ax, color="#d4007a", linewidth=0.8, alpha=0.6)
+    ax.set_xlim(c.x - 0.0012, c.x + 0.0012)
+    ax.set_ylim(c.y - 0.001, c.y + 0.001)
+    ax.set_aspect(1 / np.cos(np.radians(c.y)))
+    ax.set_title(f"{code}: model outlines (magenta) vs footprint {label} (blue), streets/paths (grey/green)")
+    fig.savefig(path, dpi=80)
+    plt.close(fig)
 
 
 def main():
@@ -570,11 +640,14 @@ def main():
     ap.add_argument("--publish", action="store_true", help="write into data/campus/CITY_WEST/indoor and merge the index.json entry (gate must pass)")
     ap.add_argument("--fit", action="store_true", help="georeference check: rigid fit to a footprint (IoU >= 0.85, median <= 1 m or the gate fails)")
     ap.add_argument("--infer", action="store_true", help="add inferred doors for tier-1 rooms (c) finds unreachable (up to 3 rounds); (c) is then judged on the rebuilt graph")
+    ap.add_argument("--partial", action="store_true", help="containment fit (model covers part of --fp footprint): accept inside >= 95 %% and edge_within_1m >= 0.25")
     ap.add_argument("--fp", help="only footprints whose label contains this (e.g. AU:EH, OSM:747)")
     ap.add_argument("--scale", type=float, default=1.0, help="sheet-scale factor applied before the fit")
     args = ap.parse_args()
     m = load(args.code)
-    fitinfo = fit_model(m, args.code, args.fp, args.scale) if args.fit else None
+    fitinfo = fit_model(m, args.code, args.fp, args.scale, partial=args.partial) if args.fit else None
+    if fitinfo:
+        fit_png(m, args.code, fitinfo["footprint"], ROOT / "gis" / "plans" / f"{args.code}_fit.png")
     name = m["index"]["name"]
     res = gate(m["qa"], m["summary"]["entrances"])
     outdoor = json.loads(OUTDOOR.read_text(encoding="utf-8")) if OUTDOOR.exists() else None
@@ -604,7 +677,8 @@ def main():
         if max(ms, mf) > 1 and str(lv) in res:
             res[str(lv)].append(f"(c) rebuilt graph: {ms} not reachable, {mf} not step-free of {n_} ({', '.join(ids[:6])})")
     if args.fit:
-        ok = fitinfo and fitinfo["iou"] >= 0.85 and fitinfo["median_m"] <= 1.0
+        ok = fitinfo and ((fitinfo["inside"] >= 0.95 and fitinfo["edge_within_1m"] >= 0.25) if args.partial
+                          else fitinfo["iou"] >= 0.85 and fitinfo["median_m"] <= 1.0)
         res["georeference"] = [] if ok else [f"fit: {fitinfo}"]
         ls = [l.get("length_m") or 0 for l in g.get("entrance_links", [])]
         if ls and min(ls) > 15:  # decided 2026-12-14: at least one entrance within 15 m; the others are reported in the report
