@@ -530,6 +530,11 @@ try {
     const bad = [];
     for (const [vw, vh, mobile] of VIEWS) {
       await send('Emulation.setDeviceMetricsOverride', { width: vw, height: vh, deviceScaleFactor: 1, mobile });
+      // wait until the map has taken the new size (and its min zoom with it) before measuring: up to 5 s
+      for (let k = 0; k < 20; k++) {
+        await sleep(250);
+        if (await ev(`window.innerWidth === ${vw} && campusnav.map.getCanvas().clientWidth === campusnav.map.getContainer().clientWidth`)) break;
+      }
       await sleep(250);
       for (const [name, dx, dy, bearing] of [['centre', 0, 0, 0], ...EDGES]) {
         await ev(`void campusnav.map.jumpTo({ center: [${cx + dx}, ${cy + dy}], zoom: 0, pitch: 0, bearing: 0 })`);
@@ -625,7 +630,13 @@ try {
       for (const f of blocked) overrides.set(dir + f, 404);
       await open(`?campus=${c.id}`);
       const got = await ev(`campusnav.state.campusData?.buildings`);
-      const n = await ev(`campusnav.map.querySourceFeatures('campus-bldg').length`);
+      // wait for the building source to load (setData is async; counting too early gave 0 once): up to 10 s
+      let n = 0;
+      for (let k = 0; k < 40; k++) {
+        n = await ev(`campusnav.map.isSourceLoaded('campus-bldg') ? campusnav.map.querySourceFeatures('campus-bldg').length : -1`);
+        if (mode === 'none' ? n === 0 : n > 0) break;
+        await sleep(250);
+      }
       const pub = mode === 'public' ? await ev(`(() => { const f = campusnav.map.querySourceFeatures('campus-bldg');
         return f.every((x) => 'src_id' in x.properties && !('bldg_no' in x.properties)); })()`) : true;
       // full: the local file; where it is absent (published checkout) public is the fallback
