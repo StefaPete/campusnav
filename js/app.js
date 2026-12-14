@@ -17,6 +17,8 @@ import { PROFILE_KINDS, profileData, renderProfile } from './profile.js';
 import { search, findRoom } from './search.js';
 
 const ROUTE = '#d4007a';
+export const APP_VERSION = '2026-12-14'; // shown in feedback reports
+const FEEDBACK_REPO = 'https://github.com/StefaPete/campusnav-feedback/issues/new';
 const CATEGORY_COLOURS = {
   office: '#a9c8ec', teaching: '#f6c86b', lab: '#cdb8ea', meeting: '#a9d9a0',
   circulation: '#e4e4e2', toilet: '#86d0c9', stair: '#e98b8b', lift: '#e98b8b',
@@ -144,7 +146,7 @@ const map = new maplibregl.Map({
   attributionControl: { compact: true, customAttribution: '<a href="#about" class="about-link">Data &amp; attribution</a>' },
 });
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
-window.campusnav = { map, state, get graph() { return graph; }, visibleCentre: () => visibleCentre() }; // handle for debugging and checks
+window.campusnav = { map, state, get graph() { return graph; }, visibleCentre: () => visibleCentre(), feedbackUrl: (t) => feedbackUrl(t) }; // handle for debugging and checks
 
 const empty = { type: 'FeatureCollection', features: [] };
 // campus-wide floor (2026-12-09 redesign): every indoor building of the campus shows the selected floor only; a
@@ -1134,3 +1136,26 @@ const toggleSheet = () => $('panel').classList.toggle('open');
 $('handle').onclick = toggleSheet;
 $('handle').onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleSheet(); } };
 $('legend').innerHTML = LEGEND.map(([name, cat]) => `<li><i style="background:${CATEGORY_COLOURS[cat]}"></i>${name}</li>`).join('');
+
+// ---------- feedback (2026-12-14): prefilled GitHub issue forms (campus, app link with view / floor / route, version) ----------
+export function feedbackUrl(template) {
+  const app = new URL(location.href);
+  const c = map.getCenter();
+  app.searchParams.set('at', `${c.lat.toFixed(6)},${c.lng.toFixed(6)}`);
+  app.searchParams.set('z', map.getZoom().toFixed(2));
+  app.searchParams.set('level', String(state.level));
+  const where = [state.indoor?.name, state.selected, state.from?.id && `from ${state.from.id}`, state.to?.id && `to ${state.to.id}`]
+    .filter(Boolean).join(', ');
+  const u = new URL(FEEDBACK_REPO);
+  u.searchParams.set('template', `${template}.yml`);
+  u.searchParams.set('campus', CAMPUSES.get(state.campus)?.name ?? state.campus ?? '');
+  if (where) u.searchParams.set('location', where);
+  u.searchParams.set('app_state', app.href.replace(/%2C/gi, ','));
+  u.searchParams.set('version', APP_VERSION);
+  return u.href;
+}
+for (const [id, tpl] of [['fb-bug', 'bug'], ['fb-idea', 'suggestion']]) {
+  const a = $(id);
+  const set = () => { a.href = feedbackUrl(tpl); };
+  for (const ev of ['pointerdown', 'focus', 'click']) a.addEventListener(ev, set);
+}

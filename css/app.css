@@ -72,6 +72,8 @@ header .sub { color: var(--muted); font-size: 13px; }
 .legend summary { color: var(--muted); font-size: 13px; cursor: pointer; }
 .legend ul { list-style: none; padding: 0; margin: 6px 0 0; display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
 .legend li { display: flex; gap: 6px; align-items: center; font-size: 13px; }
+.feedback { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+.feedback a { color: inherit; }
 .legend i { width: 14px; height: 14px; border-radius: 3px; border: 1px solid rgb(0 0 0 / 15%); }
 
 /* Floor rail and tilt toggle */

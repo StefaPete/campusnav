@@ -835,6 +835,19 @@ try {
     check('City West search: "Sports Science Hub" and its alias "South Australian Sports Institute" find the building; S indoor marked',
       sHits.every((n) => n > 0) && await ev(`campusnav.state.bldgData.features.some((x) => x.properties.has_indoor === 'S')`), JSON.stringify(sHits));
     await ev(`(() => { document.getElementById('q').value = ''; document.getElementById('q').dispatchEvent(new Event('input')); })()`);
+    // 2026-12-14 feedback links: present, prefilled (campus, app link with view / floor, version), clear of rail / 3D / zoom
+    const fb = await ev(`(() => { const a = document.getElementById('fb-bug'), b = document.getElementById('fb-idea');
+      a.dispatchEvent(new Event('focus')); b.dispatchEvent(new Event('focus'));
+      const u = new URL(a.href), v = new URL(b.href), app = new URL(u.searchParams.get('app_state') || 'http://x/');
+      const r = a.getBoundingClientRect(), hit = (el) => { if (!el || el.hidden) return false; const q = el.getBoundingClientRect();
+        return !(r.right < q.left || r.left > q.right || r.bottom < q.top || r.top > q.bottom); };
+      return { bug: u.origin + u.pathname === 'https://github.com/StefaPete/campusnav-feedback/issues/new' && u.searchParams.get('template') === 'bug.yml',
+        idea: v.searchParams.get('template') === 'suggestion.yml', campus: u.searchParams.get('campus'),
+        view: app.searchParams.has('at') && app.searchParams.has('z') && app.searchParams.get('level') === String(campusnav.state.level),
+        version: !!u.searchParams.get('version'), target: a.target === '_blank',
+        clear: ![document.getElementById('rail'), document.getElementById('tilt'), document.querySelector('.maplibregl-ctrl-bottom-right')].some(hit) }; })()`);
+    check('feedback links: prefilled issue forms (campus, view, floor, version), new tab, clear of rail / 3D / zoom',
+      fb.bug && fb.idea && fb.campus === 'Adelaide City Campus West' && fb.view && fb.version && fb.target && fb.clear, JSON.stringify(fb));
     // building popup and Enter building
     await ev(`(() => { const f = campusnav.state.bldgData.features.find((x) => x.properties.has_indoor === 'K');
       const b = campusnav.state.buildings.find((x) => x.props === f.properties); document.getElementById('q').value = b.code || b.name;
