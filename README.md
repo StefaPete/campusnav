@@ -308,3 +308,9 @@ MIT - see [LICENSE](LICENSE). MapLibre GL JS: BSD-3-Clause, see
 `vendor\maplibre-gl\LICENSE.txt`. pmtiles.js: BSD-3-Clause. Base map data:
 ODbL (© OpenStreetMap contributors); fonts: SIL OFL 1.1; elevation: see
 "Base map, terrain and contours".
+
+## Feedback
+
+The app's *Feedback* links open a prefilled issue form (campus, map view, floor, route, app version) in
+[StefaPete/campusnav-feedback](https://github.com/StefaPete/campusnav-feedback); submitting needs a (free) GitHub account.
+All feedback, open and closed: <https://stefapete.github.io/campusnav-feedback/> (read only, public GitHub REST API, no tokens).
