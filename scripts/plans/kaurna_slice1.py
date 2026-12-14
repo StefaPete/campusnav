@@ -1355,6 +1355,50 @@ def footprint_ref():
 
 
 CONTAIN_MIN, CONTAIN_BUF = 0.95, 2.0  # partial sheets: share of the drawn plan inside the footprint buffered by this (m)
+NORTH_DEG = None  # the sheet's north arrow, deg counter-clockwise from sheet up (build_building: read from the sheets / config)
+NORTH_TOL = 15.0  # deg; the fit rotation stays within -NORTH_DEG +- this
+
+
+def north_arrow(paths, texts):
+    """North arrow of a sheet (2026-12-15): a circle (r 0.6-4 m, arcs spanning >= 180 deg) with an "N" (text, or glyph outlines)
+    just outside it (1.02-2.5 r); north = centre -> N, deg counter-clockwise from sheet up. Several: the lowest on the sheet
+    (title area; plan circles are higher up). None when the sheet has none."""
+    from plan_pdf import bezier
+    circles = []
+    for p in paths:
+        if not p["arcs"]:
+            continue
+        pts = np.vstack([bezier(*P, 8) for P in p["arcs"]])
+        c, r = circle_fit(pts)
+        if not (0.6 <= r <= 4.0) or np.abs(np.linalg.norm(pts - c, axis=1) - r).max() > 0.05 * r:
+            continue
+        ang = np.sort(np.degrees(np.arctan2(pts[:, 1] - c[1], pts[:, 0] - c[0])))
+        if 360 - np.diff(np.r_[ang, ang[0] + 360]).max() >= 180:
+            circles.append((c, r))
+    glyphs = []
+    for p in paths:
+        if p["color"] is None and p["fill"] == (0.0, 0.0, 0.0) and p["lines"]:
+            g = shapely.union_all(p["lines"]).envelope
+            x0, y0, x1, y1 = g.bounds
+            if 0.15 <= y1 - y0 <= 2.0 and 0.05 <= x1 - x0 <= 2.0:
+                glyphs.append(g)
+    found = []
+    for c, r in circles:
+        cp = Point(*c)
+        cand = [np.array([t["x"], t["y"]]) for t in texts if t["text"].strip().upper() == "N"]
+        near = [g for g in glyphs if 1.02 * r <= g.centroid.distance(cp) <= 2.5 * r]
+        if near:
+            g0 = min(near, key=lambda g: g.centroid.distance(cp))
+            cand.append(np.array(shapely.union_all([g for g in near if g.distance(g0) < 0.3 * r]).centroid.coords[0]))
+        for q in cand:
+            if 1.02 * r <= np.linalg.norm(q - c) <= 2.5 * r:
+                v = q - c
+                found.append((c[1], float(np.degrees(np.arctan2(-v[0], v[1])))))
+    return round(min(found)[1], 1) if found else None
+
+
+def rot_diff(a, b):
+    return abs((a - b + 180) % 360 - 180)
 
 
 def drawn_extent(d):
@@ -1387,7 +1431,11 @@ def contain_fit(plan, ref):
         return -(edge - 0.02 * md) + 50 * max(0.0, CONTAIN_MIN - inside)
     t0 = np.array(ref.centroid.coords[0]) - origin
     best = None
-    for rot in range(-180, 180, 10):
+    rots = range(-180, 180, 10) if NORTH_DEG is None else np.arange(-NORTH_DEG - NORTH_TOL, -NORTH_DEG + NORTH_TOL + 0.1, 5.0)
+    north_pen = (lambda x: 0.0) if NORTH_DEG is None else (lambda x: 50 * max(0.0, rot_diff(x[0], -NORTH_DEG) - NORTH_TOL))
+    score0 = score
+    score = lambda x: score0(x) + north_pen(x)  # noqa: E731
+    for rot in rots:
         for dx in (-10, 0, 10):
             for dy in (-10, 0, 10):
                 r = minimize(score, [rot, t0[0] + dx, t0[1] + dy], method="Nelder-Mead",
@@ -1404,9 +1452,14 @@ def level_fit(lv, ref):
     if FIT_MODE == "containment":
         a3, res = contain_fit(drawn_extent(lv[FIT_LEVEL]), ref)
         return a3, {**res, "note": f"containment (partial sheet): {res['inside']:.1%} of the drawn plan inside the footprint "
-                                   f"+ {CONTAIN_BUF:g} m (>= {CONTAIN_MIN:.0%}), {res['edge_within_1m']:.1%} of its outline within 1 m of the footprint edge"}
-    a3 = fit(lv[FIT_LEVEL]["outline"], ref)
-    return a3, residuals(apply_anchor(lv[FIT_LEVEL]["outline"], a3), ref)
+                                   f"+ {CONTAIN_BUF:g} m (>= {CONTAIN_MIN:.0%}), {res['edge_within_1m']:.1%} of its outline within 1 m of the footprint edge"
+                                   + ("" if NORTH_DEG is None else f"; north arrow {NORTH_DEG:+.0f} deg, rotation {a3['rotation_deg']:.1f} deg")}
+    a3 = fit(lv[FIT_LEVEL]["outline"], ref, rot_window=None if NORTH_DEG is None else (-NORTH_DEG, NORTH_TOL))
+    res = residuals(apply_anchor(lv[FIT_LEVEL]["outline"], a3), ref)
+    if NORTH_DEG is not None:
+        res["note"] = (f"north arrow {NORTH_DEG:+.0f} deg: rotation {a3['rotation_deg']:.1f} deg "
+                       + ("within" if rot_diff(a3["rotation_deg"], -NORTH_DEG) <= NORTH_TOL else "OUTSIDE") + f" +-{NORTH_TOL:g} deg")
+    return a3, res
 
 
 def anchors(lv):
@@ -1838,7 +1891,7 @@ def build(lv, backgrounds=False):
                 g.edges[n0:] = [(a_, b_, c_, s_, "steps") for a_, b_, c_, s_, _ in g.edges[n0:]]
     if inv:  # invented: entrance (L0) -> ground walk -> below the lift core -> lift_approx to the sheet's lift room
         n_e, n_c = g.node(inv["pt"], 0), g.node(inv["core"], 0)
-        g.edge(n_e, n_c, inv["pt"].distance(inv["core"]) / WALK_SPEED, "walk")
+        g.edge(n_e, n_c, inv["pt"].distance(inv["core"]) / WALK_SPEED, "walk_approx")  # invented footpath under the building (outdoors)
         g.edge(n_c, centres[inv["lift_room"]], LIFT_S + LIFT_FLOOR_S * G, "lift_approx")
         conn_kinds["lift_approx"] = "lift"  # not in stops (L0 has no sheet): reported as invented access
         ext.append({"geometry": inv["pt"], "kind": "door", "rooms": [inv["lift_room"]], "room": None, "facade_m": None,
@@ -2023,14 +2076,12 @@ def build(lv, backgrounds=False):
     sdf[sdf["kind"] == "stair"].to_file(gpkg, layer="stairs", mode="a")
     sdf[sdf["kind"] == "lift"].to_file(gpkg, layer="lifts", mode="a")
     gpd.GeoDataFrame([{"level": L, "geometry": to_mga[L](d["outline"])} for L, d in lv.items()]
-                     + [{"level": -1, "geometry": ref}] + ([{"level": 0, "geometry": ref}] if inv else []),  # invented L0: the footprint
-                     crs=7854).to_file(gpkg, layer="outlines", mode="a")
+                     + [{"level": -1, "geometry": ref}], crs=7854).to_file(gpkg, layer="outlines", mode="a")
     xyz = np.array(g.nodes)
     lon, lat = back.transform(xyz[:, 0], xyz[:, 1])
     (OUT / f"{PREFIX}_graph.json").write_text(json.dumps({
         "crs": "EPSG:4326", "building": f"CITY_WEST_{CODE}", "topology_src": "plans", "walk_speed": WALK_SPEED,
-        "levels": [{"level": L, "z_floor_m_ahd": z_floor[L], "storey_height_m": STOREY_HEIGHT_M}
-                   for L in sorted(set(lv) | ({0} if inv else set()))],
+        "levels": [{"level": L, "z_floor_m_ahd": z_floor[L], "storey_height_m": STOREY_HEIGHT_M} for L in sorted(lv)],
         "zones": acc["zones"], "z_note": "node z = floor (main L02 from the ramp top / entry flights, zones at their "
         "entry DEM, L03 / L04 + n x storey), ramps sloped",
         "node_fields": ["lon", "lat", "level", "z"],

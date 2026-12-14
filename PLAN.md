@@ -1565,3 +1565,14 @@ Terrace walk edges (where an OSM footway meets the SW edge, 0 m), ground walk 54
 (route step "Take the lift from L0 to L8 (approximate)"); L8 at 38.67 + 8 x 3.8 = 69.07 m AHD; L0 published as the footprint outline
 (no rooms); the sheet's 2 doors onto atria / bridges dropped. Targets: (a) 40/40, (b) 100 % of 66, (c) 151/151 standard + step-free,
 (d) 95.3 % covered / 0 overlaps; connectors on L8 only (single sheet; GAP by construction); (e) 6/14. index.json approximate: true.
+SA fix (2026-12-15): the first fit was rotated 180 deg. North arrows: kaurna_slice1.north_arrow reads each sheet's arrow (a circle
+with an "N", text or glyph outlines, just outside it; the lowest such circle on the sheet); build_building.py takes the most
+common reading (config north_deg overrides) and holds the fit rotation within -north +- 15 deg (fit_plan.fit rot_window; the
+containment fit's rotation grid and penalty). Read on all plan sheets: the published plan builds already agree (K -90 / 95.0,
+DP 90 / -86.1, L 0 / 2.9, LB -90 / 95.1, S -34.8 / 34.8; JS has no arrow), only SA (arrow 90 = sheet left) was off (94.5 ->
+-85.0 now): void / plant room at the footprint's south tip by North Terrace, spiral stair to the north, 99.8 % inside the
+footprint + 2 m. SA publishes L8 only (popup / label "L8", floor row L8): the invented ground entrance and the footpath to below
+the lift core (27.5 m, edge kind walk_approx) are outdoor graph parts at level 0 without a published floor; app.js counts a
+building's nodes at a level it publishes no floor for as outdoors and words that lift "Enter SAHMRI and take the lift to L8
+(approximate)" / "Take the lift down and leave SAHMRI (approximate)". Targets: (a) 40/40, (b) 100 % of 64, (c) 150/150,
+(d) 95.2 % / 0.

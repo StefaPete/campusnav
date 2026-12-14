@@ -66,6 +66,14 @@ def main():
         sheets[level] = (paths, texts)
     if args.labels_csv:
         return
+    # north arrow (2026-12-15): config north_deg, else read from the sheets (the most common reading); the fit rotation is held
+    # within -north +- NORTH_TOL
+    reads = [n for n in (eng.north_arrow(*sheets[L]) for L in sheets) if n is not None]
+    if cfg.get("north_deg") is not None:
+        eng.NORTH_DEG = float(cfg["north_deg"])
+    elif reads:
+        eng.NORTH_DEG = max(set(round(n) for n in reads), key=lambda n: sum(round(x) == n for x in reads))
+    print(f"north arrow: {eng.NORTH_DEG} deg (sheets: {reads or 'none'})")
     # openings read from the plan where the sheet draws none (an open stair foot): {level: [[x, y(, kind)]]} in
     # the plan frame, added between the two nearest rooms (as an edits-layer door point would be)
     op = {int(L): [(shapely.Point(p[0], p[1]), p[2] if len(p) > 2 else "opening") for p in pts]

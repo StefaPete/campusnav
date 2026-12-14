@@ -106,13 +106,19 @@ def icp(src, ref_line, origin, rot0, t0, free_scale=False):
             float(np.sqrt(abs(np.linalg.det(R)))))
 
 
-def fit(plan, ref, free_scale=False):
+def fit(plan, ref, free_scale=False, rot_window=None):
     """Best rigid anchor of `plan` onto `ref` (both shapely polygons in one metric CRS).
-    free_scale: similarity fit with a 'scale' key (diagnostic only; anchors stay rigid)."""
+    free_scale: similarity fit with a 'scale' key (diagnostic only; anchors stay rigid).
+    rot_window: (centre_deg, tol_deg), e.g. from the sheet's north arrow: only starts and results within it (best overall
+    when none ends within it)."""
     origin = np.array(plan.centroid.coords[0])
     t0 = np.array(ref.centroid.coords[0]) - origin
     diff = principal_angle(ref) - principal_angle(plan)
     starts = sorted({0.0, *[round((diff + k * 90 + 180) % 360 - 180, 6) for k in range(4)]})
+    if rot_window is not None:
+        c, tol = rot_window
+        off = lambda a: abs((a - c + 180) % 360 - 180)  # noqa: E731
+        starts = sorted({round(c, 6), *[s for s in starts if off(s) <= tol]})
     src, line = boundary_points(plan), shapely.get_parts(ref.boundary)
     line = line[0] if len(line) == 1 else shapely.line_merge(ref.boundary)
     best = None
@@ -123,8 +129,9 @@ def fit(plan, ref, free_scale=False):
         if free_scale:
             a["scale"] = round(scale, 5)
         iou = residuals(apply_anchor(plan, a), ref)["iou"]
-        if best is None or iou > best[0]:
-            best = (iou, a)
+        inside = rot_window is None or off(rot) <= rot_window[1]
+        if best is None or (inside, iou) > best[0]:
+            best = ((inside, iou), a)
     return best[1]
 
 

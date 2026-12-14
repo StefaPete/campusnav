@@ -477,6 +477,9 @@ function indOfNode(n) {
     ?? (state.indoors.length === 1 && !state.indoors[0].nodeRange ? state.indoors[0] : null);
 }
 const edgeBldg = (edge) => { const [a, b] = graph.edges[edge]; return (indOfNode(a) ?? indOfNode(b))?.code ?? ''; };
+// a building's graph may hold nodes at a level it publishes no floor for (SA: the invented ground entrance and footpath to its
+// lift, 2026-12-15): those count as outdoors
+const ownFloor = (code, level) => !code || (state.indoors.find((i) => i.code === code)?.levels.includes(level) ?? true);
 const allRooms = () => state.indoors.flatMap((i) => i.rooms); // search: all buildings of the selected campus
 const indoorAt = (lon, lat) => state.indoors.find((i) => insidePolygon(lowest(i).outline, lon, lat)) ?? null;
 function outlineData(list) {
@@ -874,7 +877,7 @@ function routeCoords(r) {
   for (const p of r.pieces) {
     const [a, b] = graph.edges[p.edge], code = edgeBldg(p.edge), both = !!(indOfNode(a) && indOfNode(b));
     for (const c of cutLine(graph, edgeLine(graph, p.edge), p.a, p.b)) {
-      const last = out[out.length - 1], cd = both || c[2] !== 0 ? code : '';
+      const last = out[out.length - 1], cd = (both || c[2] !== 0) && ownFloor(code, c[2]) ? code : '';
       if (!last || last[0] !== c[0] || last[1] !== c[1] || last[2] !== c[2]) out.push([c[0], c[1], c[2], cd]);
     }
   }
@@ -973,7 +976,12 @@ function buildSteps(r) {
     if (run.type === 'conn') {
       const name = connName(run.via);
       const approx = run.approx ? ' (approximate)' : ''; // inferred stair / lift connector (--autofix)
-      steps.push({ text: `Take the ${name} from L${run.level} to L${run.to}${approx}`, level: run.to, bldg: run.bldg, floorChange: true });
+      const ind = state.indoors.find((i) => i.code === run.bldg);
+      steps.push({ text: ind && !ownFloor(run.bldg, run.level) // from a ground level without a floor: entering by this lift
+        ? `Enter ${ind.name} and take the ${name} to L${run.to}${approx}`
+        : ind && !ownFloor(run.bldg, run.to) ? `Take the ${name} down and leave ${ind.name}${approx}`
+          : `Take the ${name} from L${run.level} to L${run.to}${approx}`,
+      level: run.to, bldg: run.bldg, floorChange: true });
     } else if (run.type === 'ramp') { // Phase 3a: a ramp inside the building (K_access.gpkg)
       steps.push({ text: `Take the ramp ${run.z1 < run.z0 ? 'down' : 'up'} (about ${roundTo5(run.m)} m)`, level: run.level, bldg: run.bldg, metres: run.m });
     } else if (run.type === 'door') {
@@ -981,7 +989,8 @@ function buildSteps(r) {
       steps.push(run.to > 0 ? { text: `Enter ${run.bname} (L${run.to}${st})`, level: run.to, bldg: run.bldg, floorChange: true }
         : { text: `Leave ${run.bname}${st ? ' (with steps)' : ''}`, level: 0, floorChange: true });
     } else if (run.m > 0 || !next) {
-      const target = !next ? placeLabel(state.to) : next.type === 'conn' ? `the ${connName(next.via)}`
+      const enterBy = next?.type === 'conn' && !ownFloor(next.bldg, next.level) && state.indoors.find((i) => i.code === next.bldg);
+      const target = !next ? placeLabel(state.to) : enterBy ? enterBy.name : next.type === 'conn' ? `the ${connName(next.via)}`
         : next.type === 'door' ? (run.type === 'out' ? `the ${next.bname} entrance` : 'the exit') : next.type === 'ramp' ? 'the ramp' : '';
       steps.push({ text: `Walk about ${roundTo5(run.m)} m${run.type === 'out' ? ' outside' : ''}${run.steps ? ' (with steps)' : ''}`
         + `${target ? ` to ${target}` : ''}`, level: run.level, bldg: run.type === 'out' ? '' : run.bldg, metres: run.m });
