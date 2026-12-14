@@ -633,6 +633,51 @@ def fit_png(m, code, label, path):
     plt.close(fig)
 
 
+def infer_entrances(m, outdoor, maxn=3, spacing=8.0):
+    """Models without entrances: up to `maxn` approximate entrances on the ground-level (lowest) outline: external doors (door nodes
+    within 1.5 m of the outline) nearest the walk network, else outline points nearest it. Flagged approximate; step-free access is
+    not known (treated as level). Returns [{level, lon, lat, door}]."""
+    from pyproj import Transformer
+    to_m, to_ll = Transformer.from_crs(4326, 7854, always_xy=True), Transformer.from_crs(7854, 4326, always_xy=True)
+    lvls = sorted({int(f["properties"]["level"]) for f in m["rooms"]["features"] if whole(f["properties"]["level"])})
+    lv = lvls[0]
+    polys = [(f["properties"]["room_id"], shapely.make_valid(shapely.transform(shape(f["geometry"]), lambda c: np.c_[to_m.transform(c[:, 0], c[:, 1])])))
+             for f in m["rooms"]["features"] if whole(f["properties"]["level"]) and int(f["properties"]["level"]) == lv]
+    outline = shapely.union_all([g.buffer(0.3) for _, g in polys]).buffer(-0.3)
+    outline = max(shapely.get_parts(outline), key=lambda g: g.area) if outline.geom_type != "Polygon" else outline
+    ob = shapely.Polygon(outline.exterior).boundary
+    walk = shapely.union_all([shapely.transform(shapely.LineString([(x, y) for x, y, *_ in g]), lambda c: np.c_[to_m.transform(c[:, 0], c[:, 1])])
+                              for g in outdoor["geom"] if g]) if outdoor else None
+    cands = []
+    for n in m["graph"]["nodes"]:
+        if n["kind"] == "door" and whole(n["level"]) and int(n["level"]) == lv:
+            p = shapely.Point(*to_m.transform(n["lon"], n["lat"]))
+            if ob.distance(p) <= 1.5:
+                cands.append((walk.distance(p) if walk else 0, p, True))
+    if not cands:
+        L = ob.length
+        for k in range(int(L / 2)):
+            p = ob.interpolate(k * 2.0)
+            cands.append((walk.distance(p) if walk else 0, p, False))
+    cands.sort(key=lambda c: c[0])
+    chosen = []
+    for d, p, door in cands:
+        if all(p.distance(q) >= spacing for _, q, _ in chosen):
+            chosen.append((d, p, door))
+        if len(chosen) == maxn:
+            break
+    nxt, out = max(n["i"] for n in m["graph"]["nodes"]) + 1, []
+    for d, p, door in chosen:
+        rid = min(polys, key=lambda r: r[1].distance(p))[0]
+        lon, lat = to_ll.transform(p.x, p.y)
+        m["graph"]["nodes"].append({"i": nxt, "level": str(lv), "z": 0, "lon": lon, "lat": lat, "kind": "entrance", "entrance": True,
+                                    "steps": False, "room": f"{lv}:{rid}", "approximate": True})
+        nxt += 1
+        out.append({"level": lv, "lon": round(lon, 7), "lat": round(lat, 7), "door": door, "walk_m": round(d, 1)})
+    m["summary"]["entrances"] = len(out)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("code")
@@ -641,6 +686,7 @@ def main():
     ap.add_argument("--fit", action="store_true", help="georeference check: rigid fit to a footprint (IoU >= 0.85, median <= 1 m or the gate fails)")
     ap.add_argument("--infer", action="store_true", help="add inferred doors for tier-1 rooms (c) finds unreachable (up to 3 rounds); (c) is then judged on the rebuilt graph")
     ap.add_argument("--partial", action="store_true", help="containment fit (model covers part of --fp footprint): accept inside >= 95 %% and edge_within_1m >= 0.25")
+    ap.add_argument("--infer-entrances", action="store_true", help="models without entrances: up to 3 approximate ones on the ground outline")
     ap.add_argument("--fp", help="only footprints whose label contains this (e.g. AU:EH, OSM:747)")
     ap.add_argument("--scale", type=float, default=1.0, help="sheet-scale factor applied before the fit")
     args = ap.parse_args()
@@ -649,8 +695,9 @@ def main():
     if fitinfo:
         fit_png(m, args.code, fitinfo["footprint"], ROOT / "gis" / "plans" / f"{args.code}_fit.png")
     name = m["index"]["name"]
-    res = gate(m["qa"], m["summary"]["entrances"])
     outdoor = json.loads(OUTDOOR.read_text(encoding="utf-8")) if OUTDOOR.exists() else None
+    ents_inf = infer_entrances(m, outdoor) if args.infer_entrances and not m["summary"]["entrances"] else []
+    res = gate(m["qa"], m["summary"]["entrances"])
     g, r, w, e, st = convert(args.code, name, m, outdoor)
     inferred = []
     if args.infer:
@@ -676,6 +723,8 @@ def main():
     for lv, (n_, ms, mf, ids) in rc.items():
         if max(ms, mf) > 1 and str(lv) in res:
             res[str(lv)].append(f"(c) rebuilt graph: {ms} not reachable, {mf} not step-free of {n_} ({', '.join(ids[:6])})")
+    if ents_inf:
+        g["inferred_entrances"] = ents_inf
     if args.fit:
         ok = fitinfo and ((fitinfo["inside"] >= 0.95 and fitinfo["edge_within_1m"] >= 0.25) if args.partial
                           else fitinfo["iou"] >= 0.85 and fitinfo["median_m"] <= 1.0)
@@ -690,6 +739,7 @@ def main():
     L = [f"# {args.code} {name}: model import (Phase 3a slice 3)", "",
          f"Model: {len(m['qa'])} levels, {m['summary']['rooms']} rooms, {m['summary']['entrances']} entrances, fit IoU {m['summary'].get('iou')}.",
          f"Georeference: {fitinfo}" if fitinfo else "Georeference: not checked",
+         f"Inferred entrances (approximate, step-free access unknown): {ents_inf}" if ents_inf else "Entrances: from the model",
          f"Inferred doors (flag: inferred; longest shared edge with circulation, else the largest reachable tier-1 neighbour): {len(inferred)}"
          + (" - " + "; ".join(f"{d['room_id']} -> {d['to']}" for d in inferred) if inferred else ""),
          f"Existing building (K, DP, L, LB, JS): {'yes: not overwritten' if args.code in EXISTING else 'no'}", "",
