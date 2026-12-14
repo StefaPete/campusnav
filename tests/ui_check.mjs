@@ -899,6 +899,21 @@ try {
       check(`popup Enter building ${code}: enters ${code} (not Kaurna), campus rail L8-L0, its lowest floor L${lowest}, its rooms drawn; popup ${range}`,
         st.indoor === code && st.inB && st.rail === rail && st.rooms > 0 && st.level === lowest && pop.endsWith(range), `${pop}; ${JSON.stringify(st)}`);
     }
+    // 2026-12-14 --autofix: a building with > 10 % low-confidence fixes says "Approximate indoor map" in its popup; DB does not
+    {
+      const approx = await ev(`campusnav.state.indoors.filter((i) => i.approximate).map((i) => i.code)`);
+      const note = async (code) => {
+        await ev(`void campusnav.map.setPadding({ top: 0, right: 0, bottom: 0, left: 0 })`);
+        await bldgClick(code); await tilesReady().catch(() => {});
+        const pt = await bldgPick(code); if (pt) await click(pt);
+        return ev(`(() => { const c = document.querySelector('.bcard'); return c ? (c.querySelector('.approx')?.textContent ?? '-') : null; })()`);
+      };
+      const nDB = await note('DB');
+      const nA = approx.length ? await note(approx[0]) : 'none published';
+      check(`popup note: approximate indoor building (${approx.join() || 'none published'}) says "Approximate indoor map", DB has none`,
+        nDB === '-' && (approx.length ? nA === 'Approximate indoor map' : true), `DB ${nDB}; ${approx[0] ?? '-'} ${nA}`);
+      await ev(`document.querySelector('.maplibregl-popup-close-button')?.click()`);
+    }
     await ev(`void campusnav.map.setPadding({ top: 0, right: 0, bottom: 0, left: 0 })`);
     // L4: only Kaurna has it: its plan drawn; DP / L / LB / JS no plan, a dark footprint with name and floor range
     await ev(`void document.querySelector('#rail button[data-level="4"]')?.click()`);

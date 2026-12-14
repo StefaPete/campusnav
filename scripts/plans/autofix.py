@@ -1,0 +1,886 @@
+"""--autofix for import_models.py: fix every fix-list problem of an imported building model with the most likely solution,
+log each fix, then gate the result ((a), (c), (d) recomputed on the fixed model, route wall-crossing check, entrances).
+
+    python -I scripts/plans/import_models.py <code> --autofix [--publish]
+
+Steps (in this order; each fix is logged with a confidence high / medium / low):
+  9 mezzanines   levels <n>M (GM = ground) are merged into the level below (<n>, 0).
+  1 fit          footprints within 300 m (AU code match first, then the others by area and shape), sheet-scale factors from
+                 1:100/200/250/300/500, rigid fit; accept IoU >= 0.70 or >= 90 % of the model inside one footprint; never over
+                 a street or another modelled building. Else the building is skipped (logged). Never guessed.
+  2 floors       every level registered to the fit level (import_models.register_levels); a rejected level keeps the fit transform.
+  5 labels       a label outside its room: the id moves to the nearest unlabelled room within 5 m (its old polygon is merged
+                 when they touch, else it becomes unnamed space), else a ~3 x 3 m room is carved at the label.
+  6 overlaps     the overlap goes to the room holding its label, else to the smaller room.
+  7 floor gaps   gaps (> 1 m2) join the neighbouring circulation, else become new circulation.
+  3 stairs/lifts matched by id / name, then the same type within 10 m on the next level, else the shaft is invented at the
+                 same position there (carved, joined to the nearest circulation); every level with tier-1 rooms gets a lift (else
+                 one is invented at the core nearest the building centre). Inferred connectors are flagged approximate.
+  4 entrances    OSM entrance nodes, else ground-outline doors nearest the walk network, else a new door where circulation meets
+                 the outline nearest it; max 3, step-free unverified.
+  8 doors        unreachable rooms: an inferred door on the longest shared edge with reached circulation, else a tier-1
+                 neighbour, else any neighbour; repeated.
+Log: gis/plans/fixlist/<code>_fixes.gpkg (layer fixes) + <code>_fixes.csv; summary in gis/plans/fixlist/README.md (local only).
+"""
+import csv
+import json
+import re
+from collections import Counter
+from pathlib import Path
+
+import geopandas as gpd
+import numpy as np
+import pandas as pd
+import shapely
+from pyproj import Transformer
+from shapely.geometry import mapping, shape
+
+import import_models as IM
+
+ROOT = IM.ROOT
+OUT = ROOT / "gis" / "plans" / "fixlist"
+TO_M = Transformer.from_crs(4326, 7854, always_xy=True)
+TO_LL = Transformer.from_crs(7854, 4326, always_xy=True)
+SCALES = sorted({round(a / b, 4) for a in (100, 200, 250, 300, 500) for b in (100, 200, 250, 300, 500)})
+OSM_PATHS = ROOT / "gis" / "footprints" / "_work" / "app" / "CITY_WEST_osm_paths.json"
+ROADS = {"motorway", "trunk", "primary", "secondary", "tertiary", "residential", "unclassified", "living_street"}
+CIRC = ("circulation", "unnamed")
+LABEL_TOL_M = 0.5  # a label within this of its room (in the wall line) counts as inside
+
+
+def g7(gj):
+    g = shapely.make_valid(shapely.transform(shape(gj), lambda c: np.c_[TO_M.transform(c[:, 0], c[:, 1])]))
+    return IM.polys_of(g) if g.geom_type not in ("Polygon", "MultiPolygon", "LineString", "MultiLineString") else g
+
+
+def gj(g):
+    return json.loads(json.dumps(mapping(shapely.transform(g, lambda c: np.c_[TO_LL.transform(c[:, 0], c[:, 1])]))))
+
+
+class Log:
+    def __init__(self, code):
+        self.code, self.rows = code, []
+
+    def add(self, level, room_id, issue, fix, conf, geom):
+        self.rows.append({"code": self.code, "level": str(level), "room_id": room_id or "", "issue": issue, "fix": fix,
+                          "confidence": conf, "geometry": geom})
+
+    def counts(self):
+        return Counter(r["issue"] for r in self.rows), Counter(r["confidence"] for r in self.rows)
+
+    def low_pct(self):
+        return round(100 * sum(r["confidence"] == "low" for r in self.rows) / max(1, len(self.rows)), 1)
+
+    def write(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        cols = ["code", "level", "room_id", "issue", "fix", "confidence"]
+        for p in (OUT / f"{self.code}_fixes.gpkg", OUT / f"{self.code}_fixes.csv"):
+            p.unlink(missing_ok=True)
+        if self.rows:
+            gdf = gpd.GeoDataFrame(self.rows, geometry="geometry", crs=7854).to_crs(4326)
+            gdf[cols + ["geometry"]].to_file(OUT / f"{self.code}_fixes.gpkg", layer="fixes", driver="GPKG")
+        with open(OUT / f"{self.code}_fixes.csv", "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=cols + ["lon", "lat"])
+            w.writeheader()
+            for r in self.rows:
+                q = r["geometry"].representative_point()
+                lon, lat = TO_LL.transform(q.x, q.y)
+                w.writerow({**{k: r[k] for k in cols}, "lon": round(lon, 7), "lat": round(lat, 7)})
+
+
+def transform_model(m, xf, level=None):
+    """Apply xf(x, y) -> (x, y) (EPSG:7854) to rooms, walls and graph nodes (one level, or all)."""
+    def walk(c):
+        if isinstance(c[0], (int, float)):
+            x, y = TO_M.transform(c[0], c[1])
+            lon, lat = TO_LL.transform(*xf(x, y))
+            return [round(lon, 8), round(lat, 8), *c[2:]]
+        return [walk(x) for x in c]
+    for key in ("rooms", "walls"):
+        for f in m[key]["features"]:
+            if level is None or str(f["properties"]["level"]) == str(level):
+                f["geometry"]["coordinates"] = walk(f["geometry"]["coordinates"])
+    for n in m["graph"]["nodes"]:
+        if level is None or str(n["level"]) == str(level):
+            n["lon"], n["lat"] = walk([n["lon"], n["lat"]])[:2]
+
+
+# ---------- 9 mezzanines ----------
+def mezz_target(lv):
+    mm = re.fullmatch(r"(\d+|G)M", str(lv))
+    return None if not mm else ("0" if mm.group(1) == "G" else mm.group(1))
+
+
+def merge_mezzanines(m, log):
+    merged = {}
+    for key in ("rooms", "walls"):
+        for f in m[key]["features"]:
+            t = mezz_target(f["properties"]["level"])
+            if t is not None:
+                merged.setdefault(f["properties"]["level"], t)
+                f["properties"]["level"] = t
+    for n in m["graph"]["nodes"]:
+        t = mezz_target(n["level"])
+        if t is not None:
+            n["level"] = t
+            if n.get("room") and ":" in n["room"]:
+                n["room"] = f"{t}:{n['room'].split(':', 1)[1]}"
+    m["index"]["levels"] = [l for l in m["index"]["levels"] if mezz_target(l["level"]) is None]
+    for src, t in merged.items():
+        gs = [g7(f["geometry"]) for f in m["rooms"]["features"] if str(f["properties"]["level"]) == t]
+        log.add(t, "", "mezzanine", f"level {src} merged into L{t}", "medium", shapely.union_all(gs).centroid)
+    return merged
+
+
+# ---------- 1 fit ----------
+def footprints():
+    osm = gpd.read_file(ROOT / "data" / "OSM_CW.gpkg", layer="multipolygons", fid_as_index=True)
+    osm = osm[osm.building.notna()].reset_index()
+    osm = gpd.GeoDataFrame({"label": [f"OSM:{f}:{n or ''}" for f, n in zip(osm["fid"], osm["name"])], "code": "",
+                            "geometry": osm.geometry}, crs=4326)
+    au = gpd.read_file(ROOT / "data" / "campus" / "CITY_WEST" / "buildings.geojson")
+    au = gpd.GeoDataFrame({"label": [f"AU:{b}" for b in au["bldg_no"]], "code": au["bldg_no"].fillna("").astype(str),
+                           "geometry": au.geometry}, crs=4326)
+    fps = pd.concat([au, osm]).set_crs(4326).to_crs(7854).reset_index(drop=True)
+    fps["geometry"] = [g if g.geom_type == "Polygon" else max(g.geoms, key=lambda x: x.area) for g in fps.geometry.make_valid()]
+    return fps
+
+
+def modelled(code):
+    """AU footprints of the other modelled buildings (published indoor + model folders)."""
+    ix = json.loads((IM.PUB / "index.json").read_text(encoding="utf-8"))
+    codes = {b["code"] for b in ix["buildings"]} | {p.name for p in IM.MODELS.iterdir() if p.is_dir()} | {"S"}
+    return codes - {code}
+
+
+def roads():
+    if not OSM_PATHS.exists():
+        return shapely.LineString()
+    ls = [shapely.LineString(np.c_[TO_M.transform([q["lon"] for q in w["geometry"]], [q["lat"] for q in w["geometry"]])])
+          for w in json.loads(OSM_PATHS.read_text(encoding="utf-8"))["elements"]
+          if w["type"] == "way" and "geometry" in w and len(w["geometry"]) > 1 and w.get("tags", {}).get("highway") in ROADS
+          and w["tags"].get("tunnel") not in ("yes", "building_passage") and w["tags"].get("covered") != "yes"]
+    return shapely.union_all(ls)
+
+
+def outlines(m):
+    rooms = [(str(f["properties"]["level"]), g7(f["geometry"])) for f in m["rooms"]["features"] if IM.whole(f["properties"]["level"])]
+    out = {}
+    for lv in {l for l, _ in rooms}:
+        u = shapely.union_all([g.buffer(0.3) for l, g in rooms if l == lv]).buffer(-0.3)
+        u = max(shapely.get_parts(u), key=lambda g: g.area) if u.geom_type != "Polygon" else u
+        if not u.is_empty and u.area >= 30:
+            out[lv] = shapely.Polygon(u.exterior)
+    return out
+
+
+def autofit(m, code, log):
+    """Search and apply the fit; returns info (accepted True / False, reason)."""
+    import fit_plan as FP
+    fps = footprints()
+    outl = outlines(m)
+    if not outl:
+        return {"accepted": False, "reason": "no level outline"}
+    ctr = shapely.union_all(list(outl.values())).centroid
+    near = fps[fps.distance(ctr) < 300].copy()
+    others = modelled(code)
+    taken = shapely.union_all(list(near[near.code.isin(others)].geometry) or [shapely.Polygon()])
+    mine = near[near.code == code]
+    rest = near[(near.code != code) & ~near.code.isin(others)]
+    rest = rest[[g.intersection(taken).area < 0.3 * g.area for g in rest.geometry]]
+    rd = roads()
+    ix = json.loads((IM.PUB / "index.json").read_text(encoding="utf-8"))  # published indoor buildings (their real outlines)
+    pub = shapely.union_all([g7(l["outline"]) for b in ix["buildings"] if b["code"] != code for l in b["levels"]] or [shapely.Polygon()])
+    taken_all = shapely.union_all([taken, pub])
+
+    def tries(cands, contain, strict=False):
+        """strict (no code match): sheet scale as delivered and a shift <= 50 m only; anything else would be a guess"""
+        best = None
+        for _, r in cands.iterrows():
+            g = r.geometry
+            for lv, o in outl.items():
+                for s in ([1.0] if strict or contain else SCALES):  # containment: sheet scale as delivered only
+                    ratio = o.area * s * s / g.area
+                    if contain:
+                        if not 0.2 <= ratio <= 1.0 or lv != max(outl, key=lambda k: outl[k].area):
+                            continue
+                    elif not 0.7 <= ratio <= 1 / 0.7:
+                        continue
+                    om = shapely.affinity.scale(o, s, s, origin=o.centroid)
+                    if contain:
+                        a, inside, edge = IM.partial_anchor(om, g)
+                        key = inside + (0.01 if s == 1 else 0)
+                        res = {"inside": inside, "edge_within_1m": edge, **FP.residuals(FP.apply_anchor(om, a), g)}
+                    else:
+                        a = FP.fit(om, g)
+                        res = FP.residuals(FP.apply_anchor(om, a), g)
+                        key = res["iou"] + (0.02 if s == 1 else 0)  # sheet scale as delivered preferred on a near tie
+                    fitted = FP.apply_anchor(om, a)
+                    street = fitted.buffer(-2).intersection(rd).length if not rd.is_empty else 0
+                    over = fitted.intersection(taken_all if strict else pub).area / fitted.area  # code match: published buildings only
+                    ok = ((res["inside"] >= 0.90 and res["edge_within_1m"] >= 0.25) if contain else res["iou"] >= 0.70) and street <= 5 and over <= 0.1
+                    ok = ok and (not strict or (a["dx"] ** 2 + a["dy"] ** 2) ** 0.5 <= 50)
+                    if ok and (best is None or key > best["key"]):
+                        best = {"key": key, "res": res, "a": a, "scale": s, "o": o, "level": lv, "label": r["label"],
+                                "street_m": round(street, 1), "over_modelled": round(over, 3), "contain": contain}
+        return best
+
+    best, how = tries(mine, False), "code match, IoU"
+    if best is None and len(mine):
+        best, how = tries(mine, True), "code match, containment"
+    if best is None:
+        best, how = tries(rest, False, strict=True), "nearby footprint by area and shape, IoU (scale 1, shift <= 50 m)"
+    if best is None:
+        why = (f"no footprint within 300 m fits (IoU >= 0.70 or >= 90 % inside, own block); code match: "
+               f"{'yes' if len(mine) else 'none'}, {len(rest)} other candidates")
+        log.add("", "", "georeference", "building skipped: " + why, "low", ctr)
+        return {"accepted": False, "reason": why}
+    res, a, s, o = best["res"], best["a"], best["scale"], best["o"]
+    c0 = o.centroid
+
+    def xf(x, y):
+        x, y = c0.x + (x - c0.x) * s, c0.y + (y - c0.y) * s
+        return FP.transform_xy([[x, y]], a)[0]
+    transform_model(m, xf)
+    conf = "high" if how.startswith("code") and not best["contain"] and res["iou"] >= 0.85 else "medium" if how.startswith("code") else "low"
+    info = {"accepted": True, "footprint": best["label"], "how": how, "scale": s, "iou": res["iou"], "median_m": res["median_m"],
+            "inside": res.get("inside"), "rotation_deg": a["rotation_deg"], "shift_m": round((a["dx"] ** 2 + a["dy"] ** 2) ** 0.5, 2),
+            "level": best["level"], "street_m": best["street_m"], "over_modelled": best["over_modelled"]}
+    fitted = FP.apply_anchor(shapely.affinity.scale(o, s, s, origin=c0), a)
+    log.add(best["level"], "", "georeference", f"fit to {best['label']} ({how}): scale {s}, IoU {res['iou']}, inside {res.get('inside')}, "
+            f"rotation {a['rotation_deg']:.1f} deg, shift {info['shift_m']} m", conf, fitted.boundary)
+    return info
+
+
+# ---------- 2 floors ----------
+def register(m, ref, log, outl):
+    reg = IM.register_levels(m, str(ref))
+    for lv, r in reg.items():
+        g = outl.get(lv, shapely.Point()).boundary if lv in outl else shapely.Point()
+        if r.get("accepted"):
+            log.add(lv, "", "floor_registration", f"registered to L{ref}: rotation {r['rotation_deg']} deg, shift {r['shift_m']} m, "
+                    f"median {r['median_m']} m", "high", g)
+        else:
+            log.add(lv, "", "floor_registration", f"registration rejected ({r.get('note') or r}): fit-level transform kept", "medium", g)
+    return reg
+
+
+# ---------- work copy of the rooms (EPSG:7854) ----------
+def work(m):
+    return [{"p": dict(f["properties"]), "g": g7(f["geometry"]), "lv": str(f["properties"]["level"])}
+            for f in m["rooms"]["features"]]
+
+
+def unwork(m, W):
+    m["rooms"]["features"] = [{"type": "Feature", "properties": {**w["p"], "level": w["lv"]}, "geometry": gj(w["g"])}
+                              for w in W if not w["g"].is_empty and w["g"].area > 0.05]
+
+
+def is_circ(w):
+    return w["p"].get("category") in CIRC or (not w["p"].get("room_id") and w["p"].get("category") not in ("void", "stair", "lift"))
+
+
+def shared(a, b):
+    s = a.boundary.intersection(b.buffer(0.6))
+    return s.length if not s.is_empty else 0.0
+
+
+# ---------- 5 labels ----------
+def simil(A, B):
+    ma, mb = A.mean(0), B.mean(0)
+    A0, B0 = A - ma, B - mb
+    U, S, Vt = np.linalg.svd(A0.T @ B0)
+    D = np.diag([1, np.sign(np.linalg.det(Vt.T @ U.T))])
+    R = Vt.T @ D @ U.T
+    s = float((S * np.diag(D)).sum() / (A0 ** 2).sum())
+    return s * R, mb - ma @ (s * R).T
+
+
+def label_points(m, code, W):
+    """{level: [(id, name, Point)]}: each labels CSV mapped by a similarity fit of its points to their rooms, trimmed 3x."""
+    out = {}
+    d = IM.MODELS / code / "labels"
+    for f in sorted(d.glob(f"{code}_*.csv")) if d.exists() else []:
+        lv0 = f.stem[len(code) + 1:]
+        lv = mezz_target(lv0) or lv0
+        if not IM.whole(lv):
+            continue
+        L = pd.read_csv(f)
+        L = L[L["id"].notna() & (L.get("keep", 1) != 0)]
+        rr = {}
+        for w in W:
+            if w["lv"] == lv and w["p"].get("room_id") and w["p"]["room_id"] not in rr:
+                rr[w["p"]["room_id"]] = w["g"]
+        have = L[L["id"].isin(rr)]
+        if len(have) < 3:
+            continue
+        A = have[["x_m", "y_m"]].to_numpy(float)
+        B = np.array([[rr[i].representative_point().x, rr[i].representative_point().y] for i in have["id"]])
+        M, t = simil(A, B)
+        for _ in range(3):
+            dd = np.linalg.norm(A @ M.T + t - B, axis=1)
+            k = dd <= np.quantile(dd, 0.7)
+            M, t = simil(A[k], B[k])
+        xy = L[["x_m", "y_m"]].to_numpy(float) @ M.T + t
+        ar = L["area_m2"] if "area_m2" in L else [None] * len(L)
+        out.setdefault(lv, []).extend([i, str(n) if pd.notna(n) else "", shapely.Point(x, y), float(a) if pd.notna(a) else None]
+                                      for i, n, (x, y), a in zip(L["id"], L["name"], xy, ar))
+    return out
+
+
+def labels_outside(W, labels):
+    """{level: [ids]} of labels not inside a polygon with their id."""
+    out = {}
+    for lv, labs in labels.items():
+        polys = {}
+        for w in W:
+            if w["lv"] == lv and w["p"].get("room_id"):
+                polys.setdefault(w["p"]["room_id"], []).append(w["g"])
+        out[lv] = [x[0] for x in labs if not any(g.distance(x[2]) <= LABEL_TOL_M for g in polys.get(x[0], []))]
+    return out
+
+
+def fix_labels(W, labels, log):
+    for lv, labs in labels.items():
+        bad = set(labels_outside(W, {lv: labs})[lv])
+        for lab in labs:
+            rid, name, p, area = lab
+            if rid not in bad:
+                continue
+            here = [w for w in W if w["lv"] == lv]
+            holds = lambda w: any(x[2].within(w["g"]) for x in labs)  # noqa: E731
+            own = next((w for w in here if w["p"].get("room_id") == rid), None)
+            cand = [w for w in here if w is not own and w["p"].get("category") not in ("void", "stair", "lift", "circulation")
+                    and w["g"].distance(p) <= 5 and not holds(w)]
+            fits = lambda w: not area or 0.5 * area <= w["g"].area + (own["g"].area if own is not None and shared(own["g"], w["g"]) >= 0.5 else 0) <= 2 * area  # noqa: E731
+            cand = [w for w in cand if w["g"].area >= 4 and fits(w)]  # a room (not a fragment) of about the label's area
+            if cand:
+                t = min(cand, key=lambda w: w["g"].distance(p))
+                dist = t["g"].distance(p)
+                lab[2] = t["g"].representative_point()  # the label moves into the room
+                t["p"].update(room_id=rid, name=name or (own["p"].get("name") if own else ""),
+                              category=(own["p"]["category"] if own else "other") if t["p"].get("category") in CIRC else t["p"]["category"])
+                if own is not None and shared(own["g"], t["g"]) >= 0.5:
+                    t["g"] = IM.polys_of(shapely.union_all([t["g"], own["g"]]).buffer(0.01).buffer(-0.01))
+                    W.remove(own)
+                    log.add(lv, rid, "label_outside", f"label in an unlabelled space ({dist:.1f} m): merged with its room", "medium", p)
+                else:
+                    if own is not None:
+                        own["p"].update(room_id=None, name="", category="unnamed")
+                    log.add(lv, rid, "label_outside" if own is not None else "label_no_polygon",
+                            f"id moved to the nearest unlabelled room ({dist:.1f} m)" + ("; old polygon now unnamed space" if own is not None else ""),
+                            "medium", p)
+                continue
+            sq = shapely.box(p.x - 1.5, p.y - 1.5, p.x + 1.5, p.y + 1.5)
+            holder = next((w for w in here if w["g"].contains(p)), None)
+            if holder is not None:
+                new = IM.polys_of(sq.intersection(holder["g"]))
+                holder["g"] = IM.polys_of(holder["g"].difference(new))
+            else:
+                new = IM.polys_of(sq.difference(shapely.union_all([w["g"] for w in here])))
+            if new.is_empty or new.area < 1:
+                log.add(lv, rid, "label_outside", "not fixed: no space to carve at the label", "low", p)
+                continue
+            if own is not None:
+                own["p"].update(room_id=None, name="", category="unnamed")
+            W.append({"lv": lv, "g": new, "p": {"level": lv, "room_id": rid, "name": name, "category": own["p"]["category"] if own and own["p"]["category"] not in CIRC else "other",
+                                                "tier": 1, "inferred": True}})
+            log.add(lv, rid, "label_outside" if own is not None else "label_no_polygon",
+                    f"~3 x 3 m room carved at the label from {holder['p'].get('room_id') or 'unnamed space' if holder else 'empty floor'}", "low", new)
+
+
+# ---------- 6 overlaps ----------
+def overlap_sum(W, lv):
+    gs = [w["g"] for w in W if w["lv"] == lv]
+    tree = shapely.STRtree(gs)
+    return sum(gs[i].intersection(gs[j]).area for i, j in zip(*tree.query(gs, predicate="intersects")) if i < j)
+
+
+def fix_overlaps(W, labels, log):
+    for lv in sorted({w["lv"] for w in W if IM.whole(w["lv"])}, key=int):
+        here = [w for w in W if w["lv"] == lv]
+        lab = {}
+        for rid, _, p, _a in labels.get(lv, []):
+            lab.setdefault(rid, []).append(p)
+        small = 0
+        for i, a in enumerate(here):
+            for b in here[i + 1:]:
+                if a["g"].is_empty or b["g"].is_empty or not a["g"].intersects(b["g"]):
+                    continue
+                ov = a["g"].intersection(b["g"])
+                if ov.area <= 0.01:
+                    continue
+                la = any(ov.contains(p) for p in lab.get(a["p"].get("room_id"), []))
+                lb = any(ov.contains(p) for p in lab.get(b["p"].get("room_id"), []))
+                keep, lose = (a, b) if la and not lb else (b, a) if lb and not la else sorted((a, b), key=lambda w: w["g"].area)
+                lose["g"] = IM.polys_of(lose["g"].difference(keep["g"]))
+                if ov.area < 0.5:
+                    small += 1
+                    continue
+                log.add(lv, f"{keep['p'].get('room_id') or 'unnamed'} / {lose['p'].get('room_id') or 'unnamed'}", "overlap",
+                        f"{ov.area:.1f} m2 given to {keep['p'].get('room_id') or 'the unnamed space'} ({'holds its label' if la or lb else 'smaller room'})",
+                        "high" if la or lb else "medium", ov)
+        if small:
+            log.add(lv, "", "overlap", f"{small} overlap slivers < 0.5 m2 given to the label holder / smaller room", "high",
+                    shapely.union_all([w["g"] for w in here]).centroid)
+
+
+# ---------- 7 floor gaps ----------
+def floor_outline(W, walls, lv):
+    u = shapely.union_all([w["g"] for w in W if w["lv"] == lv])
+    o = shapely.union_all([u, walls.get(lv, shapely.Polygon())]).buffer(0.75).buffer(-0.75)
+    parts = []
+    for q in shapely.get_parts(o):
+        if q.geom_type != "Polygon":
+            continue
+        holes = [h for h in q.interiors if shapely.Polygon(h).area >= 150]  # larger holes: atria / courtyards stay open
+        parts.append(shapely.Polygon(q.exterior, holes))
+    return shapely.union_all(parts) if parts else shapely.Polygon(), u
+
+
+def coverage(W, walls, lv):
+    o, u = floor_outline(W, walls, lv)
+    return round(100 * u.buffer(0.15).intersection(o).area / o.area, 1) if o.area else 100.0
+
+
+def wall_buffers(m):
+    wl = {}
+    for f in m["walls"]["features"]:
+        wl.setdefault(str(f["properties"]["level"]), []).append(g7(f["geometry"]))
+    return {lv: shapely.union_all(v).buffer(0.1) for lv, v in wl.items()}
+
+
+def fix_gaps(W, walls, log):
+    for lv in sorted({w["lv"] for w in W if IM.whole(w["lv"])}, key=int):
+        o, u = floor_outline(W, walls, lv)
+        gaps = o.difference(u.buffer(0.15)).buffer(-0.25).buffer(0.25)
+        for q in sorted((q for q in shapely.get_parts(gaps) if q.geom_type == "Polygon" and q.area > 1), key=lambda q: -q.area):
+            piece = IM.polys_of(q.buffer(0.15).difference(shapely.union_all([w["g"] for w in W if w["lv"] == lv])))
+            if piece.is_empty:
+                continue
+            nb = [(shared(piece, w["g"]), w) for w in W if w["lv"] == lv and is_circ(w) and w["g"].distance(piece) < 0.4]
+            nb = [x for x in nb if x[0] >= 0.5]
+            if nb:
+                _, w = max(nb, key=lambda x: x[0])
+                w["g"] = IM.polys_of(shapely.union_all([w["g"], piece]).buffer(0.01).buffer(-0.01))
+                log.add(lv, w["p"].get("room_id") or "", "floor_not_covered", f"{piece.area:.1f} m2 gap joined to the neighbouring circulation", "medium", piece)
+            else:
+                W.append({"lv": lv, "g": piece, "p": {"level": lv, "room_id": None, "name": "", "category": "unnamed", "tier": 0, "inferred": True}})
+                log.add(lv, "", "floor_not_covered", f"{piece.area:.1f} m2 gap made new circulation", "low", piece)
+
+
+# ---------- 3 stairs / lifts ----------
+class Nodes:
+    def __init__(self, m):
+        self.m, self.nxt = m, max(n["i"] for n in m["graph"]["nodes"]) + 1
+
+    def add(self, lv, p, kind, room="", **kw):
+        lon, lat = TO_LL.transform(p.x, p.y)
+        self.m["graph"]["nodes"].append({"i": self.nxt, "level": str(lv), "z": 0, "lon": lon, "lat": lat, "kind": kind,
+                                         "entrance": kind == "entrance", "steps": False, "room": room, **kw})
+        if kind == "door":
+            self.m.setdefault("_cuts", []).append((str(lv), p))
+        self.nxt += 1
+        return self.nxt - 1
+
+
+DOOR_CUT_M = 0.6  # an inferred door opens the wall lines within this of its point (a 1.2 m opening)
+
+
+def apply_cuts(m):
+    """Inferred doors are openings: the model's wall lines within DOOR_CUT_M of each inferred door point are removed."""
+    cuts = {}
+    for lv, p in m.pop("_cuts", []):
+        cuts.setdefault(lv, []).append(p.buffer(DOOR_CUT_M))
+    for f in m["walls"]["features"]:
+        lv = str(f["properties"]["level"])
+        if lv in cuts:
+            g = g7(f["geometry"]).difference(shapely.union_all(cuts[lv]))
+            ls = [q for q in shapely.get_parts(shapely.get_parts(g)) if q.geom_type == "LineString" and not q.is_empty]
+            f["geometry"] = gj(shapely.MultiLineString(ls)) if ls else {"type": "MultiLineString", "coordinates": []}
+
+
+def join_circulation(W, s, NN, log, lv, what):
+    """A door from the new shaft item s to the nearest circulation (else the neighbour with the longest shared edge)."""
+    nb = [w for w in W if w is not s and w["lv"] == lv and w["g"].distance(s["g"]) < 0.6]
+    if not nb:
+        log.add(lv, "", "connector_unmatched", f"{what}: no neighbour to join", "low", s["g"])
+        return
+    circ = [w for w in nb if is_circ(w)]
+    t = max(circ or nb, key=lambda w: shared(s["g"], w["g"]))
+    door_between(s["g"], t["g"], NN, lv)
+
+
+def door_between(a, b, NN, lv):
+    sh = a.boundary.intersection(b.buffer(0.6))
+    parts = [q for q in shapely.get_parts(sh) if q.geom_type == "LineString"] if not sh.is_empty else []
+    c = max(parts, key=lambda q: q.length).interpolate(0.5, normalized=True) if parts else shapely.ops.nearest_points(a, b)[0]
+    q = shapely.ops.nearest_points(c, b)[1]
+    mid = shapely.Point((c.x + q.x) / 2, (c.y + q.y) / 2)
+    NN.add(lv, mid, "door", inferred=True)
+    return mid
+
+
+def carve(W, lv, shaft, kind, NN, log, what):
+    for w in [w for w in W if w["lv"] == lv and w["g"].intersects(shaft)]:
+        if w["p"].get("room_id") and w["g"].intersection(shaft).area >= 0.8 * w["g"].area:
+            w["p"].update(category=kind, inferred=True)  # the named room at the shaft position is the shaft (keeps its id)
+            join_circulation(W, w, NN, log, lv, what)
+            return w
+    for w in [w for w in W if w["lv"] == lv and w["g"].intersects(shaft)]:
+        rest = IM.polys_of(w["g"].difference(shaft))
+        if w["p"].get("room_id") and (rest.is_empty or rest.area < 0.05):
+            continue  # a named room is never removed
+        w["g"] = rest
+        if w["g"].is_empty or w["g"].area < 0.5:
+            W.remove(w)
+    s = {"lv": lv, "g": shaft, "p": {"level": lv, "room_id": None, "name": "", "category": kind, "tier": 1, "inferred": True}}
+    W.append(s)
+    join_circulation(W, s, NN, log, lv, what)
+    return s
+
+
+def suffix(rid, code, lv):
+    rid = rid or ""
+    return rid[len(f"{code}{lv}"):] if rid.startswith(f"{code}{lv}") else ""
+
+
+def fix_connectors(m, W, code, log):
+    NN = Nodes(m)
+    lvls = sorted({w["lv"] for w in W if IM.whole(w["lv"])}, key=int)
+    nodes = {n["i"]: n for n in m["graph"]["nodes"]}
+    pt = lambda n: shapely.Point(*TO_M.transform(n["lon"], n["lat"]))  # noqa: E731
+    conn = set()  # (id(item), other level)
+
+    def item_at(lv, p, kind):
+        c = [w for w in W if w["lv"] == lv and w["p"].get("category") == kind and w["g"].distance(p) <= 1.0]
+        return min(c, key=lambda w: w["g"].distance(p)) if c else None
+    for e in m["graph"]["edges"]:
+        if e["kind"] in ("stair", "lift") and e["a"] in nodes and e["b"] in nodes:
+            a, b = nodes[e["a"]], nodes[e["b"]]
+            if IM.whole(a["level"]) and IM.whole(b["level"]) and a["level"] != b["level"]:
+                for x, y in ((a, b), (b, a)):
+                    w = item_at(str(x["level"]), pt(x), e["kind"])
+                    if w is not None:
+                        conn.add((id(w), str(y["level"])))
+    outl = {lv: floor_outline(W, {}, lv)[0] for lv in lvls}
+
+    def link(a, b, kind, conf, how):
+        na = NN.add(a["lv"], a["g"].representative_point(), "room", inferred=True)
+        nb = NN.add(b["lv"], b["g"].representative_point(), "room", inferred=True)
+        m["graph"]["edges"].append({"a": na, "b": nb, "dist": 0.0, "kind": kind, "step_free": kind == "lift", "inferred": True,
+                                    "approximate": conf != "high"})
+        conn.add((id(a), b["lv"]))
+        conn.add((id(b), a["lv"]))
+        log.add(a["lv"], a["p"].get("room_id") or "", "connector_unmatched", f"{kind} L{a['lv']} -> L{b['lv']}: {how}", conf,
+                shapely.union_all([a["g"].centroid, b["g"].centroid]).envelope.buffer(0.5))
+
+    pairs = list(zip(lvls, lvls[1:]))
+    for lo, hi in pairs + [(b, a) for a, b in reversed(pairs)]:  # upward pass, then downward
+        for s in [w for w in W if w["lv"] == lo and w["p"].get("category") in ("stair", "lift")]:
+            kind = s["p"]["category"]
+            if (id(s), hi) in conn:
+                continue
+            other = [w for w in W if w["lv"] == hi and w["p"].get("category") == kind]
+            sx = suffix(s["p"].get("room_id"), code, lo)
+            t = next((w for w in other if (sx and suffix(w["p"].get("room_id"), code, hi) == sx)
+                      or (s["p"].get("name") and w["p"].get("name") == s["p"].get("name"))), None)
+            if t is not None:
+                link(s, t, kind, "high", f"matched by id / name ({t['p'].get('room_id') or t['p'].get('name')})")
+                continue
+            near = sorted(other, key=lambda w: w["g"].centroid.distance(s["g"].centroid))
+            if near and near[0]["g"].centroid.distance(s["g"].centroid) <= 10:
+                link(s, near[0], kind, "medium", f"same type within {near[0]['g'].centroid.distance(s['g'].centroid):.1f} m")
+                continue
+            shaft = IM.polys_of(s["g"].intersection(outl[hi]))
+            if shaft.is_empty or shaft.area < 0.6 * s["g"].area:
+                continue  # the shaft lies outside the next level's floor: the stair / lift ends here
+            t = carve(W, hi, shaft, kind, NN, log, f"invented {kind} shaft")
+            link(s, t, kind, "low", f"shaft invented at the same position on L{hi} (carved, joined to circulation)")
+    # every level with tier-1 rooms gets a lift
+    served = {w["lv"] for w in W if w["p"].get("category") == "lift" and any((id(w), l) in conn for l in lvls)}
+    need = [lv for lv in lvls if lv not in served and any(tier1(w) for w in W if w["lv"] == lv)]
+    c = shapely.union_all(list(outl.values())).centroid
+    while need and len(lvls) > 1:
+        lv0 = need[0]
+        cores = [w for w in W if w["p"].get("category") == "stair" and outl[lv0].contains(w["g"].representative_point())] \
+            or [w for w in W if w["lv"] == lv0 and is_circ(w)]
+        if not cores:
+            log.add(lv0, "", "connector_unmatched", "no lift: no stair core or circulation to place one", "low", outl[lv0].centroid)
+            need.pop(0)
+            continue
+        P = min(cores, key=lambda w: w["g"].distance(c))["g"].representative_point()
+        sq = shapely.box(P.x - 1, P.y - 1, P.x + 1, P.y + 1)
+        i = j = lvls.index(lv0)
+        while i > 0 and outl[lvls[i - 1]].contains(P):
+            i -= 1
+        while j < len(lvls) - 1 and outl[lvls[j + 1]].contains(P):
+            j += 1
+        stack = [carve(W, lv, sq, "lift", NN, log, "invented core lift") for lv in lvls[i:j + 1]]
+        for a, b in zip(stack, stack[1:]):
+            link(a, b, "lift", "low", f"lift invented at the core nearest the building centre (step-free, unverified; for L{lv0})")
+        need = [l for l in need if l not in lvls[i:j + 1]]
+        if len(stack) < 2:
+            log.add(lv0, "", "connector_unmatched", "lift not linked: no other level contains the core", "low", P)
+
+
+def tier1(w):
+    rid, nm = w["p"].get("room_id"), w["p"].get("name") or ""
+    return bool(rid and nm) and IM.room_class(nm, rid)[1] == 1 and w["p"].get("category") not in ("stair", "lift", "void")
+
+
+# ---------- 4 entrances ----------
+def fix_entrances(m, outdoor, log):
+    walk = shapely.union_all([shapely.LineString(np.c_[TO_M.transform([v[0] for v in g], [v[1] for v in g])])
+                              for g, ed in zip(outdoor["geom"], outdoor["edges"]) if g and ed[4] == "walk"])
+    ents = [n for n in m["graph"]["nodes"] if n.get("entrance") and IM.whole(n["level"])]
+    if ents and min(walk.distance(shapely.Point(*TO_M.transform(n["lon"], n["lat"]))) for n in ents) <= 15:
+        return
+    lvls = sorted({int(f["properties"]["level"]) for f in m["rooms"]["features"] if IM.whole(f["properties"]["level"])})
+    lv = str(lvls[0])
+    W = [w for w in work(m) if w["lv"] == lv]
+    o = shapely.union_all([w["g"].buffer(0.3) for w in W]).buffer(-0.3)
+    o = max(shapely.get_parts(o), key=lambda g: g.area) if o.geom_type != "Polygon" else o
+    ob = shapely.Polygon(o.exterior).boundary
+    cands = []
+    if OSM_PATHS.exists():
+        for e in json.loads(OSM_PATHS.read_text(encoding="utf-8"))["elements"]:
+            if e["type"] == "node" and "entrance" in e.get("tags", {}):
+                p = shapely.Point(*TO_M.transform(e["lon"], e["lat"]))
+                if ob.distance(p) <= 2.0:
+                    cands.append((walk.distance(p), ob.interpolate(ob.project(p)), "OSM entrance node", "medium"))
+    if not cands:
+        for n in m["graph"]["nodes"]:
+            if n["kind"] == "door" and str(n["level"]) == lv:
+                p = shapely.Point(*TO_M.transform(n["lon"], n["lat"]))
+                if ob.distance(p) <= 1.5:
+                    cands.append((walk.distance(p), p, "ground-outline door nearest the walk network", "medium"))
+    if not cands:
+        circ = shapely.union_all([w["g"] for w in W if is_circ(w)] or [shapely.Polygon()])
+        pts = [ob.interpolate(k * 2.0) for k in range(int(ob.length / 2))]
+        near_c = [p for p in pts if circ.distance(p) <= 1.0] or pts
+        cands = [(walk.distance(p), p, "new door where circulation meets the outline nearest the walk network", "low") for p in near_c]
+    cands.sort(key=lambda c: c[0])
+    chosen = []
+    for c in cands:
+        if all(c[1].distance(q[1]) >= 8 for q in chosen):
+            chosen.append(c)
+        if len(chosen) == 3:
+            break
+    NN = Nodes(m)
+    for d, p, how, conf in chosen:
+        rid = min(W, key=lambda w: w["g"].distance(p))["p"].get("room_id") or ""
+        NN.add(lv, p, "entrance", room=f"{lv}:{rid}" if rid else "", approximate=True)
+        log.add(lv, "", "missing_entrance", f"entrance: {how} ({d:.1f} m to the walk network; step-free unverified)", conf, p)
+    m["summary"]["entrances"] = len(chosen)
+
+
+# ---------- 8 doors ----------
+def fix_doors(m, code, g, st, log, tried):
+    """One pass: rooms not reached from an entrance get an inferred door to a reached neighbour (circulation first, then tier-1,
+    then any), in waves outward; unreached tier-2 rooms become bridges only when nothing else connects. Returns doors added."""
+    items, n_u = [], {}
+    for f in m["rooms"]["features"]:
+        p = f["properties"]
+        if not IM.whole(p["level"]):
+            continue
+        lv = int(p["level"])
+        rid = p.get("room_id")
+        if rid:
+            cat, tier = IM.room_class(p.get("name") or "", rid)
+        else:
+            n_u[lv] = n_u.get(lv, 0) + 1
+            rid = f"{code}{lv}-U{n_u[lv]:02d}"
+            cat, tier = ("services", 2) if p["category"] == "void" else ("circulation", 1)
+        if p["category"] in ("lift", "stair"):
+            cat, tier = p["category"], 1
+        items.append({"lv": lv, "rid": rid, "cat": cat, "tier": tier, "g": g7(f["geometry"])})
+    adj = {}
+    for i, a in enumerate(items):
+        for j, b in enumerate(items):
+            if j > i and a["lv"] == b["lv"] and a["g"].distance(b["g"]) < 0.6:
+                s = shared(a["g"], b["g"])
+                if s >= 0.6:
+                    adj.setdefault(i, {})[j] = s
+                    adj.setdefault(j, {})[i] = s
+    E = {}  # step-free reach: a room reached only by stairs still lacks a door on its own level
+    for a, b, _, _, k in g["edges"]:
+        if k not in ("stair", "stair_approx", "steps"):
+            E.setdefault(a, []).append(b)
+            E.setdefault(b, []).append(a)
+    ent = [n for n in g["entrances"] if n not in st["steps_entrances"]] or list(g["entrances"])
+    R, todo = set(ent), list(ent)
+    while todo:
+        for v in E.get(todo.pop(), []):
+            if v not in R:
+                R.add(v)
+                todo.append(v)
+    reached = {i for i, it in enumerate(items) if st["centres"].get(it["rid"]) in R}
+    NN, added = Nodes(m), 0
+
+    def wave(allow_t2_nb, targets):
+        new = []
+        for k in targets:
+            nbs = [j for j in adj.get(k, {}) if j in reached and (allow_t2_nb or items[j]["tier"] == 1) and (k, j) not in tried]
+            if nbs:
+                new.append((k, min(nbs, key=lambda j: (0 if items[j]["cat"] == "circulation" else 1 if items[j]["tier"] == 1 else 2, -adj[k][j]))))
+        for k, j in new:
+            door_between(items[k]["g"], items[j]["g"], NN, items[k]["lv"])
+            tried.add((k, j))
+            reached.add(k)
+            kind = "circulation" if items[j]["cat"] == "circulation" else "tier-1 neighbour" if items[j]["tier"] == 1 else "any neighbour (tier 2)"
+            log.add(items[k]["lv"], items[k]["rid"], "unreachable", f"inferred door to {items[j]['rid']} ({kind}, longest shared edge)",
+                    "medium" if items[j]["tier"] == 1 else "low", items[k]["g"].representative_point())
+        return len(new)
+    for _ in range(200):
+        t1 = [k for k, it in enumerate(items) if k not in reached and it["tier"] == 1]
+        if not t1:
+            break
+        n = wave(False, t1) or wave(True, t1)
+        if not n:  # bridge: an unreached tier-2 room between reached space and an unreached tier-1 room
+            br = [k for k, it in enumerate(items) if k not in reached and it["tier"] == 2
+                  and any(j in reached for j in adj.get(k, {})) and any(j in t1 for j in adj.get(k, {}))]
+            n = wave(True, br[:1])
+        if not n:
+            break
+        added += n
+    return added
+
+
+# ---------- metrics, report ----------
+def metrics(W, walls, labels):
+    out_a = labels_outside(W, labels)
+    lv_all = sorted({w["lv"] for w in W if IM.whole(w["lv"])}, key=int)
+    return {lv: {"a_out": len(out_a.get(lv, [])), "a_of": len(labels.get(lv, [])), "overlap_m2": round(overlap_sum(W, lv), 1),
+                 "coverage_pct": coverage(W, walls, lv)} for lv in lv_all}
+
+
+def readme():
+    rows = []
+    for f in sorted(OUT.glob("*_fixes.csv")):
+        rows += list(csv.DictReader(open(f, encoding="utf-8")))
+    issues = sorted({r["issue"] for r in rows})
+    by = {}
+    for r in rows:
+        by.setdefault(r["code"], []).append(r)
+    L = ["## Autofix log", "",
+         "Per building: `<code>_fixes.gpkg` (layer `fixes`, EPSG:4326, the geometry of each fix) and `<code>_fixes.csv` "
+         "(code, level, room_id, issue, fix, confidence, lon, lat). Built by `import_models.py <code> --autofix`; "
+         "problem lists (before the fixes): `<code>_fixlist.*` (fixlist.py).", "",
+         "| building | " + " | ".join(issues) + " | fixes | high | medium | low | low % |", "|---|" + "---|" * (len(issues) + 5)]
+    for code, rs in sorted(by.items()):
+        c, k = Counter(r["issue"] for r in rs), Counter(r["confidence"] for r in rs)
+        L.append(f"| {code} | " + " | ".join(str(c.get(i, "")) for i in issues)
+                 + f" | {len(rs)} | {k['high']} | {k['medium']} | {k['low']} | {100 * k['low'] / max(1, len(rs)):.0f} |")
+    L += ["", "Buildings with > 10 % low-confidence fixes carry `approximate: true` in the app index (popup: \"Approximate indoor map\"); "
+          "route steps through inferred stair / lift connectors say \"(approximate)\".", ""]
+    p = OUT / "README.md"
+    head = p.read_text(encoding="utf-8").split("## Autofix log")[0].rstrip() + "\n\n" if p.exists() else ""
+    p.write_text(head + "\n".join(L), encoding="utf-8")
+
+
+def run(code, publish=False, out=None):
+    """The --autofix flow; returns 0 when the gate passes (and publishes with publish=True), else 1."""
+    log = Log(code)
+    m = IM.load(code)
+    name = m["index"]["name"]
+    outdoor = json.loads(IM.OUTDOOR.read_text(encoding="utf-8"))
+    merge_mezzanines(m, log)
+    fit = autofit(m, code, log)
+    reg, res, rc, routes, met, g = {}, {}, {}, [], {}, None
+    if fit["accepted"]:
+        outl = outlines(m)
+        reg = register(m, fit["level"], log, outl)
+        IM.fit_png(m, code, fit["footprint"], ROOT / "gis" / "plans" / f"{code}_fit.png")
+        W = work(m)
+        labels = label_points(m, code, W)
+        fix_labels(W, labels, log)
+        fix_overlaps(W, labels, log)
+        walls = wall_buffers(m)
+        fix_gaps(W, walls, log)
+        fix_overlaps(W, labels, log)
+        unwork(m, W)
+        for s in IM.infer_lift_shafts(m):
+            log.add(s["level"], s["room_id"], "connector_unmatched", f"room at the lift position of {s['car']} -> lift shaft", "medium",
+                    shapely.Point(*TO_M.transform(*next(shapely.geometry.shape(f["geometry"]).centroid.coords[0]
+                                                        for f in m["rooms"]["features"] if f["properties"].get("room_id") == s["room_id"]))))
+        W = work(m)
+        before = labels_outside(W, labels)
+        fix_connectors(m, W, code, log)
+        for lv, ids in labels_outside(W, labels).items():  # a room carved by a shaft keeps its label in its remaining area
+            for lab in labels[lv]:
+                own = next((w for w in W if w["lv"] == lv and w["p"].get("room_id") == lab[0]), None)
+                if lab[0] in ids and lab[0] not in before.get(lv, []) and own is not None:
+                    lab[2] = own["g"].representative_point()
+                    log.add(lv, lab[0], "label_outside", "room carved by an inferred shaft: label moved into its remaining area", "medium", lab[2])
+        unwork(m, W)
+        fix_entrances(m, outdoor, log)
+        apply_cuts(m)
+        g, r, w, e, st = IM.convert(code, name, m, outdoor)
+        tried = set()
+        for _ in range(6):
+            if not fix_doors(m, code, g, st, log, tried):
+                break
+            apply_cuts(m)
+            g, r, w, e, st = IM.convert(code, name, m, outdoor)
+        W = work(m)
+        met = metrics(W, walls, labels)
+        rc = IM.reach_check(g, r, st["steps_entrances"])
+        for lv, d in met.items():
+            f = []
+            if d["a_out"] > 1:
+                f.append(f"(a) {d['a_out']} of {d['a_of']} labels outside their polygon")
+            n_, ms, mf, ids = rc.get(int(lv), (0, 0, 0, []))
+            if max(ms, mf) > 1:
+                f.append(f"(c) {ms} not reachable, {mf} not step-free of {n_} ({', '.join(ids[:6])})")
+            if d["overlap_m2"] > 0 or d["coverage_pct"] < 95:
+                f.append(f"(d) overlap {d['overlap_m2']} m2, coverage {d['coverage_pct']} %")
+            res[lv] = f
+        routes = IM.route_check(code, g, r, m["walls"], ROOT / "gis" / "plans" / f"{code}_route_check.png", st)
+        bad = [f"{x['room']} {k}: {x[k][2]} wall crossing(s)" for x in routes for k in ("std", "sf") if x[k][0] and x[k][2]]
+        bad += [f"{x['room']} {k}: no route" for x in routes for k in ("std", "sf") if not x[k][0]]
+        res["routes"] = ["route check: " + "; ".join(bad)] if bad else []
+        for x in routes:
+            for key, l0, pts, a_, b_ in x.get("xpts", []):
+                print(f"crossing {x['room']} {key} L{l0} at {pts} on edge {a_}-{b_} ({g['nodes'][a_][:2]} -> {g['nodes'][b_][:2]})")
+        ls = [l.get("length_m") or 0 for l in g.get("entrance_links", [])]
+        res["entrances"] = [] if ls and min(ls) <= 15 else [f"no entrance within 15 m of a walk edge ({sorted(ls)[:3]})"]
+    else:
+        res["georeference"] = [f"skipped: {fit['reason']}"]
+    failed = {k: v for k, v in res.items() if v}
+    log.write()
+    readme()
+    issues, conf = log.counts()
+    low = log.low_pct()
+    L = [f"# {code} {name}: model import with --autofix", "",
+         f"Fit: {fit}", f"Level registration: {reg}", "",
+         f"Fixes: {len(log.rows)} ({dict(issues)}); confidence {dict(conf)}; low {low} %"
+         + (" -> approximate indoor map" if low > 10 else ""), "",
+         "Routes: " + "; ".join(f"{x['room']} L{x['level']} std {x['std'][1]} m/{x['std'][2]}, step-free {x['sf'][1]} m/{x['sf'][2]}" for x in routes), "",
+         "Metrics (own, after the fixes): " + "; ".join(f"L{lv} a {d['a_out']}/{d['a_of']}, overlap {d['overlap_m2']}, cov {d['coverage_pct']}" for lv, d in met.items()),
+         "(c): " + "; ".join(f"L{lv} {v[0]} rooms {v[1]}/{v[2]}" for lv, v in sorted(rc.items())), "",
+         "| item | result |", "|---|---|"] + [f"| {k} | {'; '.join(v) if v else 'pass'} |" for k, v in res.items()]
+    L += ["", f"Gate: {'PASS' if not failed else 'FAIL: not published'}"]
+    rep = ROOT / "gis" / "plans" / f"{code}_model_report.md"
+    rep.write_text("\n".join(L) + "\n", encoding="utf-8")
+    print("\n".join(L))
+    summary = {"code": code, "fixes": dict(issues), "conf": dict(conf), "low_pct": low, "iou": fit.get("iou"), "inside": fit.get("inside"),
+               "gate": not failed, "failed": failed}
+    (OUT / f"{code}_autofix.json").write_text(json.dumps(summary, default=str), encoding="utf-8")
+    if failed or code in IM.EXISTING:
+        return 1
+    g["autofix"] = {"fixes": len(log.rows), "low_pct": low, "by_issue": dict(issues)}
+    if low > 10:
+        e["approximate"] = True
+    if publish:
+        for fn, obj in ((e["graph"], g), (e["rooms"], r), (e["walls"], w)):
+            (IM.PUB / fn).write_text(json.dumps(obj, separators=(",", ":")), encoding="utf-8")
+        ix = json.loads((IM.PUB / "index.json").read_text(encoding="utf-8"))
+        ix["buildings"] = [b for b in ix["buildings"] if b["id"] != e["id"]] + [e]
+        (IM.PUB / "index.json").write_text(json.dumps(ix, separators=(",", ":")), encoding="utf-8")
+        print(f"published to {IM.PUB}")
+    if out:
+        Path(out).mkdir(parents=True, exist_ok=True)
+        for fn, obj in ((e["graph"], g), (e["rooms"], r), (e["walls"], w), (f"{code}_index_entry.json", e)):
+            (Path(out) / fn).write_text(json.dumps(obj, separators=(",", ":")), encoding="utf-8")
+    return 0

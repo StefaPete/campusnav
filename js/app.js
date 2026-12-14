@@ -107,7 +107,7 @@ function indoorOf(b, dir) {
   for (const r of rs) byId.set(r.id, r);
   addLabels(rs);
   return { id: b.id, code: b.code, name: b.name, levels: b.levels.map((l) => l.level).sort((x, y) => y - x), bounds: b.bounds,
-    rooms: rs, outlines: b.levels, roomsUrl: dataUrl(dir + b.rooms), wallsUrl: dataUrl(dir + b.walls) };
+    approximate: b.approximate === true, rooms: rs, outlines: b.levels, roomsUrl: dataUrl(dir + b.rooms), wallsUrl: dataUrl(dir + b.walls) };
 }
 
 // from / to: {id} a room, {node, label} a graph node (entrance), {at: [lon, lat], label, footprint?, note?} a point
@@ -557,6 +557,9 @@ function floorsText(p) {
   return `Floors unknown · drawn as ${DEFAULT_FLOORS} floors, estimated`;
 }
 
+// --autofix buildings with > 10 % low-confidence fixes (index.json approximate: true)
+const approxIndoor = (p) => p.has_indoor && state.indoors.find((i) => i.code === p.has_indoor)?.approximate === true;
+
 function openBuilding(p, lngLat) {
   popup.remove();
   bpopup?.remove();
@@ -569,6 +572,7 @@ function openBuilding(p, lngLat) {
     : NAME_SOURCES[p.name_src] ? `Name: ${NAME_SOURCES[p.name_src]}` : p.name_src ? `Name: ${p.name_src}` : '';
   el.innerHTML = `<h3>${esc(title)}</h3>${p.bldg_name && p.bldg_name !== title ? `<p>${esc(p.bldg_name)}</p>` : ''}
     <p class="floors">${esc(floorsText(p))}</p>
+    ${approxIndoor(p) ? '<p class="approx">Approximate indoor map</p>' : ''}
     ${src ? `<p class="src">${esc(src)}</p>` : p.bldg_no || p.bldg_name ? '' : '<p class="src">No code or name</p>'}
     ${p.has_indoor ? '<div class="btns"><button class="go enter" type="button">Enter building</button></div>' : ''}`;
   el.querySelector('.enter')?.addEventListener('click', () => { useBuilding(p.has_indoor); enterBuilding(); });
@@ -794,7 +798,8 @@ function buildSteps(r) {
     const next = runs[i + 1];
     if (run.type === 'conn') {
       const name = connName(run.via);
-      steps.push({ text: `Take the ${name} ${run.to > run.level ? 'up' : 'down'} to L${run.to}`, level: run.to, floorChange: true });
+      const approx = /_approx$/.test(run.via) ? ' (approximate)' : ''; // inferred stair / lift connector (--autofix)
+      steps.push({ text: `Take the ${name} ${run.to > run.level ? 'up' : 'down'} to L${run.to}${approx}`, level: run.to, floorChange: true });
     } else if (run.type === 'ramp') { // Phase 3a: a ramp inside the building (K_access.gpkg)
       steps.push({ text: `Take the ramp ${run.z1 < run.z0 ? 'down' : 'up'} (about ${roundTo5(run.m)} m)`, level: run.level, metres: run.m });
     } else if (run.type === 'door') {

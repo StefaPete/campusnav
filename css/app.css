@@ -113,6 +113,7 @@ header .sub { color: var(--muted); font-size: 13px; }
 .bcard p { margin: 0 0 4px; }
 .bcard .floors { color: var(--ink); }
 .bcard .src { font-size: 12px; }
+.bcard .approx { color: #8a5300; font-size: 12px; font-weight: 600; }
 .bcard .btns { margin-top: 8px; }
 #results li.bldg b { min-width: 2.2em; }
 

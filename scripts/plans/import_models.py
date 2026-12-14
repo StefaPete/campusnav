@@ -61,7 +61,7 @@ WALK_SPEED = 1.2
 
 def polys_of(g):
     """Polygonal part of a geometry (a difference can leave lines / points in a collection)."""
-    ps = [q for q in shapely.get_parts(g) if q.geom_type == "Polygon" and not q.is_empty]
+    ps = [q for q in shapely.get_parts(shapely.get_parts(g)) if q.geom_type == "Polygon" and not q.is_empty]  # nested collections too
     return shapely.union_all(ps) if ps else shapely.Polygon()
 
 
@@ -145,7 +145,8 @@ def convert(code, name, model, outdoor=None):
             cat, tier = ("services", 2) if p["category"] == "void" else ("circulation", 1)
         if p["category"] in ("lift", "stair"):
             cat, tier = p["category"], 1
-        rooms.append({"room_id": rid, "level": lv, "name": nm, "category": cat, "tier": tier, "geometry": shape(f["geometry"])})
+        rooms.append({"room_id": rid, "level": lv, "name": nm, "category": cat, "tier": tier, "geometry": shape(f["geometry"]),
+                      "inferred": bool(p.get("inferred"))})
     by_lv = {lv: [r for r in rooms if r["level"] == lv] for lv in zs}
     hidden = {r["room_id"] for r in rooms if r["tier"] == 2}
     # The models' edges are not used. Rooms, doors, entrances, connector stops and levels are kept; the edges are built as the
@@ -154,7 +155,7 @@ def convert(code, name, model, outdoor=None):
     for r in rooms:
         r["g7"] = shapely.make_valid(shapely.transform(r["geometry"], lambda c: np.c_[to7854.transform(c[:, 0], c[:, 1])]))
         if r["g7"].geom_type != "Polygon":
-            r["g7"] = max((q for q in shapely.get_parts(r["g7"]) if q.geom_type == "Polygon"), key=lambda q: q.area)
+            r["g7"] = max(shapely.get_parts(polys_of(r["g7"])), key=lambda q: q.area, default=shapely.Polygon())
     wb = {}  # wall lines per level (EPSG:7854), buffered: obstacles in the rooms' walkable area
     for f in mw["features"]:
         if whole(f["properties"]["level"]):
@@ -203,6 +204,7 @@ def convert(code, name, model, outdoor=None):
             anchors[(lv, rid)].append((node, p))
             ent.append(node)
             ent_room[node] = rid
+            stats["door_pts"].append((lv, p.x, p.y))  # an entrance is an external door: its wall crossing is the passage
             if n.get("steps"):
                 stats["steps_entrances"].add(node)
     for e in mg["edges"]:  # connectors between levels: the stop nodes by position, anchored in their room
@@ -224,7 +226,8 @@ def convert(code, name, model, outdoor=None):
             ends.append(stop_node[k])
         if len(ends) == 2 and ends[0][1] != ends[1][1]:
             fl = abs(ends[1][1] - ends[0][1])
-            G.edge(ends[0][0], ends[1][0], STAIR_S * fl if e["kind"] == "stair" else LIFT_S + LIFT_FLOOR_S * fl, e["kind"])
+            G.edge(ends[0][0], ends[1][0], STAIR_S * fl if e["kind"] == "stair" else LIFT_S + LIFT_FLOOR_S * fl,
+                   e["kind"] + ("_approx" if e.get("approximate") else ""))  # --autofix: inferred connectors (route step "(approximate)")
     centres = {}
     for r in rooms:
         row = pd.Series({"level": r["level"], "geometry": r["gw"]})
@@ -241,9 +244,11 @@ def convert(code, name, model, outdoor=None):
              "levels": [{"level": l, "z_floor_m_ahd": z, "storey_height_m": mi.get("storey_height_m", 3.8)} for l, z in sorted(zs.items())],
              "zones": [], "z_note": "node z = floor (model z_base)", "node_fields": ["lon", "lat", "level", "z"], "nodes": nodes,
              "edge_fields": ["source", "target", "cost", "seconds", "kind"], "edges": edges, "edge_rooms": edge_rooms,
-             "connectors": {"stair": "stair", "lift": "lift"},
+             "connectors": {"stair": "stair", "lift": "lift", "stair_approx": "stair", "lift_approx": "lift"},
              "rooms": {k: v for k, v in centres.items() if k not in hidden}, "entrances": ent, "entrance_links": []}
     stats["edges"] = len(edges)
+    stats["centres"] = centres
+    approx = {n for n in ent if mg_approx(mg, G, n)}
     if outdoor:  # entrances joined to the nearest City West walk edge (flag > LINK_FLAG_M)
         walk = [shapely.LineString(np.c_[to7854.transform([v[0] for v in g], [v[1] for v in g])])
                 for g, ed in zip(outdoor["geom"], outdoor["edges"]) if ed[4] == "walk"]
@@ -256,12 +261,13 @@ def convert(code, name, model, outdoor=None):
             graph["entrance_links"].append({"node": n, "kind": "steps" if steps else "walk", "step_free": not steps,
                                             "rooms": [ent_room[n]] if ent_room[n] not in hidden else [],
                                             "walk_lon": round(lon, ROUND), "walk_lat": round(lat, ROUND),
-                                            "length_m": round(q.distance(p), 2), "flag": bool(q.distance(p) > LINK_FLAG_M)})
+                                            "length_m": round(q.distance(p), 2), "flag": bool(q.distance(p) > LINK_FLAG_M),
+                                            **({"approximate": True} if n in approx else {})})
     rj = {"type": "FeatureCollection", "features": [
         {"type": "Feature", "properties": {"room_id": "" if r["tier"] == 2 else r["room_id"], "level": r["level"],
                                            "name": "" if r["tier"] == 2 else r["name"],
                                            "category": ("storage" if r["category"] == "storage" else "services") if r["tier"] == 2 else r["category"],
-                                           "tier": r["tier"]},
+                                           "tier": r["tier"], **({"inferred": True} if r["inferred"] else {})},
          "geometry": shapely.geometry.mapping(shapely.set_precision(r["geometry"], 10 ** -ROUND))} for r in rooms]}
     wf = []  # model walls are lines: a thin polygon (WALL_W_M) per level, as the plan walls
     for lv in zs:
@@ -296,6 +302,18 @@ def convert(code, name, model, outdoor=None):
     return graph, rj, wj, entry, stats
 
 
+def mg_approx(mg, G, n):
+    """Entrance node n of the rebuilt graph comes from an approximate model entrance (same position)."""
+    x, y = G.nodes[n][:2]
+    to7854 = Transformer.from_crs(4326, 7854, always_xy=True)
+    for k in mg["nodes"]:
+        if k.get("approximate") and k.get("entrance"):
+            kx, ky = to7854.transform(k["lon"], k["lat"])
+            if abs(kx - x) < 0.01 and abs(ky - y) < 0.01:
+                return True
+    return False
+
+
 def door_b(stats):
     """(b) after door linking: the share of doors with two sides (portals / (portals + closets)); closets (one side) are
     dropped from (b) as the rule says, external doors (no side) are left out."""
@@ -321,7 +339,7 @@ def reach_check(graph, rooms, no_steps_ent=()):
                     todo.append(m)
         return seen
     std = comps((), graph["entrances"])
-    sf = comps(("stair", "steps"), [e for e in graph["entrances"] if e not in set(no_steps_ent)])
+    sf = comps(("stair", "stair_approx", "steps"), [e for e in graph["entrances"] if e not in set(no_steps_ent)])
     out = {}
     for f in rooms["features"]:
         p = f["properties"]
@@ -343,7 +361,7 @@ def _dijkstra(graph, src, stepfree, no_steps_ent=()):
     """Shortest path from node src to the nearest entrance: (cost, [nodes]) or None. Step-free skips stair / steps edges."""
     adj = {}
     for a, b, c, _, k in graph["edges"]:
-        if stepfree and k in ("stair", "steps"):
+        if stepfree and k in ("stair", "stair_approx", "steps"):
             continue
         adj.setdefault(a, []).append((b, c))
         adj.setdefault(b, []).append((a, c))
@@ -414,7 +432,10 @@ def route_check(code, graph, rooms, model_walls, png=None, stats=None, picks=Non
                     hit = core.intersection(walls[l0])
                     if not hit.is_empty:
                         pts = [shapely.Point(c) for q in shapely.get_parts(hit) for c in q.coords]
-                        cross += int(not (l0 in doors and all(q.distance(doors[l0]) <= DOOR_PASSAGE_M for q in pts)))
+                        bad = not (l0 in doors and all(q.distance(doors[l0]) <= DOOR_PASSAGE_M for q in pts))
+                        cross += int(bad)
+                        if bad:
+                            row.setdefault("xpts", []).append((key, l0, [(round(q.x, 2), round(q.y, 2)) for q in pts], a, b))
             row[key] = (True, round(r[0] / 1.8), cross, segs)
         out.append(row)
     if png and out:
@@ -831,7 +852,12 @@ def main():
     ap.add_argument("--register", action="store_true", help="register every level to the fitted level (trimmed ICP on stair / lift cores)")
     ap.add_argument("--fp", help="only footprints whose label contains this (e.g. AU:EH, OSM:747)")
     ap.add_argument("--scale", type=float, default=1.0, help="sheet-scale factor applied before the fit")
+    ap.add_argument("--autofix", action="store_true", help="fix every fix-list problem with the most likely solution, log each fix "
+                    "(gis/plans/fixlist/<code>_fixes.*), gate the fixed model (see autofix.py); other options except --publish / --out are ignored")
     args = ap.parse_args()
+    if args.autofix:
+        import autofix
+        return autofix.run(args.code, args.publish, args.out)
     m = load(args.code)
     fitinfo = fit_model(m, args.code, args.fp, args.scale, partial=args.partial) if args.fit else None
     reg = register_levels(m, str(fitinfo["level"])) if args.register and fitinfo else {}
