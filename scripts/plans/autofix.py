@@ -512,13 +512,15 @@ def align_levels(m, fit_lv, fp, log):
 def clip_overhang(m, code, log):
     """Rule 1 (2026-12-14): a level's overhang on a published neighbour's footprint (> 10 m2, outside the own footprint) is clipped:
     rooms cut, slivers < 2 m2 dropped, wall lines inside removed, the cut edge drawn as a wall (low). Fails when a level loses
-    > 15 % of its room area or a labelled tier-1 room loses > 50 %. Returns ({level: clip region}, info, failures)."""
+    > 15 % of its room area or a labelled tier-1 room loses > 50 %; such a level is dropped instead (logged, low), unless it is an
+    entrance level (then the building fails). Returns ({level: clip region}, info, failures)."""
     fp = m["_fp"]
     oth = other_footprints(fp, code)
     if not oth:
         return {}, {}, []
     O = shapely.union_all([q for _, q in oth]).difference(fp)
     regions, info, fails = {}, {}, []
+    ent = entrance_levels(m)
     for lv, o in outlines(m).items():
         R = o.intersection(O)
         if R.area <= CLIP_MIN_M2:
@@ -547,7 +549,14 @@ def clip_overhang(m, code, log):
         share = lost / before if before else 0
         info[lv] = {"clipped_m2": round(lost, 1), "share": round(share, 3), "by": [k for k, q in oth if q.intersects(R)]}
         if share > CLIP_MAX_SHARE or big:
-            fails.append(f"L{lv} overhang clip would remove {share:.0%} of the level" + (f", tier-1 rooms > 50 %: {big}" if big else ""))
+            why = f"overhang clip would remove {share:.0%} of the level" + (f", tier-1 rooms > 50 %: {big}" if big else "")
+            if lv in ent:  # rule 1b (2026-12-14): a failed clip drops the level, as for a misaligned one, unless it is an entrance level
+                fails.append(f"entrance level L{lv}: {why}: cannot be dropped")
+                continue
+            drop_level(m, lv)
+            info[lv]["dropped"] = True
+            log.add(lv, "", "floor_registration", f"level dropped: {why} (overhanging {', '.join(info[lv]['by'])}); lifts / stairs pass it "
+                    "without a stop", "low", o.boundary)
             continue
         m["rooms"]["features"] = keep
         for f in m["walls"]["features"]:  # wall lines inside the clipped area go
