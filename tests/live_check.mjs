@@ -94,7 +94,7 @@ try {
   await campusView(false);
   check('basemap rendered (earth, landuse, roads)', await ev(`${q(['earth-c', 'earth-o', 'landuse-c', 'roads-c'])} > 0`));
   check('hillshade: DEM source loaded', await ev(`campusnav.map.isSourceLoaded('dem') && campusnav.map.getLayer('hillshade') && ${q(['hillshade'])} >= 0`));
-  check('public buildings: extrusions, OSM-name labels, P marker', await ev(`${q(['campus-bldg-3d'])} > 5 && ${q(['campus-bldg-label'])} > 3
+  check('public buildings: flat in 2D, OSM-name labels, P marker', await ev(`${q(['campus-bldg-flat'])} > 5 && ${q(['campus-bldg-label'])} > 3
     && ${q(['campus-bldg-indoor-label'])} === 1`));
   check('Mawson Lakes: no Contours button (Phase 2g: contours only at Waite)', await ev(`document.getElementById('contours').hidden`));
   check('title: AU Campus Navi; prototype note in Data & attribution', await ev(`document.title === 'AU Campus Navi'
@@ -109,7 +109,7 @@ try {
   await shot('live_desktop_p_popup');
   await ev(`document.querySelector('.bcard .enter').click()`);
   await sleep(400); await tiles();
-  check('Enter building: building view with rooms and floor rail', await ev(`campusnav.map.getZoom() > 18 && ${q(['rooms-fill'])} > 20 && !document.getElementById('rail').hidden`));
+  check('Enter building: building view with rooms and floor selector', await ev(`campusnav.map.getZoom() > 18 && ${q(['rooms-fill'])} > 20 && !document.getElementById('floorsel').hidden`));
   // routing fixtures vs the committed snapshot, in the live page
   const fx = await ev(`(async () => { const { loadGraph, route } = await import('./js/router.js');
     const g = loadGraph(await (await fetch('data/graph.json')).json());
@@ -150,7 +150,7 @@ try {
     return a && a.classList.contains('maplibregl-compact') && !a.classList.contains('maplibregl-compact-show'); })()`, 8000).then(() => true, () => false));
   await shot('live_mobile_building_view');
   await campusView(true);
-  check('mobile campus view: public buildings and P marker', await ev(`${q(['campus-bldg-3d'])} > 5 && ${q(['campus-bldg-indoor-label'])} === 1`));
+  check('mobile campus view: public buildings and P marker', await ev(`${q(['campus-bldg-flat'])} > 5 && ${q(['campus-bldg-indoor-label'])} === 1`));
   await shot('live_mobile_campus_view');
   await open('?from=P1-70&to=P2-28');
   check('mobile route P1-70 -> P2-28', await ev(`campusnav.state.result?.found === true`));

@@ -76,24 +76,20 @@ header .sub { color: var(--muted); font-size: 13px; }
 .feedback a { color: inherit; }
 .legend i { width: 14px; height: 14px; border-radius: 3px; border: 1px solid rgb(0 0 0 / 15%); }
 
-/* Floor rail and tilt toggle */
-.rail { position: absolute; top: 12px; right: 12px; z-index: 2; display: flex; flex-direction: column;
-  background: #fff; border-radius: 10px; box-shadow: 0 2px 8px rgb(0 0 0 / 18%); overflow: hidden auto;
-  max-height: calc(var(--rail-vis, 99) * 45px); overscroll-behavior: contain; scrollbar-width: none; }
-.rail::-webkit-scrollbar { display: none; }
-.rail button { flex: none; position: relative; border: 0; border-bottom: 1px solid var(--line); background: #fff;
-  width: 48px; height: 44px; font-weight: 600; }
-.rail button:last-child { border-bottom: 0; }
-.rail[hidden] { display: none; }
-.rail button.active { background: var(--ink); color: #fff; }
-.rail button.used::after { content: ""; position: absolute; right: 5px; top: 5px; width: 8px; height: 8px;
-  border-radius: 50%; background: var(--route); }
-/* below the floor rail: 3 floors fit the default, each extra floor (--rail-extra, set by renderRail) one button lower */
-.tilt { position: absolute; top: calc(164px + var(--rail-extra, 0) * 45px); right: 12px; z-index: 2; width: 48px; height: 40px; border: 0;
+/* 3D / contour buttons and the floor selector (2026-12-14: a dropdown with up / down steps replaces the floor rail) */
+.mapctl { position: absolute; top: 12px; right: 12px; z-index: 2; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.tilt { width: 48px; height: 40px; border: 0;
   border-radius: 10px; background: #fff; box-shadow: 0 2px 8px rgb(0 0 0 / 18%); font-weight: 600; }
 .tilt[aria-pressed="true"] { background: var(--ink); color: #fff; }
-.tilt.contours { top: calc(212px + var(--rail-extra, 0) * 45px); font-size: 10px; padding: 0; }
+.tilt.contours { font-size: 10px; padding: 0; }
 .tilt[hidden] { display: none; }
+.floorsel { display: flex; align-items: stretch; background: #fff; border-radius: 10px; box-shadow: 0 2px 8px rgb(0 0 0 / 18%); overflow: hidden; }
+.floorsel[hidden] { display: none; }
+.floorsel select { border: 0; background: #fff; font: inherit; font-weight: 700; font-size: 15px; height: 40px; min-width: 64px;
+  padding: 0 6px; cursor: pointer; }
+.floorsel select option.out { color: #9a9a9a; }
+.floorsel .fstep { border: 0; border-left: 1px solid var(--line); background: #fff; width: 34px; font-size: 11px; color: var(--ink); cursor: pointer; }
+.floorsel .fstep:disabled { color: #c4c4c4; cursor: default; }
 
 /* campus selector, in the panel (Phase 2d) */
 .campus { width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; background: #fff;
@@ -145,10 +141,10 @@ header .sub { color: var(--muted); font-size: 13px; }
     margin: 4px auto 2px; flex: none; padding: 0; position: relative; }
   .handle::before { content: ""; position: absolute; inset: -12px -40px; }
   header { display: none; }
-  .rail { top: 10px; right: 10px; max-height: calc(var(--rail-vis, 99) * 41px); }
-  .rail button { width: 44px; height: 40px; }
-  .tilt { top: calc(142px + var(--rail-extra, 0) * 41px); right: 10px; width: 44px; }
-  .tilt.contours { top: calc(188px + var(--rail-extra, 0) * 41px); }
+  .mapctl { top: 10px; right: 10px; }
+  .tilt { width: 44px; height: 44px; }
+  .floorsel select { height: 44px; min-width: 60px; }
+  .floorsel .fstep { width: 44px; }
   .maplibregl-ctrl-bottom-right { bottom: 46vh; }
 }
 

@@ -1,7 +1,7 @@
 // P Building navigator: map, floors, search, room card, route panel, location; campus switcher,
 // basemap, hillshade, contours and 3D terrain (Phase 2b); campus buildings as extrusions with code
 // labels and the indoor-available marker; campus view (zoom < 17.5) and building view (>= 17.5: indoor
-// layers and floor rail, other buildings faded), building popups, Enter building, building search; building data
+// layers and floor selector, other buildings faded), building popups, Enter building, building search; building data
 // full (local) -> public (OSM / MS, published) -> none (Phase 2c). All app campuses with a selector, per-campus
 // map limits (js/limits.js), search and routing within the selected campus only (Phase 2d). Point-to-point
 // routing over P + the outdoor network with an elevation profile at the outdoor_routing campus (Phase 2f);
@@ -33,9 +33,9 @@ const MAX_ACCURACY_M = 50;    // poorer GPS fixes are not used as a start
 const MAX_DISTANCE_M = 2000;  // further away than this: not "near P Building"
 const LABEL_MIN_ZOOM = 18.6;
 // 3D on: every floor of the indoor buildings stacked (campuses.json floor_gap_m apart): slab + low walls per floor, the selected
-// floor in full colours, the others grey and transparent (two layer sets filtered on the selected level)
+// floor in full colours, the others as faint grey walls only (no room fill)
 const SLAB_M = 0.3, STACK_WALL_M = 1.2, DEFAULT_FLOOR_GAP_M = 6;
-const OTHER_FLOOR = { colour: '#aeb3ba', opacity: 0.25 };
+const OTHER_FLOOR = { colour: '#aeb3ba', opacity: 0.12 }; // other floors in 3D: grey walls only (no room fill), faint
 const INDOOR_SWITCH_ZOOM = 17.5; // below: P as a footprint extrusion with its marker; from here: indoor layers
 const STOREY_M = 3.8, DEFAULT_FLOORS = 2; // extrusion fallback for files without extrude_m
 const MIN_EXTRUDE_M = 3;      // display only: no building drawn lower than this (data unchanged)
@@ -45,6 +45,21 @@ const BLDG_HEIGHT = ['max', MIN_EXTRUDE_M, ['coalesce', ['get', 'extrude_m'], ['
 const BLDG_HEIGHT_TERRAIN = ['case', ['all', ['==', ['typeof', ['get', 'roof_ahd']], 'number'],
   ['==', ['typeof', ['get', 'ground_ctr_m']], 'number']],
 ['max', MIN_EXTRUDE_M, ['-', ['get', 'roof_ahd'], ['get', 'ground_ctr_m']]], BLDG_HEIGHT];
+// building labels: full name from the name zoom (per campus, City West densest), the code below it; sizes 14 px at z18 ->
+// 11 px at the name zoom, code 11 -> 9 px down to the campus view
+const LABEL_NAME_ZOOM_DEFAULT = 16.5, LABEL_NAME_ZOOM = { CITY_WEST: 17.2 };
+function labelLayout(nz, modelled) {
+  const code = modelled ? ['coalesce', ['get', 'bldg_no'], ['get', 'osm_name'], ['get', 'has_indoor']]
+    : ['coalesce', ['get', 'bldg_no'], ['get', 'osm_name'], ''];
+  const name = modelled ? ['coalesce', ['get', 'indoor_name'], ['get', 'bldg_name'], ['get', 'osm_name'], ['get', 'has_indoor']]
+    : ['coalesce', ['get', 'bldg_name'], ['get', 'osm_name'], ['get', 'bldg_no'], ''];
+  const full = modelled ? ['format', name, { 'font-scale': 1.1 }, '\n', {}, ['concat', 'indoor map · ', ['coalesce', ['get', 'indoor_range'], '']],
+    { 'font-scale': 0.8 }] : name;
+  return { 'text-field': ['step', ['zoom'], code, nz, full],
+    'text-size': ['interpolate', ['linear'], ['zoom'], 15, 9, nz - 0.01, 11, nz, 11, Math.max(18, nz + 0.5), 14],
+    'text-allow-overlap': false, 'text-padding': 2, 'text-max-width': 9,
+    'symbol-sort-key': modelled ? 0 : ['case', ['to-boolean', ['get', 'bldg_no']], 1, 2] };
+}
 const BUILDING_ZOOM = 18.6;   // Enter building / building search: P fitted, at most this zoom
 const NAME_SOURCES = { lookup: 'campus map', osm: 'OpenStreetMap' };
 
@@ -60,7 +75,8 @@ const campusesJson = await optionalJson('campuses.json');
 // only enabled campuses are offered (Phase 2d: all six app campuses); the pilot campus has the indoor data (P)
 const CAMPUSES = new Map((campusesJson?.campuses ?? []).filter((c) => c.enabled !== false).map((c) => [c.id, c]));
 const PILOT = [...CAMPUSES.values()].find((c) => c.pilot)?.id ?? null;
-const TILT_PITCH = 50; // also the max pitch (Phase 2d)
+const TILT_PITCH = 50; // the 3D toggle tilts to this (Phase 2d)
+const MAX_PITCH_3D = 75; // 3D: the user may drag up to this; 2D: no tilt at all (maxPitch 0)
 // Phase 2f: the pilot campus with outdoor_routing (Mawson Lakes, with P) routes over graph.json + its outdoor network
 const OUTDOOR = [...CAMPUSES.values()].find((c) => c.outdoor_routing && c.outdoor_graph && c.pilot) ?? null;
 const pilotNet = OUTDOOR ? await optionalJson(OUTDOOR.outdoor_graph) : null;
@@ -113,7 +129,7 @@ function indoorOf(b, dir) {
 // from / to: {id} a room, {node, label} a graph node (entrance), {at: [lon, lat], label, footprint?, note?} a point
 // (snapped to the outdoor network when routing; footprint: a building without indoor data)
 const state = { level: 1, from: null, to: null, selected: null, stepFree: false, result: null, tilt: false, indoor: INDOOR_P,
-  indoors: P_LIST, // all indoor buildings of the selected campus (state.indoor: the one entered, its floors in the rail)
+  indoors: P_LIST, // all indoor buildings of the selected campus (state.indoor: the one entered, its floors in the floor selector)
   contours: false, buildings: [], campus: CAMPUSES.has(campusesJson?.default) ? campusesJson.default : CAMPUSES.keys().next().value ?? null };
 
 const metres = ([x0, y0], [x1, y1]) => Math.hypot((x1 - x0) * graph.kx, (y1 - y0) * graph.ky);
@@ -142,17 +158,18 @@ const map = new maplibregl.Map({
   style: basemapStyle(dataUrl),
   bounds: levelsJson.bounds,
   fitBoundsOptions: { padding: padding() },
-  maxPitch: TILT_PITCH,
+  maxPitch: 0, // 2D at start: tilt only in 3D mode
   attributionControl: { compact: true, customAttribution: '<a href="#about" class="about-link">Data &amp; attribution</a>' },
 });
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
+map.touchPitch.disable();
 window.campusnav = { map, state, get graph() { return graph; }, visibleCentre: () => visibleCentre(), feedbackUrl: (t) => feedbackUrl(t) }; // handle for debugging and checks
 
 const empty = { type: 'FeatureCollection', features: [] };
 // campus-wide floor (2026-12-09 redesign): every indoor building of the campus shows the selected floor only; a
 // building without that floor shows no plan but a dark footprint with its name and floor range
 const onLevel = () => ['==', ['get', 'level'], state.level];
-// floors offered by the rail: all floors of the campus's indoor buildings, top first
+// floors offered by the floor selector: all floors of the campus's indoor buildings, top first
 const campusLevels = () => {
   const set = new Set((state.indoors?.length ? state.indoors : [INDOOR_P]).flatMap((i) => i.levels));
   return [...set].sort((a, b) => b - a);
@@ -178,10 +195,15 @@ map.on('load', () => {
   const height = BLDG_HEIGHT;
   // building view: other buildings fade to 35 %, P's extrusion fades out (zoom-driven; opacity cannot be data-driven)
   const fade = (from, to, z0, z1) => ['interpolate', ['linear'], ['zoom'], z0, from, z1, to];
-  add({ id: 'campus-bldg-3d', type: 'fill-extrusion', source: 'campus-bldg', filter: ['!', indoor],
-    // university buildings darker (full data); public data has no au_building: all darker
-    paint: { 'fill-extrusion-color': ['case', ['any', ['to-boolean', ['get', 'au_building']], ['has', 'src_id']], '#d6d3cc', '#e4e2dd'],
-      'fill-extrusion-height': height, 'fill-extrusion-opacity': fade(0.85, 0.35, 17, 18) } });
+  // university buildings darker (full data); public data has no au_building: all darker
+  const bcol = ['case', ['any', ['to-boolean', ['get', 'au_building']], ['has', 'src_id']], '#d6d3cc', '#e4e2dd'];
+  add({ id: 'campus-bldg-3d', type: 'fill-extrusion', source: 'campus-bldg', filter: ['!', indoor], layout: { visibility: 'none' }, // 3D mode
+    paint: { 'fill-extrusion-color': bcol, 'fill-extrusion-height': height, 'fill-extrusion-opacity': fade(0.85, 0.35, 17, 18) } });
+  // 2D mode: the non-modelled buildings flat (fill + outline); modelled buildings keep their extrusion (campus-bldg-indoor)
+  add({ id: 'campus-bldg-flat', type: 'fill', source: 'campus-bldg', filter: ['!', indoor],
+    paint: { 'fill-color': bcol, 'fill-opacity': fade(0.9, 0.4, 17, 18) } });
+  add({ id: 'campus-bldg-flat-line', type: 'line', source: 'campus-bldg', filter: ['!', indoor],
+    paint: { 'line-color': '#b5b1a8', 'line-width': 0.8, 'line-opacity': fade(1, 0.5, 17, 18) } });
   add({ id: 'campus-bldg-indoor', type: 'fill-extrusion', source: 'campus-bldg', filter: indoor, maxzoom: INDOOR_SWITCH_ZOOM,
     paint: { 'fill-extrusion-color': '#e7b3cf', 'fill-extrusion-height': height,
       'fill-extrusion-opacity': fade(0.9, 0.3, 17, INDOOR_SWITCH_ZOOM) } });
@@ -203,7 +225,6 @@ map.on('load', () => {
   // stacked floors (3D on): selected floor (-3d) and the other floors (-3d-other); heights set in applyStack
   const stack = (id, source, extra, opacity) => add({ id, minzoom: INDOOR_SWITCH_ZOOM, type: 'fill-extrusion', source,
     layout: { visibility: 'none' }, paint: { 'fill-extrusion-opacity': opacity, 'fill-extrusion-base': 0, 'fill-extrusion-height': 1, ...extra } });
-  stack('rooms-3d-other', 'rooms', { 'fill-extrusion-color': OTHER_FLOOR.colour }, OTHER_FLOOR.opacity);
   stack('walls-3d-other', 'walls', { 'fill-extrusion-color': OTHER_FLOOR.colour }, OTHER_FLOOR.opacity);
   stack('rooms-3d', 'rooms', { 'fill-extrusion-color': colour }, 1);
   stack('walls-3d', 'walls', { 'fill-extrusion-color': '#8d929b' }, 1);
@@ -221,19 +242,18 @@ map.on('load', () => {
   add({ id: 'route-active', type: 'line', source: 'route', layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: { 'line-color': ROUTE, 'line-width': 5 } });
   const labelPaint = { 'text-color': '#4a4740', 'text-halo-color': '#ffffff', 'text-halo-width': 1.5 };
-  // label: campus code (full data) or OSM name (public data)
-  const code = ['coalesce', ['get', 'bldg_no'], ['get', 'osm_name'], ''];
+  // labels by zoom (2026-12-14): the full name from the campus's name zoom (labelZoom), below it the code; never overlapping
+  // (collision, 2 px padding); modelled buildings' labels are placed first (their layer above, sort key), others may drop out
   add({ id: 'campus-bldg-label', type: 'symbol', source: 'campus-bldg', minzoom: 15, filter: ['all', ['!', indoor],
-    ['!=', code, '']],
-  layout: { 'text-field': code, 'text-font': ['Noto Sans Medium'], 'text-size': 12 }, paint: labelPaint }, true);
+    ['!=', ['coalesce', ['get', 'bldg_no'], ['get', 'osm_name'], ['get', 'bldg_name'], ''], '']],
+  layout: { ...labelLayout(LABEL_NAME_ZOOM_DEFAULT, false), 'text-font': ['Noto Sans Medium'] }, paint: labelPaint }, true);
   add({ id: 'bldg-nolevel-label', type: 'symbol', source: 'campus-bldg', minzoom: INDOOR_SWITCH_ZOOM, filter: none,
     layout: { 'text-field': ['format', ['coalesce', ['get', 'indoor_name'], ['get', 'bldg_name'], ['get', 'osm_name'], ['get', 'has_indoor']],
       { 'font-scale': 1.1 }, '\n', {}, ['coalesce', ['get', 'indoor_range'], ''], { 'font-scale': 0.95 }],
-      'text-font': ['Noto Sans Medium'], 'text-size': 12, 'text-allow-overlap': true, 'text-max-width': 9 },
+      'text-font': ['Noto Sans Medium'], 'text-size': 12, 'text-allow-overlap': false, 'text-padding': 2, 'text-max-width': 9 },
     paint: { 'text-color': '#ffffff', 'text-halo-color': '#3c4046', 'text-halo-width': 1.4 } }, true);
   add({ id: 'campus-bldg-indoor-label', type: 'symbol', source: 'campus-bldg', filter: indoor, maxzoom: INDOOR_SWITCH_ZOOM,
-    layout: { 'text-field': ['format', ['coalesce', ['get', 'bldg_no'], ['get', 'osm_name'], ['get', 'has_indoor']], { 'font-scale': 1.2 },
-      '\nindoor map', { 'font-scale': 0.8 }], 'text-font': ['Noto Sans Medium'], 'text-size': 12, 'text-allow-overlap': true },
+    layout: { ...labelLayout(LABEL_NAME_ZOOM_DEFAULT, true), 'text-font': ['Noto Sans Medium'] },
     paint: { ...labelPaint, 'text-color': ROUTE } }, true);
   map.addLayer({ id: 'ends', type: 'circle', source: 'ends', paint: {
     'circle-radius': 7, 'circle-stroke-width': 3, 'circle-stroke-color': ROUTE,
@@ -251,15 +271,14 @@ map.on('load', () => {
   });
   map.on('mouseenter', 'rooms-fill', () => { map.getCanvas().style.cursor = 'pointer'; });
   map.on('mouseleave', 'rooms-fill', () => { map.getCanvas().style.cursor = ''; });
-  for (const id of ['campus-bldg-3d', 'campus-bldg-indoor']) {
-    map.on('click', id, (e) => {
-      if (state.choosing) return;
-      if (map.queryRenderedFeatures(e.point, { layers: ['rooms-fill'] }).length) return; // rooms first
-      openBuilding(e.features[0].properties, e.lngLat);
-    });
-    map.on('mouseenter', id, () => { map.getCanvas().style.cursor = 'pointer'; });
-    map.on('mouseleave', id, () => { map.getCanvas().style.cursor = ''; });
-  }
+  // popups only for modelled (indoor) buildings; a click on any other building does nothing (2026-12-14)
+  map.on('click', 'campus-bldg-indoor', (e) => {
+    if (state.choosing) return;
+    if (map.queryRenderedFeatures(e.point, { layers: ['rooms-fill'] }).length) return; // rooms first
+    openBuilding(e.features[0].properties, e.lngLat);
+  });
+  map.on('mouseenter', 'campus-bldg-indoor', () => { if (!state.choosing) map.getCanvas().style.cursor = 'pointer'; });
+  map.on('mouseleave', 'campus-bldg-indoor', () => { if (!state.choosing) map.getCanvas().style.cursor = ''; });
   map.on('zoom', updateLabels);
   // Phase 2f: choose on map (next click), right-click / long-press menu "Route from here / to here"
   map.on('click', (e) => {
@@ -353,7 +372,11 @@ async function setCampus(id, { move }) {
     map.getSource('outline').setData(outlineData(indoors));
   }
   setIndoor(indoors[0] ?? null, { keepLevel: true });
-  if (!campusLevels().includes(state.level)) setLevel(Math.min(...campusLevels()));
+  if (move === 'fly' || !campusLevels().includes(state.level)) setLevel(Math.min(...campusLevels())); // a switch: the lowest floor
+  const nz = LABEL_NAME_ZOOM[id] ?? LABEL_NAME_ZOOM_DEFAULT;
+  for (const [layer, mod] of [['campus-bldg-label', false], ['campus-bldg-indoor-label', true]]) {
+    for (const [k, v] of Object.entries(labelLayout(nz, mod))) map.setLayoutProperty(layer, k, v);
+  }
   // walking network (with any local overlay paths and the splits at its joins)
   map.getSource('walk-net').setData(outdoorJson ? { type: 'FeatureCollection', features: graph.geom.flatMap((g, i) => (g ? [{
     type: 'Feature', properties: { kind: graph.edges[i][4] },
@@ -385,7 +408,7 @@ async function campusIndoorData(list) {
   const [rooms, walls] = await Promise.all([fc('roomsUrl'), fc('wallsUrl')]);
   return { rooms, walls };
 }
-// the indoor building entered (state.indoor): its floors in the rail, its name in the steps; the lowest floor shown
+// the indoor building entered (state.indoor): its floors in the floor selector, its name in the steps; the lowest floor shown
 function setIndoor(ind, { keepLevel = false } = {}) {
   if (ind !== state.indoor) {
     state.indoor = ind;
@@ -448,7 +471,7 @@ function applyStack(f = onLevel()) {
   const ids = [state.from?.id, state.to?.id, state.selected].filter(Boolean);
   const hl = ['all', f, ['in', ['get', 'room_id'], ['literal', ids]]];
   for (const [id, filter, lo, hi] of [
-    ['rooms-3d', f, base, ['+', base, SLAB_M]], ['rooms-3d-other', ['!', f], base, ['+', base, SLAB_M]],
+    ['rooms-3d', f, base, ['+', base, SLAB_M]],
     ['walls-3d', f, ['+', base, SLAB_M], ['+', base, SLAB_M + STACK_WALL_M]],
     ['walls-3d-other', ['!', f], ['+', base, SLAB_M], ['+', base, SLAB_M + STACK_WALL_M]],
     ['route-3d', ['>', ['get', 'level'], 0], ['+', base, SLAB_M + 0.1], ['+', base, SLAB_M + 0.7]],
@@ -481,37 +504,48 @@ function applyLevel() {
   const ids = [state.from?.id, state.to?.id, state.selected].filter(Boolean);
   map.setFilter('room-hl', ['all', f, ['in', ['get', 'room_id'], ['literal', ids]]]);
   map.setPaintProperty('room-hl', 'line-color', ['case', ['==', ['get', 'room_id'], state.selected ?? ''], '#222222', ROUTE]);
-  renderRail();
+  renderFloorSel();
   renderStrip();
   updateLabels();
 }
 
 function usedLevels() { return new Set(state.result?.found ? state.result.levels : []); }
 
-// 2026-12-14: many floors (City West L14-L0): the rail shows as many buttons as fit in the map area above the mobile
-// sheet (46vh) / in the window, leaving room for the 3D and contour buttons below it, and scrolls for the rest
-function railVisible(n) {
-  const mobile = window.matchMedia('(max-width: 700px)').matches, btn = mobile ? 41 : 45;
-  const room = window.innerHeight * (mobile ? 0.54 : 1) - (mobile ? 10 : 12) - 2 * (btn + 6) - 12;
-  return Math.max(3, Math.min(n, Math.floor(room / btn)));
+// floor selector (2026-12-14; replaces the floor rail): a native <select> of the campus's floors, top first, with up / down
+// steps. Closed it shows the floor ("L4"); opened, each floor names how many modelled buildings in view have it (floors with
+// none in view greyed) and whether the route uses it.
+function floorsInView() {
+  const v = map.getBounds(), n = new Map();
+  for (const i of state.indoors ?? []) {
+    const [w, s, e, no] = i.bounds.flat(); // [[w, s], [e, n]] (index.json) or [w, s, e, n] (levels.json)
+    if (e < v.getWest() || w > v.getEast() || no < v.getSouth() || s > v.getNorth()) continue;
+    for (const l of i.levels) n.set(l, (n.get(l) ?? 0) + 1);
+  }
+  return n;
 }
-
-function renderRail() {
-  const used = usedLevels(), vis = railVisible(campusLevels().length);
-  document.documentElement.style.setProperty('--rail-extra', String(vis - 3));
-  // more floors than fit: half a button shows at the end (a cue that the rail scrolls)
-  document.documentElement.style.setProperty('--rail-vis', String(campusLevels().length > vis ? vis - 0.5 : vis));
-  $('rail').innerHTML = campusLevels().map((l) => `<button type="button" data-level="${l}" aria-pressed="${l === state.level}"
-    class="${l === state.level ? 'active' : ''} ${used.has(l) ? 'used' : ''}"
-    title="Level ${l}${used.has(l) ? ' (on route)' : ''}">L${l}</button>`).join('');
-  const rail = $('rail'), act = rail.querySelector('.active'); // the selected floor stays in view (scrolling rail)
-  if (act) rail.scrollTop = Math.max(0, act.offsetTop - (rail.clientHeight - act.offsetHeight) / 2);
+let floorOpen = false; // long entries while the list is open / focused
+function renderFloorSel() {
+  const sel = $('floor'), lv = campusLevels(), used = usedLevels(), inView = floorsInView();
+  sel.innerHTML = lv.map((l) => {
+    const c = inView.get(l) ?? 0;
+    const text = floorOpen ? `L${l} · ${c ? `${c} building${c > 1 ? 's' : ''}` : 'none in view'}${used.has(l) ? ' · on route' : ''}` : `L${l}`;
+    return `<option value="${l}" class="${c ? '' : 'out'}${used.has(l) ? ' used' : ''}" data-count="${c}">${esc(text)}</option>`;
+  }).join('');
+  sel.value = String(state.level);
+  $('floor-up').disabled = !lv.length || state.level >= lv[0];
+  $('floor-down').disabled = !lv.length || state.level <= lv[lv.length - 1];
 }
-window.addEventListener('resize', () => renderRail());
-$('rail').addEventListener('click', (e) => {
-  const b = e.target.closest('button');
-  if (b) setLevel(Number(b.dataset.level));
-});
+function stepFloor(d) { // d = +1 up, -1 down: the next campus floor
+  const lv = campusLevels(), i = lv.indexOf(state.level), j = i < 0 ? 0 : i - d;
+  if (j >= 0 && j < lv.length) setLevel(lv[j]);
+}
+const expandFloors = (on) => { if (floorOpen !== on) { floorOpen = on; renderFloorSel(); } };
+for (const ev of ['pointerdown', 'focus']) $('floor').addEventListener(ev, () => expandFloors(true));
+$('floor').addEventListener('blur', () => expandFloors(false));
+$('floor').addEventListener('change', (e) => { floorOpen = false; setLevel(Number(e.target.value)); });
+$('floor-up').onclick = () => stepFloor(1);
+$('floor-down').onclick = () => stepFloor(-1);
+map.on('moveend', () => renderFloorSel());
 
 // ---------- room labels ----------
 const labels = [];
@@ -526,7 +560,7 @@ function addLabels(rs) {
 addLabels(rooms);
 function updateLabels() {
   map.getContainer().classList.toggle('hide-labels', map.getZoom() < LABEL_MIN_ZOOM);
-  $('rail').hidden = map.getZoom() < INDOOR_SWITCH_ZOOM; // floor rail only in building view
+  $('floorsel').hidden = map.getZoom() < INDOOR_SWITCH_ZOOM; // floor selector only in building view
   for (const l of labels) {
     const show = state.indoors.some((i) => i.code === l.room.bldg) && l.room.level === state.level;
     if (show !== l.shown) { show ? l.marker.addTo(map) : l.marker.remove(); l.shown = show; }
@@ -708,9 +742,10 @@ function routeArg(p) {
 function computeRoute() {
   state.result = null;
   $('route').hidden = true;
-  map.getSource('route')?.setData(empty);
-  map.getSource('ends')?.setData(empty);
-  map.getSource('profile-pt')?.setData(empty);
+  for (const id of ['route', 'route3d', 'ends', 'profile-pt']) map.getSource(id)?.setData(empty); // every route layer
+  $('steps').innerHTML = '';
+  $('summary').textContent = '';
+  $('profile').hidden = true;
   if (state.from && state.to) {
     const a = routeArg(state.from), b = routeArg(state.to);
     if (a == null || b == null) {
@@ -778,6 +813,7 @@ function drawRoute(r) {
 
 // steps from the route pieces: walking runs (outside / on a floor), stairs and lift, entering / leaving the building
 const connName = (via) => CONNECTOR_NAMES[via] ?? (graph.connectors[via] === 'lift' ? 'lift' : 'stairs');
+const SHAFT_M = 1.5; // connector stops this close on consecutive rides: the same lift / stair
 const isDoor = (k) => k === 'entrance' || k === 'entrance_steps'; // entrance_steps: an entry with steps (Phase 3a)
 function buildSteps(r) {
   const bname0 = state.indoor?.name ?? 'P Building';
@@ -803,16 +839,28 @@ function buildSteps(r) {
       last.steps ||= p.kind === 'steps';
       continue;
     }
+    // a ride on in the same lift / stair: consecutive connector edges of one kind whose stops lie within 1.5 m (or the same
+    // connector id), across a negligible walk between the stops, are one step "from L<a> to L<b>" (2026-12-14)
+    if (type === 'conn') {
+      const k = runs.length - 1, gap = runs[k]?.type === 'in' && runs[k].m <= SHAFT_M && runs[k - 1]?.type === 'conn' ? 1 : 0;
+      const prev = runs[k - gap];
+      if (prev?.type === 'conn' && connName(prev.via) === connName(p.kind) && (CONNECTOR_NAMES[p.kind] && prev.via === p.kind
+        || metres(prev.end, cs[0]) <= SHAFT_M)) {
+        if (gap) runs.pop();
+        Object.assign(prev, { to: lvB, end: cs[cs.length - 1], approx: prev.approx || /_approx$/.test(p.kind) });
+        continue;
+      }
+    }
     runs.push({ type, m, level: lvA, to: lvB, via: p.kind, steps: p.kind === 'steps' || p.kind === 'entrance_steps',
-      bname: type === 'door' ? bnameOf(p.edge) : bname0,
+      bname: type === 'door' ? bnameOf(p.edge) : bname0, end: cs[cs.length - 1], approx: /_approx$/.test(p.kind),
       z0: cs[0][3], z1: cs[cs.length - 1][3] });
   }
   runs.forEach((run, i) => {
     const next = runs[i + 1];
     if (run.type === 'conn') {
       const name = connName(run.via);
-      const approx = /_approx$/.test(run.via) ? ' (approximate)' : ''; // inferred stair / lift connector (--autofix)
-      steps.push({ text: `Take the ${name} ${run.to > run.level ? 'up' : 'down'} to L${run.to}${approx}`, level: run.to, floorChange: true });
+      const approx = run.approx ? ' (approximate)' : ''; // inferred stair / lift connector (--autofix)
+      steps.push({ text: `Take the ${name} from L${run.level} to L${run.to}${approx}`, level: run.to, floorChange: true });
     } else if (run.type === 'ramp') { // Phase 3a: a ramp inside the building (K_access.gpkg)
       steps.push({ text: `Take the ramp ${run.z1 < run.z0 ? 'down' : 'up'} (about ${roundTo5(run.m)} m)`, level: run.level, metres: run.m });
     } else if (run.type === 'door') {
@@ -1015,6 +1063,8 @@ function initFromUrl() {
   const unknown = ['from', 'to'].filter((k) => p.get(k) && !urlPlace(p.get(k)));
   update();
   if (unknown.length) showMessage(`Room or point not found: ${unknown.map((k) => p.get(k)).join(', ')}`, 'warn');
+  const lvl = Number(p.get('level')); // ?level=: that floor (a room link below shows the room's floor)
+  if (p.has('level') && campusLevels().includes(lvl)) setLevel(lvl);
   const only = from && !to ? from : !from && to ? to : null;
   if (only?.id) {
     const room = byId.get(only.id);
@@ -1124,8 +1174,13 @@ $('tilt').onclick = () => {
   $('tilt').setAttribute('aria-pressed', state.tilt);
   $('tilt').textContent = state.tilt ? '2D' : '3D';
   const vis = (on) => (on ? 'visible' : 'none');
-  for (const id of ['rooms-3d', 'rooms-3d-other', 'walls-3d', 'walls-3d-other', 'route-3d', 'room-hl-3d']) map.setLayoutProperty(id, 'visibility', vis(state.tilt));
+  for (const id of ['rooms-3d', 'walls-3d', 'walls-3d-other', 'route-3d', 'room-hl-3d']) map.setLayoutProperty(id, 'visibility', vis(state.tilt));
   for (const id of ['outline-fill', 'outline-line', 'rooms-fill', 'rooms-line', 'walls-flat', 'room-hl']) map.setLayoutProperty(id, 'visibility', vis(!state.tilt));
+  // 2D: non-modelled buildings flat, no tilt (maxPitch 0, no touch pitch); 3D: every building extruded, tilt up to MAX_PITCH_3D
+  map.setLayoutProperty('campus-bldg-3d', 'visibility', vis(state.tilt));
+  for (const id of ['campus-bldg-flat', 'campus-bldg-flat-line']) map.setLayoutProperty(id, 'visibility', vis(!state.tilt));
+  map.setMaxPitch(state.tilt ? MAX_PITCH_3D : 0);
+  if (state.tilt) map.touchPitch.enable(); else map.touchPitch.disable();
   applyLevel();
   applyTerrain();
   map.easeTo({ pitch: state.tilt ? TILT_PITCH : 0, bearing: state.tilt ? -20 : 0, duration: 600 });
