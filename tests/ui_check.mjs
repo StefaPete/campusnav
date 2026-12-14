@@ -647,6 +647,7 @@ try {
       overrides.clear();
       for (const f of blocked) overrides.set(dir + f, 404);
       await open(`?campus=${c.id}`);
+      await waitFor(`!!campusnav.state.campusData`, 60000).catch(() => {}); // City West: all indoor files load first
       const got = await ev(`campusnav.state.campusData?.buildings`);
       // wait for the building source to load (setData is async; counting too early gave 0 once): up to 10 s
       let n = 0;
@@ -944,6 +945,9 @@ try {
         labels: q('bldg-nolevel-label').map((f) => f.properties.indoor_name + ' ' + f.properties.indoor_range).sort(),
         roomsBy: [...new Set(q('rooms-fill').map((f) => f.properties.bldg))].sort().join(),
         rail: [...document.getElementById('floor').options].map((o) => 'L' + o.value).join(), level: campusnav.state.level }; })()`);
+    // symbol placement follows a floor switch with a delay (more data, slower): wait until the placed dark labels are this floor's
+    const labelsSettled = () => waitFor(`(() => { const s = campusnav.state, dark = new Set(s.indoors.filter((i) => i.code && !i.levels.includes(s.level)).map((i) => i.code));
+      return campusnav.map.queryRenderedFeatures({ layers: ['bldg-nolevel-label'] }).every((f) => dark.has(f.properties.has_indoor)); })()`, 10000).catch(() => {});
     await panTo('DP', 17.8);
     await sleep(600); await tilesReady().catch(() => {});
     let nl = await nolevel();
@@ -957,7 +961,7 @@ try {
     check('L4 at Kaurna: Kaurna plan drawn (not dark), neighbours without L4 dark', /K/.test(nl.roomsBy) && !/(^|,)K(,|$)/.test(nl.dark), JSON.stringify(nl));
     // L1: Kaurna (L2-L4) has no L1: dark with "Kaurna Building L2–L4"; the L1 buildings show their plans
     await ev(`void ((l) => { const s = document.getElementById('floor'); s.value = String(l); s.dispatchEvent(new Event('change')); })(1)`);
-    await sleep(600); await tilesReady().catch(() => {});
+    await sleep(600); await tilesReady().catch(() => {}); await labelsSettled();
     nl = await nolevel();
     check('L1 at Kaurna: Kaurna dark "Kaurna Building L2–L4" (its plan starts higher), L1 plans of the others drawn',
       /(^|,)K(,|$)/.test(nl.dark) && nl.labels.some((t) => t === 'Kaurna Building L2–L4') && !/(^|,)K(,|$)/.test(nl.roomsBy), JSON.stringify(nl));

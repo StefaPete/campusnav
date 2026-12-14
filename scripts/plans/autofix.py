@@ -90,9 +90,9 @@ class Log:
             w = csv.DictWriter(f, fieldnames=cols + ["lon", "lat"])
             w.writeheader()
             for r in self.rows:
-                q = r["geometry"].representative_point()
-                lon, lat = TO_LL.transform(q.x, q.y)
-                w.writerow({**{k: r[k] for k in cols}, "lon": round(lon, 7), "lat": round(lat, 7)})
+                q = r["geometry"].representative_point() if r["geometry"] is not None and not r["geometry"].is_empty else None
+                lon, lat = TO_LL.transform(q.x, q.y) if q is not None else (None, None)
+                w.writerow({**{k: r[k] for k in cols}, "lon": None if q is None else round(lon, 7), "lat": None if q is None else round(lat, 7)})
 
 
 def transform_model(m, xf, level=None):
@@ -163,7 +163,38 @@ def footprints():
     fps["geometry"] = [g.buffer(5, join_style="mitre").buffer(-5, join_style="mitre") if c in CLOSE_PARTS and g.geom_type != "Polygon" else g
                        for g, c in zip(fps.geometry, fps.code)]
     fps["geometry"] = [g if g.geom_type == "Polygon" else max(g.geoms, key=lambda x: x.area) for g in fps.geometry]
+    fps = split_footprints(fps)
     return gpd.GeoDataFrame(fps, geometry="geometry", crs=7854)
+
+
+# AU records holding two buildings (2026-12-14): split at a vertex of the record's outline along its long sides; the parts
+# replace the record (labels AU:<code>|<part code>). AU:N = ER (west strip, 57 North Terrace) + N (east part).
+SPLITS = {"N": {"vertex": (280004.1, 6132944.0), "parts": {"west": "ER", "east": "N"}}}
+
+
+def split_footprints(fps):
+    rows = []
+    for code, sp in SPLITS.items():
+        hit = fps[(fps.code == code) & fps.label.str.startswith("AU:")]
+        if not len(hit):
+            continue
+        g = hit.geometry.iloc[0]
+        v = min((shapely.Point(c) for c in g.exterior.coords), key=lambda q: q.distance(shapely.Point(sp["vertex"])))
+        env = shapely.get_coordinates(shapely.oriented_envelope(g))
+        e = max([env[i + 1] - env[i] for i in range(4)], key=lambda d: abs(d[1]))  # the long side (north-south here)
+        u = e / np.hypot(*e)
+        cut = shapely.LineString([(v.x - 100 * u[0], v.y - 100 * u[1]), (v.x + 100 * u[0], v.y + 100 * u[1])])
+        parts = sorted(shapely.get_parts(shapely.ops.split(g, cut)), key=lambda q: q.centroid.x)
+        if len(parts) < 2:
+            continue
+        west, east = parts[0], shapely.union_all(parts[1:])
+        fps = fps.drop(hit.index)
+        for side, q in (("west", west), ("east", east)):
+            c = sp["parts"][side]
+            rows.append({"label": f"AU:{code}|{c}", "code": c, "names": list(hit.names.iloc[0]), "geometry": q})
+    if rows:
+        fps = pd.concat([fps, gpd.GeoDataFrame(rows, crs=7854)]).reset_index(drop=True)
+    return fps
 
 
 ABBR = {"st": "street", "tce": "terrace", "tc": "terrace", "rd": "road", "sq": "square", "ctr": "centre", "center": "centre",

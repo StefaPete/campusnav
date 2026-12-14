@@ -469,9 +469,92 @@ def route_check(code, graph, rooms, model_walls, png=None, stats=None, picks=Non
 
 def load(code, root=MODELS):
     d = Path(root) / code
+    if not d.exists() and (PLANS / code / f"{code}_plan.gpkg").exists():  # a plan build (build_building.py), e.g. ER
+        return load_plan(code)
     rd = lambda s: json.loads((d / f"{code}_{s}").read_text(encoding="utf-8"))
     return {"graph": rd("graph.json"), "rooms": rd("rooms.geojson"), "walls": rd("walls.geojson"), "index": rd("index.json"),
             "qa": rd("qa_report.json")["qa"], "summary": rd("summary.json")}
+
+
+PLANS = ROOT / "gis" / "plans"
+
+
+def load_plan(code):
+    """A plan build (build_building.py: gis/plans/<code>/<code>_plan.gpkg + <code>_graph.json) in the preprocessed model's shape,
+    so --autofix can fit, fix and gate it (2026-12-14, ER): rooms (EPSG:4326; stair / lift rooms by the stairs / lifts layers or
+    the name), walls (wall ink polygons -> their outlines as lines), door / opening points (with the two rooms they join),
+    entrances (the build's entrance links; steps = not step-free), stair / lift connectors of the build (consecutive levels of one
+    connector id) and the levels with their floor heights (m AHD)."""
+    import geopandas as gpd
+    d = PLANS / code
+    gp = d / f"{code}_plan.gpkg"
+    bg = json.loads((d / f"{code}_graph.json").read_text(encoding="utf-8"))
+    to4326 = Transformer.from_crs(7854, 4326, always_xy=True)
+    ll = lambda g: shapely.transform(g, lambda c: np.c_[to4326.transform(c[:, 0], c[:, 1])])
+    name = (yaml_name(d) or code)
+    rooms = gpd.read_file(gp, layer="rooms")
+    stairs = gpd.read_file(gp, layer="stairs")
+    try:
+        lifts = gpd.read_file(gp, layer="lifts")
+    except Exception:  # noqa: BLE001 - an empty layer
+        lifts = stairs.iloc[0:0]
+    core = [(int(r.level), r.geometry, r.kind, r.conn_id) for t in (stairs, lifts) for r in t.itertuples() if r.geometry is not None]
+    zs = {int(l["level"]): float(l["z_floor_m_ahd"]) for l in bg["levels"]}
+    feats = []
+    for r in rooms.itertuples():
+        lv, g = int(r.level), r.geometry
+        nm = r.name if isinstance(r.name, str) else ""
+        rid = r.room_id if isinstance(r.room_id, str) and r.room_id else None
+        kind = next((k for l2, q, k, _ in core if l2 == lv and q.intersection(g).area >= 0.5 * min(q.area, g.area)), None)
+        cat = kind or ("stair" if "STAIR" in nm.upper() else "lift" if "LIFT" in nm.upper() else "void" if r.category == "void"
+                       else "room" if rid else "unnamed")
+        feats.append({"type": "Feature", "geometry": shapely.geometry.mapping(ll(g)),
+                      "properties": {"building": code, "building_name": name, "level": str(lv), "level_n": float(lv), "z_base": zs[lv],
+                                     "height": 3.8, "room_id": rid, "name": nm, "category": cat, "tier": int(r.tier) if r.tier == r.tier else 0,
+                                     "area_m2": round(g.area, 1), "printed_area_m2": r.printed_m2 if r.printed_m2 == r.printed_m2 else None}})
+    walls = gpd.read_file(gp, layer="walls")
+    wf = [{"type": "Feature", "properties": {"building": code, "level": str(int(r.level)), "z_base": zs[int(r.level)]},
+           "geometry": shapely.geometry.mapping(ll(shapely.MultiLineString([ln for p in shapely.get_parts(r.geometry)
+                                                                             for ln in shapely.get_parts(p.boundary)])))}
+          for r in walls.itertuples() if r.geometry is not None]
+    nodes, edges = [], []
+
+    def node(lv, p, kind, room=None, entrance=False, steps=False, **kw):
+        q = ll(p)
+        nodes.append({"i": len(nodes), "level": str(lv), "z": zs[lv], "lon": round(q.x, 7), "lat": round(q.y, 7), "kind": kind,
+                      "entrance": entrance, "steps": steps, "room": f"{lv}:{room}" if room else None, **kw})
+        return len(nodes) - 1
+    for r in gpd.read_file(gp, layer="doors").itertuples():
+        link = [x for x in (r.room_a, r.room_b) if isinstance(x, str) and x]
+        node(int(r.level), r.geometry, "opening" if r.kind == "opening" else "door", link[0] if link else None,
+             **({"link": link} if len(link) == 2 else {}))
+    bn = bg["nodes"]  # [lon, lat, level, z]
+    to7854 = Transformer.from_crs(4326, 7854, always_xy=True)
+    ents = []
+    for e in bg.get("entrance_links") or [{"node": i, "step_free": True, "rooms": []} for i in bg.get("entrances", [])]:
+        lon, lat, lv, _ = bn[e["node"]]
+        p = shapely.Point(*to7854.transform(lon, lat))
+        node(int(lv), p, "entrance", (e.get("rooms") or [None])[0], entrance=True, steps=not e.get("step_free", True))
+        ents.append({"level": str(int(lv)), "steps": not e.get("step_free", True)})
+    by_conn = {}
+    for lv, g, kind, cid in core:  # a stop per level at the stair / lift polygon's inner point; consecutive levels joined
+        by_conn.setdefault((cid, kind), []).append((lv, node(lv, g.point_on_surface(), kind, None)))
+    for (cid, kind), stops in by_conn.items():
+        stops.sort()
+        for (l1, a), (l2, b) in zip(stops, stops[1:]):
+            edges.append({"a": a, "b": b, "kind": kind, "conn": cid})
+    levels = [{"level": str(lv), "name": f"Level {lv}", "n": float(lv), "z_base": z,
+               "rooms": sum(1 for f in feats if f["properties"]["level"] == str(lv))} for lv, z in sorted(zs.items())]
+    index = {"building": code, "name": name, "uid": f"CITY_WEST_{code}", "ground_rl_m": 0.0, "storey_height_m": 3.8,
+             "levels": levels, "entrances": ents, "source": "plan build (build_building.py)"}
+    return {"graph": {"building": code, "crs": "EPSG:4326", "nodes": nodes, "edges": edges}, "rooms": {"type": "FeatureCollection", "features": feats},
+            "walls": {"type": "FeatureCollection", "features": wf}, "index": index, "qa": {}, "summary": {"code": code, "name": name, "source": "plan build"}}
+
+
+def yaml_name(d):
+    import yaml
+    p = d / "config.yaml"
+    return (yaml.safe_load(p.read_text(encoding="utf-8")) or {}).get("name") if p.exists() else None
 
 
 def partial_anchor(om, g):
