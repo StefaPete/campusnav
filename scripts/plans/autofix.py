@@ -529,6 +529,7 @@ FP_OSM = {"SA", "HH", "HC", "EM", "CC"}  # round 5 (2026-12-14): OSM building at
 FIT_ENTRANCE_OSM = {"H"}  # round 5 item 5: the entrance level alone, containment in the OSM footprint; else "needs model fix"
 SIM_SCALE = (0.3, 3.0)
 SIM_IOU = 0.80
+INVENTED_PATH_M = {"7B": 60.0}  # round 6 (2026-12-15): 7B's entrances lie 54-56 m from the walk network (no lane in its block)
 FIT_MIN = {"N": 0.75}  # fit level share inside its footprint (+2 m), default 0.85 (N: 2026-12-14, render decides)
 
 
@@ -1383,17 +1384,18 @@ def run(code, publish=False, out=None):
         print("footprint rule:", info_fp)
         ls = [l.get("length_m") or 0 for l in g.get("entrance_links", [])]
         res["entrances"] = [] if ls and min(ls) <= 15 else [f"no entrance within 15 m of a walk edge ({sorted(ls)[:3]})"]
-        if res["entrances"]:  # an approximate entrance: its straight link (<= 30 m) may count when it crosses no building footprint
+        if res["entrances"]:  # an approximate entrance: its straight link (<= 30 m, 7B 60 m) may count when it crosses no building footprint
+            lim = INVENTED_PATH_M.get(code, 30.0)
             fa = footprints()
             other = shapely.union_all([q for q in fa.geometry if q.intersection(m["_fp"]).area < 0.5 * q.area])
             for l in g["entrance_links"]:
                 n = g["nodes"][l["node"]]
                 line = shapely.LineString([TO_M.transform(n[0], n[1]), TO_M.transform(l["walk_lon"], l["walk_lat"])])
-                if l.get("approximate") and l["length_m"] <= 30 and not line.difference(m["_fp"].buffer(1)).intersects(other):
+                if l.get("approximate") and l["length_m"] <= lim and not line.difference(m["_fp"].buffer(1)).intersects(other):
                     l["invented_path"] = True
                     res["entrances"] = []
                     log.add(n[2], "", "missing_entrance", f"entrance link {l['length_m']} m: invented straight path, crosses no building "
-                            "footprint (limit 30 m, approximate)", "low", line)
+                            f"footprint (limit {lim:.0f} m, approximate)", "low", line)
                     break
         if code in UNION_FIT:  # BH: no level may spill over a path
             pth = paths()

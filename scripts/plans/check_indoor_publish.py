@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 INDOOR = "data/campus/CITY_WEST/indoor/"
-NAME_RE = re.compile(r"^(index\.json|[A-Z]+_(graph\.json|rooms\.geojson|walls\.geojson|outdoor_overlay\.json))$")
+NAME_RE = re.compile(r"^(index\.json|[A-Z0-9]+_(graph\.json|rooms\.geojson|walls\.geojson|outdoor_overlay\.json))$")
 LON, LAT = (129.0, 141.5), (-38.5, -25.5)  # South Australia
 
 

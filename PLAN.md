@@ -1541,3 +1541,9 @@ BALCONY ABOVE / OVER" is no name (the space stays circulation, as in the live Y)
 the gate and is published with regularisation: levels, rooms (235), entrances (15) unchanged, union shift 0.01 m; 70 regularised /
 159 kept; Y1-41E (cloak) reached through its own door (3 inferred doors instead of 4) and searchable (178 -> 179). EH0-U01 and
 EM1-U02 carry the same note as live "other" rooms; a re-export of EH / EM drops it.
+Approximate access, 7B (2026-12-15): autofix.py INVENTED_PATH_M allows 7B an invented straight entrance path up to 60 m (default 30)
+when it crosses no building footprint. 7B published (approximate, 40.7 % low): containment in AU CITY_WEST_U094 at the user's point,
+scale 0.8, rotation 172 deg (its L1 walls frame the footprint's west and north edges; rooms: a toilet / shower block, the rest open);
+entrance link 56.0 m north to the street as an invented path (logged, low). Name "7B" only (no name in the model, the lookup or OSM).
+Fix: the publication check's file-name rule (check_indoor_publish.py) allowed letters only in a building code; it now allows
+digits too (7B_*.json), all other conditions unchanged.
