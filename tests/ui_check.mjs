@@ -264,9 +264,13 @@ try {
     && getComputedStyle(document.getElementById('floorsel')).display === 'none'`));
   check('buildings: min display extrusion 3 m; zoom fades (non-modelled 0.51 -> 0.21, 0.6 x the former 0.85 -> 0.35; P out)', await ev(`(() => {
     const g = (l, k) => JSON.stringify(campusnav.map.getPaintProperty(l, k));
-    return g('campus-bldg-3d', 'fill-extrusion-height').startsWith('["max",3,') && g('campus-bldg-indoor', 'fill-extrusion-height').startsWith('["max",3,')
+    return g('campus-bldg-3d', 'fill-extrusion-height').startsWith('["max",3,') && g('campus-bldg-indoor-3d', 'fill-extrusion-height').startsWith('["max",3,')
       && g('campus-bldg-3d', 'fill-extrusion-opacity') === '["interpolate",["linear"],["zoom"],17,0.51,18,0.21]'
-      && g('campus-bldg-indoor', 'fill-extrusion-opacity').includes('"interpolate"'); })()`));
+      && g('campus-bldg-indoor-3d', 'fill-extrusion-opacity').includes('"interpolate"'); })()`));
+  check('2D z16: no extrusion at all (no visible fill-extrusion layer with features in view); P flat with its outline', await ev(`(() => {
+    const m = campusnav.map, q = (l) => m.queryRenderedFeatures({ layers: [l] });
+    const ext = m.getStyle().layers.filter((l) => l.type === 'fill-extrusion' && m.getLayoutProperty(l.id, 'visibility') !== 'none').map((l) => l.id);
+    return (ext.length === 0 || m.queryRenderedFeatures({ layers: ext }).length === 0) && (${!hasBldg} || q('campus-bldg-indoor-line').length > 0); })()`));
   check('layer order: buildings, indoor, route under basemap labels; building labels, ends, dot above', await ev(`(() => {
     const ids = campusnav.map.getStyle().layers.map((l) => l.id), at = (i) => ids.indexOf(i), lab = at('road-labels-o');
     return at('hillshade') < at('contours') && at('contours') < at('campus-bldg-3d') && at('campus-bldg-3d') < at('rooms-fill')
@@ -342,8 +346,15 @@ try {
   // ---------- frame rate: all layers on (buildings, indoor, 3D walls), rotating ----------
   await ev(`(async () => { const r = (await (await fetch('data/search.json')).json()).find((x) => x.number === 'P1-10');
     campusnav.map.jumpTo({ center: [r.lon, r.lat], zoom: 17.6 }); })()`);
+  const extIn = (want3d) => ev(`(() => { const m = campusnav.map;
+    const ext = m.getStyle().layers.filter((l) => l.type === 'fill-extrusion' && m.getLayoutProperty(l.id, 'visibility') !== 'none').map((l) => l.id);
+    const n = ext.length ? m.queryRenderedFeatures({ layers: ext }).length : 0;
+    const bl = ext.filter((l) => l.startsWith('campus-bldg')), b = bl.length ? m.queryRenderedFeatures({ layers: bl }).length : 0;
+    return ${want3d} ? n > 0 && (${!hasBldg} || b > 0) : n === 0; })()`);
+  check('2D z17.6: no fill-extrusion layer visible with features in view', await extIn(false));
   await ev(`document.getElementById('tilt').click()`);
   await sleep(900); await tilesReady();
+  check('3D z17.6: extrusions back (buildings and stacked floors)', await extIn(true));
   const fps = await ev(`(async () => { const m = campusnav.map; let n = 0; const on = () => n++; m.on('render', on);
     const t0 = performance.now(); m.easeTo({ bearing: m.getBearing() + 90, duration: 3000, easing: (t) => t });
     await new Promise((r) => m.once('moveend', r)); m.off('render', on); return n / ((performance.now() - t0) / 1000); })()`);

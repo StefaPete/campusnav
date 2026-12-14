@@ -1534,6 +1534,10 @@ floor strip switch that building's floor; a building the route only passes throu
 keeps the buildings entered. Deep links ?enter=JS:L4,DB:L6 (the URL follows; old ?level= links enter the link's room's building at
 that floor, else ignored). Room labels only for entered buildings; in 3D each label sits at its floor's height in the stack (screen
 offset; markers have no altitude). Mawson Lakes opens with P entered (its start view).
+2D without extrusions (2026-12-15): in 2D no fill-extrusion layer draws; modelled buildings not entered are flat like the others
+(pink footprint fill + outline + name / "indoor map" label, popup kept; campus-bldg-indoor / -out are fills, their extrusions are
+campus-bldg-indoor-3d / -out-3d, shown in 3D only); entered buildings show their selected floor flat. 3D unchanged. ui_check: 2D
+(z16, z17.6) no visible fill-extrusion layer has features in view; 3D extrusions back.
 Y rebuild (2026-12-15): its command (Y --fit --partial --fp AU:Y --infer) failed the route check (no route to Y0-U01) because commit
 54169c8 classifies an unnumbered space by its name, and Y's L0 space carries the drafting note "LINEOFBUILDINGABOVE." (an overhang
 line), which made it a tier-1 "other" room on the empty L0. import_models.py NOTE_NAME: "LINE OF BUILDING / ROOF / SLAB / CANOPY /

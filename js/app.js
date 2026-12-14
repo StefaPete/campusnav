@@ -212,17 +212,26 @@ map.on('load', () => {
   const bcol = ['case', ['any', ['to-boolean', ['get', 'au_building']], ['has', 'src_id']], '#d6d3cc', '#e4e2dd'];
   add({ id: 'campus-bldg-3d', type: 'fill-extrusion', source: 'campus-bldg', filter: ['!', indoor], layout: { visibility: 'none' }, // 3D mode
     paint: { 'fill-extrusion-color': bcol, 'fill-extrusion-height': height, 'fill-extrusion-opacity': fade(0.51, 0.21, 17, 18) } }); // 0.6 x (0.85, 0.35): more transparent (2026-12-14)
-  // 2D mode: the non-modelled buildings flat (fill + outline); modelled buildings keep their extrusion (campus-bldg-indoor)
+  // 2D mode: the non-modelled buildings flat (fill + outline)
   add({ id: 'campus-bldg-flat', type: 'fill', source: 'campus-bldg', filter: ['!', indoor],
     paint: { 'fill-color': bcol, 'fill-opacity': fade(0.9, 0.4, 17, 18) } });
   add({ id: 'campus-bldg-flat-line', type: 'line', source: 'campus-bldg', filter: ['!', indoor],
     paint: { 'line-color': '#b5b1a8', 'line-width': 0.8, 'line-opacity': fade(1, 0.5, 17, 18) } });
-  add({ id: 'campus-bldg-indoor', type: 'fill-extrusion', source: 'campus-bldg', filter: indoor, maxzoom: INDOOR_SWITCH_ZOOM,
-    paint: { 'fill-extrusion-color': '#e7b3cf', 'fill-extrusion-height': height,
+  // modelled buildings: 2D flat (footprint fill + outline, like the others), 3D extruded (-3d); no extrusion in 2D (2026-12-15)
+  add({ id: 'campus-bldg-indoor-3d', type: 'fill-extrusion', source: 'campus-bldg', filter: indoor, maxzoom: INDOOR_SWITCH_ZOOM,
+    layout: { visibility: 'none' }, paint: { 'fill-extrusion-color': '#e7b3cf', 'fill-extrusion-height': height,
       'fill-extrusion-opacity': fade(0.9, 0.3, 17, INDOOR_SWITCH_ZOOM) } });
+  add({ id: 'campus-bldg-indoor', type: 'fill', source: 'campus-bldg', filter: indoor, maxzoom: INDOOR_SWITCH_ZOOM,
+    paint: { 'fill-color': '#e7b3cf', 'fill-opacity': fade(0.9, 0.4, 17, INDOOR_SWITCH_ZOOM) } });
+  add({ id: 'campus-bldg-indoor-line', type: 'line', source: 'campus-bldg', filter: indoor, maxzoom: INDOOR_SWITCH_ZOOM,
+    paint: { 'line-color': '#b07a98', 'line-width': 0.8 } });
   // building view: modelled buildings not entered stay footprints / extrusions (filter set in applyLevel)
-  add({ id: 'campus-bldg-indoor-out', type: 'fill-extrusion', source: 'campus-bldg', filter: indoor, minzoom: INDOOR_SWITCH_ZOOM,
-    paint: { 'fill-extrusion-color': '#e7b3cf', 'fill-extrusion-height': height, 'fill-extrusion-opacity': 0.3 } });
+  add({ id: 'campus-bldg-indoor-out-3d', type: 'fill-extrusion', source: 'campus-bldg', filter: indoor, minzoom: INDOOR_SWITCH_ZOOM,
+    layout: { visibility: 'none' }, paint: { 'fill-extrusion-color': '#e7b3cf', 'fill-extrusion-height': height, 'fill-extrusion-opacity': 0.3 } });
+  add({ id: 'campus-bldg-indoor-out', type: 'fill', source: 'campus-bldg', filter: indoor, minzoom: INDOOR_SWITCH_ZOOM,
+    paint: { 'fill-color': '#e7b3cf', 'fill-opacity': 0.4 } });
+  add({ id: 'campus-bldg-indoor-out-line', type: 'line', source: 'campus-bldg', filter: indoor, minzoom: INDOOR_SWITCH_ZOOM,
+    paint: { 'line-color': '#b07a98', 'line-width': 0.8 } });
   const colour = ['match', ['get', 'category'], ...Object.entries(CATEGORY_COLOURS).flat(), '#efece6'];
   add({ id: 'outline-fill', minzoom: INDOOR_SWITCH_ZOOM, type: 'fill', source: 'outline',
     paint: { 'fill-color': '#ffffff', 'fill-opacity': fade(0.5, 1, INDOOR_SWITCH_ZOOM, 18) } });
@@ -279,7 +288,7 @@ map.on('load', () => {
   map.on('mouseenter', 'rooms-fill', () => { map.getCanvas().style.cursor = 'pointer'; });
   map.on('mouseleave', 'rooms-fill', () => { map.getCanvas().style.cursor = ''; });
   // popups only for modelled (indoor) buildings; a click on any other building does nothing (2026-12-14)
-  for (const id of ['campus-bldg-indoor', 'campus-bldg-indoor-out']) {
+  for (const id of ['campus-bldg-indoor', 'campus-bldg-indoor-out', 'campus-bldg-indoor-3d', 'campus-bldg-indoor-out-3d']) {
     map.on('click', id, (e) => {
       if (state.choosing) return;
       if (map.queryRenderedFeatures(e.point, { layers: ['rooms-fill'] }).length) return; // rooms first
@@ -544,7 +553,7 @@ function applyLevel() {
   const f = onLevel(), codes = enteredCodes();
   for (const id of ['outline-fill', 'outline-line', 'rooms-fill', 'rooms-line', 'walls-flat']) map.setFilter(id, f);
   const out = ['all', ['to-boolean', ['get', 'has_indoor']], ['!', ['in', ['get', 'has_indoor'], ['literal', codes]]]];
-  for (const id of ['campus-bldg-indoor-out', 'campus-bldg-indoor-label-out']) map.setFilter(id, out);
+  for (const id of ['campus-bldg-indoor-out', 'campus-bldg-indoor-out-line', 'campus-bldg-indoor-out-3d', 'campus-bldg-indoor-label-out']) map.setFilter(id, out);
   // route parts outdoors, on an entered building's floor and in buildings not entered (their line only) are drawn active,
   // other floors dashed
   const active = ['any', ['==', ['get', 'bldg'], ''], f, ['!', ['in', ['get', 'bldg'], ['literal', codes]]]];
@@ -1300,9 +1309,10 @@ $('tilt').onclick = () => {
   const vis = (on) => (on ? 'visible' : 'none');
   for (const id of ['rooms-3d', 'walls-3d', 'walls-3d-other', 'route-3d', 'room-hl-3d']) map.setLayoutProperty(id, 'visibility', vis(state.tilt));
   for (const id of ['outline-fill', 'outline-line', 'rooms-fill', 'rooms-line', 'walls-flat', 'room-hl']) map.setLayoutProperty(id, 'visibility', vis(!state.tilt));
-  // 2D: non-modelled buildings flat, no tilt (maxPitch 0, no touch pitch); 3D: every building extruded, tilt up to MAX_PITCH_3D
-  map.setLayoutProperty('campus-bldg-3d', 'visibility', vis(state.tilt));
-  for (const id of ['campus-bldg-flat', 'campus-bldg-flat-line']) map.setLayoutProperty(id, 'visibility', vis(!state.tilt));
+  // 2D: every building flat, no extrusion, no tilt (maxPitch 0, no touch pitch); 3D: every building extruded, tilt up to MAX_PITCH_3D
+  for (const id of ['campus-bldg-3d', 'campus-bldg-indoor-3d', 'campus-bldg-indoor-out-3d']) map.setLayoutProperty(id, 'visibility', vis(state.tilt));
+  for (const id of ['campus-bldg-flat', 'campus-bldg-flat-line', 'campus-bldg-indoor', 'campus-bldg-indoor-line',
+    'campus-bldg-indoor-out', 'campus-bldg-indoor-out-line']) map.setLayoutProperty(id, 'visibility', vis(!state.tilt));
   map.setMaxPitch(state.tilt ? MAX_PITCH_3D : 0);
   if (state.tilt) map.touchPitch.enable(); else map.touchPitch.disable();
   applyLevel();
