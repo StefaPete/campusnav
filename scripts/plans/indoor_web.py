@@ -108,11 +108,32 @@ def export(code, folder, name):
     rooms["level"] = rooms.level.astype(int)
     (OUT / f"{code}_rooms.geojson").write_text(json.dumps(geojson(rooms, ["room_id", "level", "name", "category", "tier"]),
                                                           separators=(",", ":")))
+    cfg = src / "config.yaml"
+    if cfg.exists() and "hatch_void: true" in cfg.read_text(encoding="utf-8"):
+        walls, cut = hatch_void(walls)
+        print(f"{code}: hatched block cut out of the walls ({cut} m2, rendered as a void)")
     walls["level"] = walls.level.astype(int)
     (OUT / f"{code}_walls.geojson").write_text(json.dumps(geojson(walls, ["level"]), separators=(",", ":")))
     print(f"{code}: {len(search)} search entries, {len(rooms)} rooms ({len(hidden)} tier 2 generic), "
           f"levels {sorted(levels)}, entrances {len(graph['entrances'])}")
     return entry
+
+
+def hatch_void(walls, cell=4.0, density=0.3, min_area=300.0):
+    """Hatched areas drawn as dense line work (e.g. stand seating at S) are not walls: the largest connected block of 4 m cells
+    whose wall cover exceeds `density` (>= min_area m2) is cut out of the walls (rendered as a void, no wall fill). EPSG:7854."""
+    import numpy as np
+    w = walls.union_all()
+    x0, y0, x1, y1 = w.bounds
+    cells = [shapely.box(x, y, x + cell, y + cell) for x in np.arange(x0, x1, cell) for y in np.arange(y0, y1, cell)
+             if w.intersection(shapely.box(x, y, x + cell, y + cell)).area / cell ** 2 > density]
+    parts = [q for q in shapely.get_parts(shapely.union_all(cells)) if q.area >= min_area] if cells else []
+    if not parts:
+        return walls, 0.0
+    block = shapely.union_all(parts).buffer(0.5)
+    walls = walls.copy()
+    walls["geometry"] = walls.geometry.difference(block)
+    return walls[~walls.geometry.is_empty], round(block.area, 1)
 
 
 def main():

@@ -721,6 +721,104 @@ def infer_connectors(m, tol=3.0):
     return out
 
 
+def register_levels(m, ref_level, radius=8.0, trim=0.8, max_median=0.5):
+    """Level registration: each level to `ref_level` by rigid trimmed ICP on its stair / lift room outlines and the wall lines
+    within `radius` m of them (both levels, 0.5 m samples). Accepted if the median residual <= max_median m; then the level's
+    rooms, walls and graph nodes move with it. Returns {level: {rotation_deg, shift_m, median_m, accepted}}."""
+    from pyproj import Transformer
+    from scipy.spatial import cKDTree
+    to_m, to_ll = Transformer.from_crs(4326, 7854, always_xy=True), Transformer.from_crs(7854, 4326, always_xy=True)
+    tm = lambda g: shapely.transform(shape(g), lambda c: np.c_[to_m.transform(c[:, 0], c[:, 1])])  # noqa: E731
+
+    def pts(lv):
+        cores = [tm(f["geometry"]) for f in m["rooms"]["features"]
+                 if str(f["properties"]["level"]) == lv and f["properties"].get("category") in ("stair", "lift")]
+        if not cores:
+            return None, None
+        core = shapely.union_all(cores)
+        walls = shapely.union_all([tm(f["geometry"]) for f in m["walls"]["features"] if str(f["properties"]["level"]) == lv] or [shapely.LineString()])
+        geom = shapely.union_all([core.boundary, walls.intersection(core.buffer(radius))])
+        seg = shapely.segmentize(geom, 0.5)
+        return shapely.get_coordinates(seg), core.centroid
+    ref, _ = pts(ref_level)
+    out = {}
+    if ref is None:
+        return out
+    tree = cKDTree(ref)
+    for lv in sorted({str(f["properties"]["level"]) for f in m["rooms"]["features"] if whole(f["properties"]["level"])}):
+        if lv == ref_level:
+            continue
+        src, c0 = pts(lv)
+        if src is None:
+            out[lv] = {"accepted": False, "note": "no stair / lift rooms"}
+            continue
+        R, t = np.eye(2), np.zeros(2)
+        for _ in range(40):
+            cur = src @ R.T + t
+            d, j = tree.query(cur)
+            keep = (d <= np.quantile(d, trim)) & (d <= 3.0)  # local refinement: correspondences within 3 m only
+            if keep.sum() < 20:
+                break
+            A, B = src[keep], ref[j[keep]]
+            ma, mb = A.mean(0), B.mean(0)
+            U, S, Vt = np.linalg.svd((A - ma).T @ (B - mb))
+            D = np.diag([1, np.sign(np.linalg.det(Vt.T @ U.T))])
+            R = Vt.T @ D @ U.T
+            t = mb - ma @ R.T
+        d, _ = tree.query(src @ R.T + t)
+        med = float(np.median(np.sort(d)[: int(len(d) * trim)]))
+        share = float(np.mean(d <= 1.0))  # share of the level's core points that match the reference within 1 m
+        rot = float(np.degrees(np.arctan2(R[1, 0], R[0, 0])))
+        sh = float(np.linalg.norm((np.array(c0.coords[0]) @ R.T + t) - np.array(c0.coords[0])))
+        ok = med <= max_median and abs(rot) < 5 and sh < 10 and share >= 0.3
+        out[lv] = {"rotation_deg": round(rot, 2), "shift_m": round(sh, 2), "median_m": round(med, 3), "matched": round(share, 2), "accepted": ok}
+        if not ok or sh < 0.05:
+            continue
+
+        def xf(lon, lat):
+            x, y = to_m.transform(lon, lat)
+            q = np.array([x, y]) @ R.T + t
+            return to_ll.transform(q[0], q[1])
+
+        def walk(c):
+            if isinstance(c[0], (int, float)):
+                lon, lat = xf(c[0], c[1])
+                return [round(lon, 8), round(lat, 8), *c[2:]]
+            return [walk(x) for x in c]
+        for key in ("rooms", "walls"):
+            for f in m[key]["features"]:
+                if str(f["properties"]["level"]) == lv:
+                    f["geometry"]["coordinates"] = walk(f["geometry"]["coordinates"])
+        for n in m["graph"]["nodes"]:
+            if str(n["level"]) == lv:
+                n["lon"], n["lat"] = (round(v, 8) for v in xf(n["lon"], n["lat"]))
+    return out
+
+
+def infer_lift_shafts(m, tol=1.5, amin=2.0, amax=10.0):
+    """Inferred lift shafts: on a level without a lift there, a room of amin-amax m2 whose centroid lies within `tol` m of a known lift
+    car (category lift) on another level becomes that lift (category lift, inferred = True). Returns [{room_id, level, car}]."""
+    from pyproj import Transformer
+    to_m = Transformer.from_crs(4326, 7854, always_xy=True)
+    tm = lambda g: shapely.make_valid(shapely.transform(shape(g), lambda c: np.c_[to_m.transform(c[:, 0], c[:, 1])]))  # noqa: E731
+    feats = [(f, tm(f["geometry"])) for f in m["rooms"]["features"] if whole(f["properties"]["level"])]
+    cars = [(str(f["properties"]["level"]), f["properties"].get("room_id") or "", g.centroid) for f, g in feats if f["properties"].get("category") == "lift"]
+    out = []
+    for lvl, rid, c in cars:
+        for f, g in feats:
+            lv = str(f["properties"]["level"])
+            if lv == lvl or f["properties"].get("category") == "lift" or not amin <= g.area <= amax:
+                continue
+            if any(l2 == lv and c2.distance(c) <= tol for l2, _, c2 in cars):
+                continue  # this level already has a car at that shaft
+            if g.centroid.distance(c) <= tol:
+                f["properties"]["category"] = "lift"
+                f["properties"]["inferred"] = True
+                cars.append((lv, f["properties"].get("room_id") or "", g.centroid))
+                out.append({"room_id": f["properties"].get("room_id"), "level": int(lv), "car": rid or f"L{lvl}"})
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("code")
@@ -730,17 +828,22 @@ def main():
     ap.add_argument("--infer", action="store_true", help="add inferred doors for tier-1 rooms (c) finds unreachable (up to 3 rounds); (c) is then judged on the rebuilt graph")
     ap.add_argument("--partial", action="store_true", help="containment fit (model covers part of --fp footprint): accept inside >= 95 %% and edge_within_1m >= 0.25")
     ap.add_argument("--infer-entrances", action="store_true", help="models without entrances: up to 3 approximate ones on the ground outline")
+    ap.add_argument("--register", action="store_true", help="register every level to the fitted level (trimmed ICP on stair / lift cores)")
     ap.add_argument("--fp", help="only footprints whose label contains this (e.g. AU:EH, OSM:747)")
     ap.add_argument("--scale", type=float, default=1.0, help="sheet-scale factor applied before the fit")
     args = ap.parse_args()
     m = load(args.code)
     fitinfo = fit_model(m, args.code, args.fp, args.scale, partial=args.partial) if args.fit else None
+    reg = register_levels(m, str(fitinfo["level"])) if args.register and fitinfo else {}
+    if reg:
+        print("registration:", reg)
     if fitinfo:
         fit_png(m, args.code, fitinfo["footprint"], ROOT / "gis" / "plans" / f"{args.code}_fit.png")
     name = m["index"]["name"]
     outdoor = json.loads(OUTDOOR.read_text(encoding="utf-8")) if OUTDOOR.exists() else None
     ents_inf = infer_entrances(m, outdoor) if args.infer_entrances and not m["summary"]["entrances"] else []
     res = gate(m["qa"], m["summary"]["entrances"])
+    shafts_inf = infer_lift_shafts(m) if args.infer else []
     conns_inf = infer_connectors(m) if args.infer else []
     g, r, w, e, st = convert(args.code, name, m, outdoor)
     inferred = []
@@ -771,6 +874,8 @@ def main():
         g["inferred_entrances"] = ents_inf
     if conns_inf:
         g["inferred_connectors"] = conns_inf
+    if shafts_inf:
+        g["inferred_lift_shafts"] = shafts_inf
     if args.fit:
         ok = fitinfo and ((fitinfo["inside"] >= 0.95 and fitinfo["edge_within_1m"] >= 0.25) if args.partial
                           else fitinfo["iou"] >= 0.85 and fitinfo["median_m"] <= 1.0)
@@ -785,6 +890,8 @@ def main():
     L = [f"# {args.code} {name}: model import (Phase 3a slice 3)", "",
          f"Model: {len(m['qa'])} levels, {m['summary']['rooms']} rooms, {m['summary']['entrances']} entrances, fit IoU {m['summary'].get('iou')}.",
          f"Georeference: {fitinfo}" if fitinfo else "Georeference: not checked",
+         f"Level registration (to L{fitinfo['level']}, trimmed ICP on stair / lift cores + walls within 8 m): {reg}" if reg else "Level registration: not run",
+         f"Inferred lift shafts (2-10 m2 rooms within 1.5 m of a lift car on another level): {shafts_inf}" if shafts_inf else "Lift shafts: from the model",
          f"Inferred connectors (stair / lift rooms on consecutive levels, centroids within 3 m): {conns_inf}" if conns_inf else "Connectors: from the model",
          f"Inferred entrances (approximate, step-free access unknown): {ents_inf}" if ents_inf else "Entrances: from the model",
          f"Inferred doors (flag: inferred; longest shared edge with circulation, else the largest reachable tier-1 neighbour): {len(inferred)}"
