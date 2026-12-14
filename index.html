@@ -64,10 +64,8 @@
       <summary>Legend</summary>
       <ul id="legend"></ul>
     </details>
-    <p class="feedback">Feedback (GitHub account needed):
-      <a id="fb-bug" href="https://github.com/StefaPete/campusnav-feedback/issues/new?template=bug.yml" target="_blank" rel="noopener">report a problem</a> ·
-      <a id="fb-idea" href="https://github.com/StefaPete/campusnav-feedback/issues/new?template=suggestion.yml" target="_blank" rel="noopener">suggest</a> ·
-      <a href="https://stefapete.github.io/campusnav-feedback/" target="_blank" rel="noopener">all feedback</a></p>
+    <p class="feedback"><button id="fb-open" class="linkbtn" type="button">Send feedback</button> ·
+      <a id="fb-all" href="https://stefapete.github.io/campusnav-feedback/" target="_blank" rel="noopener">View all feedback</a></p>
   </aside>
 
   <div class="mapctl">
@@ -76,6 +74,34 @@
     <div id="floorsel" class="floorsel" role="group" aria-label="Entered buildings and their floors" hidden></div>
   </div>
   <p id="toast" class="toast" role="status" hidden></p>
+
+  <dialog id="feedback" aria-labelledby="fb-title">
+    <form id="fb-form" method="dialog" novalidate>
+      <h2 id="fb-title">Send feedback</h2>
+      <fieldset class="fb-type">
+        <legend>Type</legend>
+        <label><input type="radio" name="type" value="bug" checked> Report a problem</label>
+        <label><input type="radio" name="type" value="suggestion"> Suggestion</label>
+      </fieldset>
+      <label for="fb-desc">Description</label>
+      <textarea id="fb-desc" name="description" rows="5" minlength="5" maxlength="4000" required
+        placeholder="What happened, or what would help? Room, route or place if it applies."></textarea>
+      <label for="fb-email">Email (optional, shown publicly in the issue)</label>
+      <input id="fb-email" name="email" type="email" maxlength="254" autocomplete="email">
+      <input type="hidden" name="campus" id="fb-campus">
+      <input type="hidden" name="app_state" id="fb-app">
+      <input type="hidden" name="version" id="fb-version">
+      <div id="fb-turnstile" class="cf-turnstile" data-sitekey="0x4AAAAAAGu02BjZLow6LsqT" data-action="campusnav_feedback"></div>
+      <p id="fb-status" class="fb-status" role="status" aria-live="polite"></p>
+      <p class="fb-note">Feedback becomes a public issue at
+        <a href="https://stefapete.github.io/campusnav-feedback/" target="_blank" rel="noopener">campusnav-feedback</a>.
+        Protected by Cloudflare Turnstile.</p>
+      <div class="fb-buttons">
+        <button id="fb-send" type="submit" value="send">Send</button>
+        <button id="fb-close" type="button">Close</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="about" aria-labelledby="about-title">
     <h2 id="about-title">Data &amp; attribution</h2>

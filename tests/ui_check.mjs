@@ -873,19 +873,49 @@ try {
     check('City West search: "Sports Science Hub" and its alias "South Australian Sports Institute" find the building; S indoor marked',
       sHits.every((n) => n > 0) && await ev(`campusnav.state.bldgData.features.some((x) => x.properties.has_indoor === 'S')`), JSON.stringify(sHits));
     await ev(`(() => { document.getElementById('q').value = ''; document.getElementById('q').dispatchEvent(new Event('input')); })()`);
-    // 2026-12-14 feedback links: present, prefilled (campus, app link with view / floor, version), clear of rail / 3D / zoom
-    const fb = await ev(`(() => { const a = document.getElementById('fb-bug'), b = document.getElementById('fb-idea');
-      a.dispatchEvent(new Event('focus')); b.dispatchEvent(new Event('focus'));
-      const u = new URL(a.href), v = new URL(b.href), app = new URL(u.searchParams.get('app_state') || 'http://x/');
-      const r = a.getBoundingClientRect(), hit = (el) => { if (!el || el.hidden) return false; const q = el.getBoundingClientRect();
-        return !(r.right < q.left || r.left > q.right || r.bottom < q.top || r.top > q.bottom); };
-      return { bug: u.origin + u.pathname === 'https://github.com/StefaPete/campusnav-feedback/issues/new' && u.searchParams.get('template') === 'bug.yml',
-        idea: v.searchParams.get('template') === 'suggestion.yml', campus: u.searchParams.get('campus'),
-        view: app.searchParams.has('at') && app.searchParams.has('z') && !app.searchParams.has('level') && !app.searchParams.has('enter'),
-        version: !!u.searchParams.get('version'), target: a.target === '_blank',
-        clear: ![document.getElementById('floorsel'), document.getElementById('tilt'), document.querySelector('.maplibregl-ctrl-bottom-right')].some(hit) }; })()`);
-    check('feedback links: prefilled issue forms (campus, view, floor, version), new tab, clear of rail / 3D / zoom',
-      fb.bug && fb.idea && fb.campus === 'Adelaide City Campus West' && fb.view && fb.version && fb.target && fb.clear, JSON.stringify(fb));
+    // 2026-12-14 feedback form: in-app dialog, Turnstile (stubbed) rendered on first open with sitekey / action, posts to the
+    // Worker endpoint (fetch mocked), success / error messages, widget reset by id after each submit; no script loaded at start
+    const fbStart = await ev(`!document.querySelector('script[src*="challenges.cloudflare.com"]')`);
+    await ev(`(() => { window.__fb = { posts: [], resets: [], renders: 0, reply: { status: 201, body: { ok: true, issue: 42 } } };
+      window.turnstile = { render: (el, o) => { window.__fb.renders++; window.__fb.opts = o; return 'w1'; },
+        getResponse: (id) => id === 'w1' ? 'tok-' + (window.__fb.posts.length + 1) : '', reset: (id) => window.__fb.resets.push(id) };
+      const of = window.fetch;
+      window.fetch = (u, o) => /\\/feedback$/.test(String(u)) ? (window.__fb.posts.push({ url: String(u), body: JSON.parse(o.body) }),
+        Promise.resolve(new Response(JSON.stringify(window.__fb.reply.body), { status: window.__fb.reply.status }))) : of(u, o);
+      document.getElementById('fb-open').click(); })()`);
+    await sleep(300);
+    const fbOpen = await ev(`(() => { const d = document.getElementById('feedback'), t = document.getElementById('fb-turnstile');
+      return { open: d.open, renders: window.__fb.renders, sitekey: t.dataset.sitekey, action: t.dataset.action, cls: t.classList.contains('cf-turnstile'),
+        opts: window.__fb.opts, campus: document.getElementById('fb-campus').value, app: document.getElementById('fb-app').value,
+        version: document.getElementById('fb-version').value, all: document.getElementById('fb-all').href }; })()`);
+    await ev(`(() => { document.getElementById('fb-desc').value = 'ab'; document.getElementById('fb-send').click(); })()`);
+    await sleep(200);
+    const fbShort = await ev(`({ posts: window.__fb.posts.length, msg: document.getElementById('fb-status').textContent })`);
+    await ev(`(() => { document.querySelector('#fb-form input[value=suggestion]').checked = true;
+      document.getElementById('fb-desc').value = 'Lift route test feedback'; document.getElementById('fb-send').click(); })()`);
+    await sleep(400);
+    const fbOk = await ev(`({ p: window.__fb.posts[0], resets: window.__fb.resets.slice(), msg: document.getElementById('fb-status').textContent,
+      cls: document.getElementById('fb-status').className, cleared: document.getElementById('fb-desc').value === '' })`);
+    await ev(`(() => { window.__fb.reply = { status: 429, body: { ok: false, error: 'Too many submissions. Please try again in an hour.' } };
+      document.getElementById('fb-desc').value = 'Second feedback'; document.getElementById('fb-send').click(); })()`);
+    await sleep(400);
+    const fbErr = await ev(`({ n: window.__fb.posts.length, tok: window.__fb.posts[1]?.body['cf-turnstile-response'], resets: window.__fb.resets.length,
+      msg: document.getElementById('fb-status').textContent, cls: document.getElementById('fb-status').className })`);
+    await ev(`(() => { document.getElementById('fb-close').click(); document.getElementById('fb-open').click(); })()`);
+    await sleep(200);
+    const fbAgain = await ev(`({ renders: window.__fb.renders, open: document.getElementById('feedback').open })`);
+    await ev(`document.getElementById('fb-close').click()`);
+    check('feedback form: opens in-app, Turnstile rendered once (sitekey, action campusnav_feedback), hidden campus / app link (view, no level / enter at the start) / version, View all feedback link, no Turnstile script at start',
+      fbStart && fbOpen.open && fbOpen.renders === 1 && fbOpen.cls && fbOpen.sitekey === '0x4AAAAAAGu02BjZLow6LsqT' && fbOpen.action === 'campusnav_feedback'
+        && fbOpen.opts?.sitekey === fbOpen.sitekey && fbOpen.opts?.action === 'campusnav_feedback' && fbOpen.campus.startsWith('Adelaide City Campus West')
+        && /[?&]at=/.test(fbOpen.app) && !/[?&]level=/.test(fbOpen.app) && !/[?&]enter=/.test(fbOpen.app) && !!fbOpen.version && fbOpen.all === 'https://stefapete.github.io/campusnav-feedback/'
+        && fbAgain.renders === 1 && fbAgain.open, JSON.stringify({ fbStart, fbOpen, fbAgain }));
+    check('feedback form: too-short description not sent; submit posts type / description / token / campus / app link / version to the Worker, success message, widget reset by id',
+      fbShort.posts === 0 && /5 to 4000/.test(fbShort.msg) && fbOk.p?.url.endsWith('/feedback') && fbOk.p.body.type === 'suggestion'
+        && fbOk.p.body.description === 'Lift route test feedback' && fbOk.p.body['cf-turnstile-response'] === 'tok-1' && fbOk.p.body.campus && fbOk.p.body.app_state
+        && fbOk.p.body.version && /#42/.test(fbOk.msg) && /ok/.test(fbOk.cls) && fbOk.cleared && fbOk.resets.join() === 'w1', JSON.stringify({ fbShort, fbOk }));
+    check('feedback form: Worker error (429) shown, fresh token per submit, widget reset again',
+      fbErr.n === 2 && fbErr.tok === 'tok-2' && fbErr.resets === 2 && /Too many/.test(fbErr.msg) && /err/.test(fbErr.cls), JSON.stringify(fbErr));
     // building popup and Enter building
     await ev(`(() => { const f = campusnav.state.bldgData.features.find((x) => x.properties.has_indoor === 'K');
       const b = campusnav.state.buildings.find((x) => x.props === f.properties); document.getElementById('q').value = b.code || b.name;

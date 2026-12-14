@@ -18,7 +18,8 @@ import { search, findRoom } from './search.js';
 
 const ROUTE = '#d4007a';
 export const APP_VERSION = '2026-12-14'; // shown in feedback reports
-const FEEDBACK_REPO = 'https://github.com/StefaPete/campusnav-feedback/issues/new';
+const FEEDBACK_ENDPOINT = 'https://campusnav-feedback.WORKERS_SUBDOMAIN.workers.dev/feedback'; // Worker (StefaPete/campusnav-feedback/worker)
+const TURNSTILE_JS = 'https://challenges.cloudflare.com/turnstile/v0/api.js';
 const CATEGORY_COLOURS = {
   office: '#a9c8ec', teaching: '#f6c86b', lab: '#cdb8ea', meeting: '#a9d9a0',
   circulation: '#e4e4e2', toilet: '#86d0c9', stair: '#e98b8b', lift: '#e98b8b',
@@ -165,7 +166,7 @@ const map = new maplibregl.Map({
 });
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
 map.touchPitch.disable();
-window.campusnav = { map, state, get graph() { return graph; }, visibleCentre: () => visibleCentre(), feedbackUrl: (t) => feedbackUrl(t) }; // handle for debugging and checks
+window.campusnav = { map, state, get graph() { return graph; }, visibleCentre: () => visibleCentre(), appStateUrl: () => appStateUrl() }; // handle for debugging and checks
 
 const empty = { type: 'FeatureCollection', features: [] };
 // entered buildings (2026-12-15; replace the campus-wide floor and the dark "no such floor" footprints): only entered buildings
@@ -1353,8 +1354,9 @@ $('handle').onclick = toggleSheet;
 $('handle').onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleSheet(); } };
 $('legend').innerHTML = LEGEND.map(([name, cat]) => `<li><i style="background:${CATEGORY_COLOURS[cat]}"></i>${name}</li>`).join('');
 
-// ---------- feedback (2026-12-14): prefilled GitHub issue forms (campus, app link with view / floor / route, version) ----------
-export function feedbackUrl(template) {
+// ---------- feedback (2026-12-14): in-app form -> Cloudflare Turnstile -> Worker -> GitHub issue (no account needed) ----------
+// The Turnstile script loads only when the form first opens; the Worker verifies the token (siteverify) and files the issue.
+export function appStateUrl() {
   const app = new URL(location.href);
   const c = map.getCenter();
   app.searchParams.set('at', `${c.lat.toFixed(6)},${c.lng.toFixed(6)}`);
@@ -1362,18 +1364,76 @@ export function feedbackUrl(template) {
   app.searchParams.delete('level');
   const ent = state.entered.map((e) => `${e.ind.code}:L${e.level}`).join(','); // the entered buildings and their floors
   if (ent) app.searchParams.set('enter', ent); else app.searchParams.delete('enter');
+  return app.href.replace(/%2C/gi, ',').replace(/%3A/gi, ':');
+}
+let tsWidget = null;
+let tsLoading = null;
+function loadTurnstile() {
+  if (window.turnstile) return Promise.resolve();
+  tsLoading ??= new Promise((resolve, reject) => {
+    window.campusnavTurnstileReady = () => resolve();
+    const sc = document.createElement('script');
+    sc.src = `${TURNSTILE_JS}?render=explicit&onload=campusnavTurnstileReady`;
+    sc.async = true;
+    sc.defer = true;
+    sc.onerror = () => { tsLoading = null; reject(new Error('turnstile')); };
+    document.head.appendChild(sc);
+  });
+  return tsLoading;
+}
+function fbStatus(text, kind = '') {
+  const el = $('fb-status');
+  el.textContent = text;
+  el.className = `fb-status ${kind}`;
+}
+async function openFeedback() {
   const where = [state.indoor?.name, state.selected, state.from?.id && `from ${state.from.id}`, state.to?.id && `to ${state.to.id}`]
     .filter(Boolean).join(', ');
-  const u = new URL(FEEDBACK_REPO);
-  u.searchParams.set('template', `${template}.yml`);
-  u.searchParams.set('campus', CAMPUSES.get(state.campus)?.name ?? state.campus ?? '');
-  if (where) u.searchParams.set('location', where);
-  u.searchParams.set('app_state', app.href.replace(/%2C/gi, ',').replace(/%3A/gi, ':'));
-  u.searchParams.set('version', APP_VERSION);
-  return u.href;
+  $('fb-campus').value = (CAMPUSES.get(state.campus)?.name ?? state.campus ?? '') + (where ? ` (${where})` : '');
+  $('fb-app').value = appStateUrl();
+  $('fb-version').value = APP_VERSION;
+  fbStatus('');
+  $('fb-send').disabled = false;
+  $('feedback').showModal();
+  try {
+    await loadTurnstile();
+    const box = $('fb-turnstile');
+    if (tsWidget === null) {
+      tsWidget = window.turnstile.render(box, { sitekey: box.dataset.sitekey, action: box.dataset.action });
+    }
+  } catch {
+    fbStatus('The spam check could not load. Please try again later.', 'err');
+  }
 }
-for (const [id, tpl] of [['fb-bug', 'bug'], ['fb-idea', 'suggestion']]) {
-  const a = $(id);
-  const set = () => { a.href = feedbackUrl(tpl); };
-  for (const ev of ['pointerdown', 'focus', 'click']) a.addEventListener(ev, set);
+async function sendFeedback(e) {
+  e.preventDefault();
+  const f = $('fb-form');
+  const desc = $('fb-desc').value.trim();
+  if (desc.length < 5 || desc.length > 4000) { fbStatus('Please describe it in 5 to 4000 characters.', 'err'); $('fb-desc').focus(); return; }
+  if ($('fb-email').value && !$('fb-email').checkValidity()) { fbStatus('Please check the email address (or leave it empty).', 'err'); return; }
+  const token = tsWidget !== null ? window.turnstile?.getResponse(tsWidget) : '';
+  if (!token) { fbStatus('Please wait for the spam check to finish, then send again.', 'err'); return; }
+  const body = Object.fromEntries(new FormData(f));
+  body.description = desc;
+  body['cf-turnstile-response'] = token;
+  $('fb-send').disabled = true;
+  fbStatus('Sending…');
+  try {
+    const r = await fetch(FEEDBACK_ENDPOINT, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok && j.ok) {
+      fbStatus(`Thank you – sent${j.issue ? ` as #${j.issue}` : ''}.`, 'ok');
+      $('fb-desc').value = '';
+    } else {
+      fbStatus(j.error || 'Feedback could not be sent. Please try again later.', 'err');
+    }
+  } catch {
+    fbStatus('Feedback could not be sent (no connection). Please try again later.', 'err');
+  } finally {
+    $('fb-send').disabled = false;
+    if (tsWidget !== null) window.turnstile?.reset(tsWidget); // tokens are single-use
+  }
 }
+$('fb-open').onclick = openFeedback;
+$('fb-form').onsubmit = sendFeedback;
+$('fb-close').onclick = () => $('feedback').close();

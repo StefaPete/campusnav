@@ -311,6 +311,10 @@ ODbL (© OpenStreetMap contributors); fonts: SIL OFL 1.1; elevation: see
 
 ## Feedback
 
-The app's *Feedback* links open a prefilled issue form (campus, map view, floor, route, app version) in
-[StefaPete/campusnav-feedback](https://github.com/StefaPete/campusnav-feedback); submitting needs a (free) GitHub account.
+*Send feedback* opens an in-app form (problem / suggestion, description, optional public email; campus, map view, floor,
+route and app version added). No account is needed: the form is protected by Cloudflare Turnstile (its script loads only when
+the form opens) and posts to a Cloudflare Worker (source: `worker/` in
+[StefaPete/campusnav-feedback](https://github.com/StefaPete/campusnav-feedback)), which verifies the Turnstile token, limits
+submissions to 5 per hour per IP and files a public GitHub issue there. Users with a GitHub account can also use that repo's
+issue forms directly.
 All feedback, open and closed: <https://stefapete.github.io/campusnav-feedback/> (read only, public GitHub REST API, no tokens).
