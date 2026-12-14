@@ -143,11 +143,14 @@ def merge_mezzanines(m, log):
 def footprints():
     osm = gpd.read_file(ROOT / "data" / "OSM_CW.gpkg", layer="multipolygons", fid_as_index=True)
     osm = osm[osm.building.notna()].reset_index()
+    tags = osm["other_tags"].fillna("")
+    addr = [" ".join(re.findall(r'"addr:(?:housenumber|street)"=>"([^"]*)"', t)) for t in tags]
     osm = gpd.GeoDataFrame({"label": [f"OSM:{f}:{n or ''}" for f, n in zip(osm["fid"], osm["name"])], "code": "",
-                            "geometry": osm.geometry}, crs=4326)
+                            "names": [[x for x in (n, a) if x] for n, a in zip(osm["name"], addr)], "geometry": osm.geometry}, crs=4326)
     au = gpd.read_file(ROOT / "data" / "campus" / "CITY_WEST" / "buildings.geojson")
-    au = gpd.GeoDataFrame({"label": [f"AU:{b}" for b in au["bldg_no"]], "code": au["bldg_no"].fillna("").astype(str),
-                           "geometry": au.geometry}, crs=4326)
+    au = gpd.GeoDataFrame({"label": [f"AU:{b}" if b else f"AU:{u}:{n or ''}" for b, u, n in zip(au["bldg_no"].fillna(""), au["bldg_uid"], au["bldg_name"])],
+                           "code": au["bldg_no"].fillna("").astype(str),
+                           "names": [[n] if n else [] for n in au["bldg_name"].fillna("")], "geometry": au.geometry}, crs=4326)
     fps = pd.concat([au, osm]).set_crs(4326).to_crs(7854).reset_index(drop=True)
     fps["geometry"] = fps.geometry.make_valid()
     multi = fps[(fps.code != "") & fps.code.duplicated(keep=False)]  # one code in several AU records (WL): their union
@@ -155,12 +158,37 @@ def footprints():
         un = multi.dissolve("code").reset_index()
         un["geometry"] = [g.buffer(4, join_style="mitre").buffer(-4, join_style="mitre") for g in un.geometry]
         un["label"] = "AU:" + un["code"]
-        fps = pd.concat([fps[~fps.index.isin(multi.index)], un[["label", "code", "geometry"]]]).reset_index(drop=True)
+        fps = pd.concat([fps[~fps.index.isin(multi.index)], un[["label", "code", "names", "geometry"]]]).reset_index(drop=True)
     # a multi-part AU record (WL: two wings, 8.2 m apart) is one footprint: its parts closed across gaps < 10 m
     fps["geometry"] = [g.buffer(5, join_style="mitre").buffer(-5, join_style="mitre") if c in CLOSE_PARTS and g.geom_type != "Polygon" else g
                        for g, c in zip(fps.geometry, fps.code)]
     fps["geometry"] = [g if g.geom_type == "Polygon" else max(g.geoms, key=lambda x: x.area) for g in fps.geometry]
     return gpd.GeoDataFrame(fps, geometry="geometry", crs=7854)
+
+
+ABBR = {"st": "street", "tce": "terrace", "tc": "terrace", "rd": "road", "sq": "square", "ctr": "centre", "center": "centre",
+        "bldg": "", "building": "", "the": "", "and": "", "sir": ""}
+
+
+def name_key(s):
+    w = re.sub(r"[^a-z0-9 ]", " ", str(s).lower()).split()
+    return " ".join(x for x in (ABBR.get(v, v) for v in w) if x)
+
+
+def name_matches(fps, name, code, thr=0.8):
+    """Footprints whose AU name / OSM name or address matches the building name (case and abbreviation insensitive,
+    difflib ratio >= thr), within the campus extent (campuses.json bbox)."""
+    import difflib
+    k = name_key(name)
+    if not k or k == name_key(code):  # a name that is only the code (7B) names nothing
+        return fps.iloc[0:0]
+    cp = next(c for c in json.loads((ROOT / "data" / "campuses.json").read_text(encoding="utf-8"))["campuses"] if c["id"] == "CITY_WEST")
+    x0, y0, x1, y1 = cp["bbox"]
+    (ax, bx), (ay, by) = TO_M.transform([x0, x1], [y0, y1])
+    box = shapely.box(ax, ay, bx, by)
+    ok = [any(difflib.SequenceMatcher(None, k, name_key(n)).ratio() >= thr for n in (ns if isinstance(ns, list) else []) if name_key(n))
+          and g.intersects(box) for ns, g in zip(fps["names"], fps.geometry)]
+    return fps[ok]
 
 
 def modelled(code):
@@ -227,13 +255,17 @@ def autofit(m, code, log):
     pub = shapely.union_all([g7(l["outline"]) for b in ix["buildings"] if b["code"] != code for l in b["levels"]] or [shapely.Polygon()])
     taken_all = shapely.union_all([taken, pub])
 
-    def tries(cands, contain, strict=False):
-        """strict (no code match): sheet scale as delivered and a shift <= 50 m only; anything else would be a guess"""
+    diag = []
+
+    def tries(cands, contain, strict=False, named=False):
+        """strict (no code match): sheet scale as delivered and a shift <= 50 m only; anything else would be a guess.
+        named (name match): sheet-scale factors for IoU and containment; containment needs no edge share."""
         best = None
         for _, r in cands.iterrows():
             g = r.geometry
+            top = None
             for lv, o in outl.items():
-                for s in ([1.0] if strict or contain or code in UNION_FIT else SCALES):  # containment / union: scale 1 only
+                for s in (SCALES if named else [1.0] if strict or contain or code in UNION_FIT else SCALES):  # containment / union: scale 1
                     ratio = o.area * s * s / g.area
                     if contain:
                         if not 0.2 <= ratio <= 1.0 or lv != max(outl, key=lambda k: outl[k].area):
@@ -252,23 +284,38 @@ def autofit(m, code, log):
                     fitted = FP.apply_anchor(om, a)
                     street = fitted.buffer(-2).intersection(rd).length if not rd.is_empty else 0
                     over = fitted.intersection(taken_all if strict else pub).area / fitted.area  # code match: published buildings only
-                    ok = ((res["inside"] >= 0.90 and res["edge_within_1m"] >= 0.25) if contain else res["iou"] >= 0.70) and street <= 5 and over <= 0.1
+                    shape_ok = ((res["inside"] >= 0.90 and (named or res["edge_within_1m"] >= 0.25)) if contain else res["iou"] >= 0.70)
+                    ok = shape_ok and street <= 5 and over <= 0.1
                     ok = ok and (not strict or (a["dx"] ** 2 + a["dy"] ** 2) ** 0.5 <= 50)
+                    if named and (top is None or key > top[0]):
+                        top = (key, {"label": r["label"], "contain": contain, "scale": s, "level": lv, "iou": res.get("iou"),
+                                     "inside": res.get("inside"), "edge": res.get("edge_within_1m"), "street_m": round(street, 1),
+                                     "over": round(over, 3), "shift_m": round((a["dx"] ** 2 + a["dy"] ** 2) ** 0.5, 1)})
                     if ok and (best is None or key > best["key"]):
                         best = {"key": key, "res": res, "a": a, "scale": s, "o": o, "level": lv, "label": r["label"], "g": g,
                                 "street_m": round(street, 1), "over_modelled": round(over, 3), "contain": contain}
+            if top:
+                diag.append(top[1])
+                print("name-match candidate:", top[1])
         return best
 
     best, how = tries(mine, False), "code match, IoU"
     if best is None and len(mine):
         best, how = tries(mine, True), "code match, containment"
+    named = name_matches(fps, m["index"].get("name") or "", code)
+    if best is None and len(named):  # name match: any distance within the campus extent, sheet-scale factors (2026-12-14)
+        best, how = tries(named, False, named=True), "name match, IoU"
+        if best is None:
+            best, how = tries(named, True, named=True), "name match, containment"
     if best is None:
         best, how = tries(rest, False, strict=True), "nearby footprint by area and shape, IoU (scale 1, shift <= 50 m)"
     if best is None:
         why = (f"no footprint within 300 m fits (IoU >= 0.70 or >= 90 % inside, own block); code match: "
-               f"{'yes' if len(mine) else 'none'}, {len(rest)} other candidates")
+               f"{'yes' if len(mine) else 'none'}, name match: {', '.join(named.label) or 'none'}, {len(rest)} other candidates")
+        if not len(mine) and not len(named):
+            why = "needs footprint id (no code or name match); " + why
         log.add("", "", "georeference", "building skipped: " + why, "low", ctr)
-        return {"accepted": False, "reason": why}
+        return {"accepted": False, "reason": why, "diag": diag}
     res, a, s, o = best["res"], best["a"], best["scale"], best["o"]
     c0 = o.centroid
 
@@ -343,6 +390,28 @@ def refit_levels(m, fp, log, inside=0.85, max_rot=12.0, max_shift=8.0):
         out[lv] = dict(info, kept=True, core_m=round(min(match), 2) if mine and nb else None)
     return out
 
+
+
+MAX_CROSSINGS = 8  # route wall crossings opened per building; more fails the route check
+CROSS_CUT_M = 0.5  # an opening cut at a route wall crossing (1.0 m)
+CORE_TOL_M = 1.5  # a level off the footprint passes when a stair / lift core lies within this of the fit level's
+
+
+def model_cores(m):
+    """{level: [(stair | lift, centroid)]} of the model's stair / lift rooms (EPSG:7854)."""
+    out = {}
+    for f in m["rooms"]["features"]:
+        p = f["properties"]
+        if IM.whole(p["level"]) and p.get("category") in ("stair", "lift"):
+            out.setdefault(str(p["level"]), []).append((p["category"], g7(f["geometry"]).centroid))
+    return out
+
+
+def other_footprints(fp, code):
+    """The published campus footprints (buildings.geojson) of other buildings: not this code, not >= 50 % inside the fitted footprint."""
+    b = gpd.read_file(ROOT / "data" / "campus" / "CITY_WEST" / "buildings.geojson").to_crs(7854)
+    gs = [(c or f"{u} {n or ''}", shapely.make_valid(g)) for g, c, u, n in zip(b.geometry, b["bldg_no"].fillna(""), b["bldg_uid"], b["bldg_name"]) if c != code]
+    return [(k, g) for k, g in gs if not g.is_empty and g.intersection(fp).area < 0.5 * g.area]
 
 
 def register(m, ref, log, outl):
@@ -542,11 +611,15 @@ def wall_buffers(m):
     return {lv: shapely.union_all(v).buffer(0.1) for lv, v in wl.items()}
 
 
-def fix_gaps(W, walls, log):
+def fix_gaps(W, walls, log, open_m=0.25, min_a=1.0, below=None):
+    """Floor gaps join the neighbouring circulation, else become new circulation. below: only levels with coverage < below %
+    (the second, finer pass after the shafts and carved rooms: slivers >= min_a m2 and wider than 2 x open_m)."""
     for lv in sorted({w["lv"] for w in W if IM.whole(w["lv"])}, key=int):
+        if below is not None and coverage(W, walls, lv) >= below:
+            continue
         o, u = floor_outline(W, walls, lv)
-        gaps = o.difference(u.buffer(0.15)).buffer(-0.25).buffer(0.25)
-        for q in sorted((q for q in shapely.get_parts(gaps) if q.geom_type == "Polygon" and q.area > 1), key=lambda q: -q.area):
+        gaps = o.difference(u.buffer(0.15)).buffer(-open_m).buffer(open_m)
+        for q in sorted((q for q in shapely.get_parts(gaps) if q.geom_type == "Polygon" and q.area > min_a), key=lambda q: -q.area):
             piece = IM.polys_of(q.buffer(0.15).difference(shapely.union_all([w["g"] for w in W if w["lv"] == lv])))
             if piece.is_empty:
                 continue
@@ -867,16 +940,22 @@ def fix_doors(m, code, g, st, log, tried):
                 near = [(items[k]["g"].distance(items[j]["g"]), j) for j in reached if items[j]["lv"] == items[k]["lv"]
                         and items[j]["cat"] == "circulation" and (k, j) not in tried]
                 near = [x for x in near if x[0] <= 2.0]
+                what = "nearest circulation"
+                if not near:  # no circulation within 2 m: the nearest reached room of any kind within 5 m (2026-12-14)
+                    near = [(items[k]["g"].distance(items[j]["g"]), j) for j in reached if items[j]["lv"] == items[k]["lv"]
+                            and items[j]["cat"] not in ("stair", "lift") and (k, j) not in tried]
+                    near = [x for x in near if x[0] <= 5.0]
+                    what = "nearest room, no circulation within 2 m"
                 if not near:
                     continue
                 d, j = min(near)
                 a_, b_ = shapely.ops.nearest_points(items[k]["g"], items[j]["g"])
                 mid = shapely.Point((a_.x + b_.x) / 2, (a_.y + b_.y) / 2)
-                NN.add(items[k]["lv"], mid, "opening", inferred=True, cut=d / 2 + DOOR_CUT_M)
+                NN.add(items[k]["lv"], mid, "opening", inferred=True, cut=d / 2 + DOOR_CUT_M, link=[items[k]["rid"], items[j]["rid"]])
                 tried.add((k, j))
                 reached.add(k)
                 log.add(items[k]["lv"], items[k]["rid"], "unreachable", f"no shared edge: invented opening to {items[j]['rid']} "
-                        f"(nearest circulation, {d:.1f} m)", "low", shapely.LineString([a_, b_]).buffer(0.3))
+                        f"({what}, {d:.1f} m)", "low", shapely.LineString([a_, b_]).buffer(0.3))
                 n += 1
         if not n:
             break
@@ -924,11 +1003,11 @@ def run(code, publish=False, out=None):
     outdoor = json.loads(IM.OUTDOOR.read_text(encoding="utf-8"))
     merge_mezzanines(m, log)
     fit = autofit(m, code, log)
-    reg, res, rc, routes, met, g, refit, shares = {}, {}, {}, [], {}, None, {}, {}
+    reg, res, rc, routes, met, g, refit, shares, info_fp = {}, {}, {}, [], {}, None, {}, {}, {}
     if fit["accepted"]:
         outl = outlines(m)
         reg = register(m, fit["level"], log, outl)
-        refit = refit_levels(m, m["_fp"], log)
+        cores0 = model_cores(m)  # the model's own stair / lift cores after registration (before any invented shaft)
         IM.fit_png(m, code, fit["footprint"], ROOT / "gis" / "plans" / f"{code}_fit.png")
         W = work(m)
         labels = label_points(m, code, W)
@@ -952,6 +1031,9 @@ def run(code, publish=False, out=None):
                 if lab[0] in ids and lab[0] not in before.get(lv, []) and own is not None:
                     lab[2] = own["g"].representative_point()
                     log.add(lv, lab[0], "label_outside", "room carved by an inferred shaft: label moved into its remaining area", "medium", lab[2])
+        for _ in range(3):  # coverage < 95 %: the remaining gaps (2026-12-14); a filled sliver can close the outline round a notch
+            fix_gaps(W, walls, log, open_m=0.1, min_a=0.3, below=95)
+        fix_overlaps(W, labels, log)
         unwork(m, W)
         fix_entrances(m, outdoor, log)
         apply_cuts(m)
@@ -975,17 +1057,68 @@ def run(code, publish=False, out=None):
             if d["overlap_m2"] > 0 or d["coverage_pct"] < 95:
                 f.append(f"(d) overlap {d['overlap_m2']} m2, coverage {d['coverage_pct']} %")
             res[lv] = f
-        routes = IM.route_check(code, g, r, m["walls"], ROOT / "gis" / "plans" / f"{code}_route_check.png", st)
+        png = ROOT / "gis" / "plans" / f"{code}_route_check.png"
+        routes = IM.route_check(code, g, r, m["walls"], png, st)
+        cl, n_x = {}, 0  # route wall crossings: each gets an inferred 1.0 m opening in the crossed wall (low), then the check re-runs;
+        for _ in range(3):  # the graph routes round the walls, so a cut can move the route onto another wall: up to 3 rounds
+            xp = {}
+            for x in routes:
+                for key, l0, pts, a_, b_ in x.get("xpts", []):
+                    print(f"crossing {x['room']} {key} L{l0} at {pts} on edge {a_}-{b_}")
+                    for q in pts:
+                        xp.setdefault((str(l0), round(q[0], 2), round(q[1], 2)), (x["room"], q))
+            if not xp:
+                break
+            new = 0  # crossings: points within 1 m (both lines of one wall, std and step-free routes) are one crossing
+            for (lv, _, _), (rid, q) in xp.items():
+                if not any(shapely.Point(q).distance(c[0]) <= 1.0 for c in cl.get(lv, [])):
+                    cl.setdefault(lv, []).append([shapely.Point(q), rid, False])
+            n_x = sum(len(v) for v in cl.values())
+            if n_x > MAX_CROSSINGS:
+                break
+            for (lv, _, _), (rid, q) in xp.items():
+                m.setdefault("_cuts", []).append((lv, shapely.Point(q), CROSS_CUT_M))
+            for lv, cs in cl.items():
+                for c in cs:
+                    if not c[2]:
+                        c[2] = True
+                        log.add(lv, c[1], "route_wall_crossing", f"route crosses a wall: inferred {2 * CROSS_CUT_M:.1f} m opening cut in the crossed wall",
+                                "low", c[0].buffer(CROSS_CUT_M))
+            apply_cuts(m)
+            g, r, w, e, st = IM.convert(code, name, m, outdoor)
+            routes = IM.route_check(code, g, r, m["walls"], png, st)
         bad = [f"{x['room']} {k}: {x[k][2]} wall crossing(s)" for x in routes for k in ("std", "sf") if x[k][0] and x[k][2]]
         bad += [f"{x['room']} {k}: no route" for x in routes for k in ("std", "sf") if not x[k][0]]
+        if n_x > MAX_CROSSINGS:
+            bad.insert(0, f"{n_x} wall crossings (> {MAX_CROSSINGS}: not opened)")
         res["routes"] = ["route check: " + "; ".join(bad)] if bad else []
-        for x in routes:
-            for key, l0, pts, a_, b_ in x.get("xpts", []):
-                print(f"crossing {x['room']} {key} L{l0} at {pts} on edge {a_}-{b_} ({g['nodes'][a_][:2]} -> {g['nodes'][b_][:2]})")
-        fp = m["_fp"].buffer(2.0)  # render rule, automated: every level on its own block
-        shares = {lv: round(o.intersection(fp).area / o.area, 2) for lv, o in outlines(m).items()}
-        off = {lv: v for lv, v in shares.items() if v < 0.85}
-        res["footprint"] = [f"level outlines < 85 % inside the footprint (+2 m): {off} (share inside)"] if off else []
+        fp = m["_fp"].buffer(2.0)
+        outl_now = outlines(m)
+        shares = {lv: round(o.intersection(fp).area / o.area, 2) for lv, o in outl_now.items()}
+        # footprint rule (2026-12-14): the fit level >= 85 % inside the footprint (+2 m); another level passes when it is >= 85 % inside
+        # or its stair / lift cores lie within 1.5 m of the fit level's; overhang may not cover another building's footprint by > 10 m2
+        fit_lv, fc = str(fit["level"]), cores0.get(str(fit["level"]), [])
+        core_m, fpf = {}, []
+        for lv, sh in shares.items():
+            if lv == fit_lv:
+                if sh < 0.85:
+                    fpf.append(f"fit level L{lv} {sh:.0%} inside (< 85 %)")
+                continue
+            d = sorted(min((p.distance(q) for k2, q in fc if k2 == k), default=99.0) for k, p in cores0.get(lv, []))
+            core_m[lv] = round(d[0], 2) if d else None
+            if sh < 0.85 and (not d or d[0] > CORE_TOL_M):
+                fpf.append(f"L{lv} {sh:.0%} inside, cores {'none' if not d else f'{d[0]:.1f} m'} from the fit level's (> {CORE_TOL_M} m)")
+        oth = other_footprints(m["_fp"], code)
+        hang, hang_by = {}, {}
+        for lv, o in outl_now.items():
+            oh = o.difference(fp)
+            by = {k: round(oh.intersection(q).area, 1) for k, q in oth if oh.intersects(q)}
+            hang_by[lv] = {k: a for k, a in by.items() if a >= 1}
+            hang[lv] = round(oh.intersection(shapely.union_all([q for _, q in oth])).area, 1) if oth else 0.0
+        fpf += [f"L{lv} overhang covers another building's footprint by {a} m2 (> 10; {hang_by[lv]})" for lv, a in hang.items() if a > 10]
+        res["footprint"] = fpf
+        info_fp = {"shares": shares, "core_m": core_m, "overhang_m2": hang, "crossings": n_x}
+        print("footprint rule:", info_fp)
         ls = [l.get("length_m") or 0 for l in g.get("entrance_links", [])]
         res["entrances"] = [] if ls and min(ls) <= 15 else [f"no entrance within 15 m of a walk edge ({sorted(ls)[:3]})"]
         if res["entrances"]:  # an approximate entrance: its straight link (<= 30 m) may count when it crosses no building footprint
@@ -1012,7 +1145,8 @@ def run(code, publish=False, out=None):
     issues, conf = log.counts()
     low = log.low_pct()
     L = [f"# {code} {name}: model import with --autofix", "",
-         f"Fit: {fit}", f"Level registration: {reg}", f"Level refit: {refit}", f"Share inside the footprint (+2 m) per level: {shares}", "",
+         f"Fit: {fit}", f"Level registration: {reg}", f"Footprint rule (shares inside +2 m, core distance to the fit level, overhang on other "
+         f"footprints, route crossings opened): {info_fp}", "",
          f"Fixes: {len(log.rows)} ({dict(issues)}); confidence {dict(conf)}; low {low} %"
          + (" -> approximate indoor map" if low > 10 else ""), "",
          "Routes: " + "; ".join(f"{x['room']} L{x['level']} std {x['std'][1]} m/{x['std'][2]}, step-free {x['sf'][1]} m/{x['sf'][2]}" for x in routes), "",
@@ -1023,7 +1157,8 @@ def run(code, publish=False, out=None):
     rep = ROOT / "gis" / "plans" / f"{code}_model_report.md"
     rep.write_text("\n".join(L) + "\n", encoding="utf-8")
     print("\n".join(L))
-    summary = {"code": code, "fixes": dict(issues), "shares": shares, "conf": dict(conf), "low_pct": low, "iou": fit.get("iou"), "inside": fit.get("inside"),
+    summary = {"code": code, "fixes": dict(issues), "shares": shares, "fp_rule": info_fp, "fit": {k: v for k, v in fit.items() if k != "diag"},
+               "diag": fit.get("diag"), "conf": dict(conf), "low_pct": low, "iou": fit.get("iou"), "inside": fit.get("inside"),
                "gate": not failed, "failed": failed}
     (OUT / f"{code}_autofix.json").write_text(json.dumps(summary, default=str), encoding="utf-8")
     if failed or code in IM.EXISTING:

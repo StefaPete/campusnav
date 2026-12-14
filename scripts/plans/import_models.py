@@ -186,6 +186,8 @@ def convert(code, name, model, outdoor=None):
         lv, p = int(n["level"]), pt7(n)
         if n["kind"] in ("door", "opening"):  # two-room linking by position: two = portal, one = closet door (access point)
             near = sides(lv, p, DOOR_TOL_M if n["kind"] == "door" else OPENING_TOL_M)
+            if n.get("link"):  # --autofix: an invented opening across a gap joins the two rooms it was made for
+                near = [rid for rid in n["link"] if (lv, rid) in ids7] or near
             stats["doors" if n["kind"] == "door" else "openings"] += 1
             if not near:
                 stats["external"] += n["kind"] == "door"
