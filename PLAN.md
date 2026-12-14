@@ -1547,3 +1547,8 @@ scale 0.8, rotation 172 deg (its L1 walls frame the footprint's west and north e
 entrance link 56.0 m north to the street as an invented path (logged, low). Name "7B" only (no name in the model, the lookup or OSM).
 Fix: the publication check's file-name rule (check_indoor_publish.py) allowed letters only in a building code; it now allows
 digits too (7B_*.json), all other conditions unchanged.
+Approximate access, SA (2026-12-15): not published. L8 labels read from a local render into SA_L08_labels.csv (43 of 45 blocks;
+the two atrium-void labels left out; 12 leader ends misread on partitions replaced by their text positions); build_building.py SA
+fails the fit gate: the L8 sheet covers only part of SAHMRI (65 x 47 m vs a 110 x 55 m footprint), rigid fit IoU 0.23 (gate 0.85),
+median 4.8 m (gate 1.0 m); 32 of 43 labels placed, printed areas 2 of 11 within 5 %. The invented ground entrance and lift to L8
+wait for a fit rule for partial sheets (a gate change: user decision).
