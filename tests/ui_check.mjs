@@ -15,6 +15,8 @@ import { bboxCentre, fitZoomFor, minZoomFor, START_MARGIN, visibleArea } from '.
 const BASE = process.argv[2] ?? 'http://127.0.0.1:8000/';
 const ORIGIN = new URL(BASE).origin;
 const SHOTS = process.argv[3] ?? fileURLToPath(new URL('../gis/footprints/qa/app/ui_latest/', import.meta.url));
+// City West campus floor rail: L14 (HB, 2026-12-14 --autofix) to L0
+const RAIL_CW = Array.from({ length: 15 }, (_, i) => `L${14 - i}`).join();
 mkdirSync(SHOTS, { recursive: true });
 const chrome = [process.env.CHROME_PATH,
   join(process.env.ProgramFiles ?? '', 'Google/Chrome/Application/chrome.exe'),
@@ -860,8 +862,8 @@ try {
       return { zoom: campusnav.map.getZoom(), rail, railShown: !document.getElementById('rail').hidden,
         rooms: campusnav.map.queryRenderedFeatures({ layers: ['rooms-fill'] }).length,
         walls: campusnav.map.queryRenderedFeatures({ layers: ['walls-flat'] }).length }; })()`);
-    check('Kaurna: building search "K" (public data: its name) -> Enter building: building view, campus floor rail L8-L0, its rooms and walls drawn',
-      /^(K |Kaurna)/.test(kSearchB.trim()) && kv.zoom >= 17.5 && kv.railShown && kv.rail === 'L8,L7,L6,L5,L4,L3,L2,L1,L0' && kv.rooms > 10 && kv.walls > 0,
+    check('Kaurna: building search "K" (public data: its name) -> Enter building: building view, campus floor rail L14-L0, its rooms and walls drawn',
+      /^(K |Kaurna)/.test(kSearchB.trim()) && kv.zoom >= 17.5 && kv.railShown && kv.rail === RAIL_CW && kv.rooms > 10 && kv.walls > 0,
       `${kSearchB}; ${JSON.stringify(kv)}`);
     await shot('p3a_kaurna_building_view');
     // 2026-12-09 fixes: Enter building from a popup enters THAT building; the floor rail and the floors drawn follow
@@ -882,7 +884,7 @@ try {
       const p = m.project(c); return [p.x, p.y]; })()`);
     // 2026-12-09 redesign: the rail offers the campus's floors (L8-L1, DB reaches L8); Enter opens the building's lowest floor
     for (const [code, range, lowest] of [['DP', 'L1–L2', 1], ['L', 'L1', 1], ['LB', 'L1–L2', 1], ['JS', 'L1–L7', 1], ['DB', 'L3–L8', 3], ['K', 'L2–L4', 2]]) {
-      const rail = 'L8,L7,L6,L5,L4,L3,L2,L1,L0';
+      const rail = RAIL_CW;
       await ev(`void campusnav.map.setPadding({ top: 0, right: 0, bottom: 0, left: 0 })`);
       await bldgClick(code);
       await tilesReady().catch(() => {});
@@ -896,7 +898,7 @@ try {
         return { indoor: s.indoor?.code, inB, rail: [...document.querySelectorAll('#rail button')].map((x) => x.textContent).join(),
           level: s.level, rooms: campusnav.map.queryRenderedFeatures({ layers: ['rooms-fill'] })
             .filter((f) => f.properties.bldg === '${code}').length }; })()`);
-      check(`popup Enter building ${code}: enters ${code} (not Kaurna), campus rail L8-L0, its lowest floor L${lowest}, its rooms drawn; popup ${range}`,
+      check(`popup Enter building ${code}: enters ${code} (not Kaurna), campus rail L14-L0, its lowest floor L${lowest}, its rooms drawn; popup ${range}`,
         st.indoor === code && st.inB && st.rail === rail && st.rooms > 0 && st.level === lowest && pop.endsWith(range), `${pop}; ${JSON.stringify(st)}`);
     }
     // 2026-12-14 --autofix: a building with > 10 % low-confidence fixes says "Approximate indoor map" in its popup; DB does not
@@ -931,7 +933,7 @@ try {
     let nl = await nolevel();
     check('L4 at City West: rooms filter = L4 only; David Pank (L1-L2) no plan, dark footprint labelled "David Pank Building L1–L2"',
       nl.filter === '["==",["get","level"],4]' && /DP/.test(nl.dark) && !/DP/.test(nl.roomsBy)
-      && nl.labels.some((t) => t === 'David Pank Building L1–L2') && nl.rail === 'L8,L7,L6,L5,L4,L3,L2,L1,L0', JSON.stringify(nl));
+      && nl.labels.some((t) => t === 'David Pank Building L1–L2') && nl.rail === RAIL_CW, JSON.stringify(nl));
     await shot('p3a_redesign_L4_dp_dark');
     await panTo('K', 17.8);
     await sleep(600); await tilesReady().catch(() => {});
@@ -944,9 +946,9 @@ try {
     check('L1 at Kaurna: Kaurna dark "Kaurna Building L2–L4" (its plan starts higher), L1 plans of the others drawn',
       /(^|,)K(,|$)/.test(nl.dark) && nl.labels.some((t) => t === 'Kaurna Building L2–L4') && !/(^|,)K(,|$)/.test(nl.roomsBy), JSON.stringify(nl));
     await shot('p3a_redesign_L1_k_dark');
-    check('9-floor rail: the 3D button sits below the rail (no overlap)', await ev(`(() => {
+    check('15-floor rail: the 3D button sits below the rail (no overlap)', await ev(`(() => {
       const r = document.getElementById('rail').getBoundingClientRect(), t = document.getElementById('tilt').getBoundingClientRect();
-      return document.querySelectorAll('#rail button').length === 9 && t.top >= r.bottom + 4; })()`),
+      return document.querySelectorAll('#rail button').length === 15 && t.top >= r.bottom + 4; })()`),
       await ev(`JSON.stringify([document.getElementById('rail').getBoundingClientRect().bottom, document.getElementById('tilt').getBoundingClientRect().top])`));
     await ev(`void document.querySelector('#rail button[data-level="2"]')?.click()`);
     // room search (City West only) and floor change

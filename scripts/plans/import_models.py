@@ -139,10 +139,10 @@ def convert(code, name, model, outdoor=None):
         rid, nm = p.get("room_id"), p.get("name") or ""
         if rid:
             cat, tier = room_class(nm, rid)
-        else:  # unnamed space = circulation (a void is a tier-2 block)
+        else:  # unnamed space = circulation (a void is a tier-2 block); a name without an id is classified by the name
             n_u[lv] = n_u.get(lv, 0) + 1
             rid = f"{code}{lv}-U{n_u[lv]:02d}"
-            cat, tier = ("services", 2) if p["category"] == "void" else ("circulation", 1)
+            cat, tier = ("services", 2) if p["category"] == "void" else room_class(nm, rid) if nm else ("circulation", 1)
         if p["category"] in ("lift", "stair"):
             cat, tier = p["category"], 1
         rooms.append({"room_id": rid, "level": lv, "name": nm, "category": cat, "tier": tier, "geometry": shape(f["geometry"]),
@@ -830,6 +830,8 @@ def infer_lift_shafts(m, tol=1.5, amin=2.0, amax=10.0):
             lv = str(f["properties"]["level"])
             if lv == lvl or f["properties"].get("category") == "lift" or not amin <= g.area <= amax:
                 continue
+            if f["properties"].get("name") and room_class(f["properties"]["name"], f["properties"].get("room_id") or "")[1] == 2:
+                continue  # a riser / duct / store at the lift position is not the lift
             if any(l2 == lv and c2.distance(c) <= tol for l2, _, c2 in cars):
                 continue  # this level already has a car at that shaft
             if g.centroid.distance(c) <= tol:

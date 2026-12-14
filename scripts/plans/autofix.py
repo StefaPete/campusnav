@@ -49,8 +49,11 @@ LABEL_TOL_M = 0.5  # a label within this of its room (in the wall line) counts a
 
 
 def g7(gj):
-    g = shapely.make_valid(shapely.transform(shape(gj), lambda c: np.c_[TO_M.transform(c[:, 0], c[:, 1])]))
-    return IM.polys_of(g) if g.geom_type not in ("Polygon", "MultiPolygon", "LineString", "MultiLineString") else g
+    g = shapely.transform(shape(gj), lambda c: np.c_[TO_M.transform(c[:, 0], c[:, 1])])
+    if g.geom_type in ("LineString", "MultiLineString"):
+        return g  # wall lines: no validity repair (make_valid turns zero-length segments into a collection)
+    g = shapely.make_valid(g)
+    return IM.polys_of(g) if g.geom_type not in ("Polygon", "MultiPolygon") else g
 
 
 def gj(g):
@@ -524,9 +527,8 @@ def door_between(a, b, NN, lv):
 def carve(W, lv, shaft, kind, NN, log, what):
     for w in [w for w in W if w["lv"] == lv and w["g"].intersects(shaft)]:
         if w["p"].get("room_id") and w["g"].intersection(shaft).area >= 0.8 * w["g"].area:
-            w["p"].update(category=kind, inferred=True)  # the named room at the shaft position is the shaft (keeps its id)
-            join_circulation(W, w, NN, log, lv, what)
-            return w
+            log.add(lv, w["p"]["room_id"], "connector_unmatched", f"{what} not placed: named room {w['p']['room_id']} at the position", "low", shaft)
+            return None  # a named room (office, riser, store) sits there: not a shaft
     for w in [w for w in W if w["lv"] == lv and w["g"].intersects(shaft)]:
         rest = IM.polys_of(w["g"].difference(shaft))
         if w["p"].get("room_id") and (rest.is_empty or rest.area < 0.05):
@@ -596,6 +598,8 @@ def fix_connectors(m, W, code, log):
             if shaft.is_empty or shaft.area < 0.6 * s["g"].area:
                 continue  # the shaft lies outside the next level's floor: the stair / lift ends here
             t = carve(W, hi, shaft, kind, NN, log, f"invented {kind} shaft")
+            if t is None:
+                continue
             link(s, t, kind, "low", f"shaft invented at the same position on L{hi} (carved, joined to circulation)")
     # every level with tier-1 rooms gets a lift
     served = {w["lv"] for w in W if w["p"].get("category") == "lift" and any((id(w), l) in conn for l in lvls)}
@@ -618,6 +622,8 @@ def fix_connectors(m, W, code, log):
             j += 1
         stack = [carve(W, lv, sq, "lift", NN, log, "invented core lift") for lv in lvls[i:j + 1]]
         for a, b in zip(stack, stack[1:]):
+            if a is None or b is None:
+                continue
             link(a, b, "lift", "low", f"lift invented at the core nearest the building centre (step-free, unverified; for L{lv0})")
         need = [l for l in need if l not in lvls[i:j + 1]]
         if len(stack) < 2:
@@ -688,10 +694,11 @@ def fix_doors(m, code, g, st, log, tried):
         rid = p.get("room_id")
         if rid:
             cat, tier = IM.room_class(p.get("name") or "", rid)
-        else:
+        else:  # as import_models.convert
             n_u[lv] = n_u.get(lv, 0) + 1
             rid = f"{code}{lv}-U{n_u[lv]:02d}"
-            cat, tier = ("services", 2) if p["category"] == "void" else ("circulation", 1)
+            nm = p.get("name") or ""
+            cat, tier = ("services", 2) if p["category"] == "void" else IM.room_class(nm, rid) if nm else ("circulation", 1)
         if p["category"] in ("lift", "stair"):
             cat, tier = p["category"], 1
         items.append({"lv": lv, "rid": rid, "cat": cat, "tier": tier, "g": g7(f["geometry"])})
@@ -876,6 +883,8 @@ def run(code, publish=False, out=None):
     g["autofix"] = {"fixes": len(log.rows), "low_pct": low, "by_issue": dict(issues)}
     if low > 10:
         e["approximate"] = True
+    for l in e["levels"]:  # index.json stays small: level outlines simplified by ~0.2 m
+        l["outline"] = mapping(shapely.set_precision(shape(l["outline"]).simplify(2e-6), 1e-7))
     if publish:
         for fn, obj in ((e["graph"], g), (e["rooms"], r), (e["walls"], w)):
             (IM.PUB / fn).write_text(json.dumps(obj, separators=(",", ":")), encoding="utf-8")
