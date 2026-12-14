@@ -122,16 +122,18 @@ function indoorOf(b, dir) {
   const rs = b.search.map((r) => ({ ...r, bldg: b.code }));
   for (const r of rs) byId.set(r.id, r);
   addLabels(rs);
-  return { id: b.id, code: b.code, name: b.name, levels: b.levels.map((l) => l.level).sort((x, y) => y - x), bounds: b.bounds,
+  return { id: b.id, code: b.code, name: b.name, alias: b.alias ?? [], levels: b.levels.map((l) => l.level).sort((x, y) => y - x), bounds: b.bounds,
     approximate: b.approximate === true, rooms: rs, outlines: b.levels, roomsUrl: dataUrl(dir + b.rooms), wallsUrl: dataUrl(dir + b.walls) };
 }
 
 // from / to: {id} a room, {node, label} a graph node (entrance), {at: [lon, lat], label, footprint?, note?} a point
 // (snapped to the outdoor network when routing; footprint: a building without indoor data)
-const state = { level: 1, from: null, to: null, selected: null, stepFree: false, result: null, tilt: false, indoor: INDOOR_P,
-  indoors: P_LIST, // all indoor buildings of the selected campus (state.indoor: the one entered, its floors in the floor selector)
+const state = { level: 1, from: null, to: null, selected: null, stepFree: false, result: null, tilt: false, indoor: null,
+  indoors: P_LIST, // all indoor buildings of the selected campus
+  entered: [], // entered buildings [{ind, level}], oldest first (at most MAX_ENTERED); state.indoor / state.level: the one last used
   contours: false, buildings: [], campus: CAMPUSES.has(campusesJson?.default) ? campusesJson.default : CAMPUSES.keys().next().value ?? null };
 
+let urlReady = false; // initFromUrl done: syncUrl may write the URL
 const metres = ([x0, y0], [x1, y1]) => Math.hypot((x1 - x0) * graph.kx, (y1 - y0) * graph.ky);
 const outdoorOn = () => !!outdoorJson; // point routing on the selected campus
 const isMobile = () => matchMedia('(max-width: 700px)').matches;
@@ -166,15 +168,21 @@ map.touchPitch.disable();
 window.campusnav = { map, state, get graph() { return graph; }, visibleCentre: () => visibleCentre(), feedbackUrl: (t) => feedbackUrl(t) }; // handle for debugging and checks
 
 const empty = { type: 'FeatureCollection', features: [] };
-// campus-wide floor (2026-12-09 redesign): every indoor building of the campus shows the selected floor only; a
-// building without that floor shows no plan but a dark footprint with its name and floor range
-const onLevel = () => ['==', ['get', 'level'], state.level];
-// floors offered by the floor selector: all floors of the campus's indoor buildings, top first
+// entered buildings (2026-12-15; replace the campus-wide floor and the dark "no such floor" footprints): only entered buildings
+// show indoor floors, each at its own floor; nothing entered -> no indoor floors at any zoom. At most two; a third replaces the
+// one entered first.
+const MAX_ENTERED = 2;
+const BLDG = ['coalesce', ['get', 'bldg'], 'P']; // P's own files carry no building code
+const NONE = ['==', ['get', 'level'], -9999];
+const enteredCodes = () => state.entered.map((e) => e.ind.code);
+const onLevel = () => (state.entered.length
+  ? ['any', ...state.entered.map((e) => ['all', ['==', BLDG, e.ind.code], ['==', ['get', 'level'], e.level]])] : NONE);
+const levelOf = (code) => state.entered.find((e) => e.ind.code === code)?.level;
+// all floors of the campus's indoor buildings, top first (3D: floor heights above the campus's lowest floor)
 const campusLevels = () => {
   const set = new Set((state.indoors?.length ? state.indoors : [INDOOR_P]).flatMap((i) => i.levels));
   return [...set].sort((a, b) => b - a);
 };
-const noLevelCodes = () => (state.indoors ?? []).filter((i) => i.code && i !== INDOOR_P && !i.levels.includes(state.level)).map((i) => i.code);
 // a building's floors as ranges; a dropped (missing) floor shows as a gap: "L2–L3, L5–L6" (2026-12-14)
 const levelRange = (ind) => {
   const ls = [...ind.levels].sort((a, b) => a - b), out = [];
@@ -212,13 +220,9 @@ map.on('load', () => {
   add({ id: 'campus-bldg-indoor', type: 'fill-extrusion', source: 'campus-bldg', filter: indoor, maxzoom: INDOOR_SWITCH_ZOOM,
     paint: { 'fill-extrusion-color': '#e7b3cf', 'fill-extrusion-height': height,
       'fill-extrusion-opacity': fade(0.9, 0.3, 17, INDOOR_SWITCH_ZOOM) } });
-
-  // building view: indoor buildings without the selected floor as a dark footprint (filter set in applyLevel)
-  const none = ['in', ['get', 'has_indoor'], ['literal', []]];
-  add({ id: 'bldg-nolevel-fill', minzoom: INDOOR_SWITCH_ZOOM, type: 'fill', source: 'campus-bldg', filter: none,
-    paint: { 'fill-color': '#6f747c', 'fill-opacity': fade(0.4, 0.85, INDOOR_SWITCH_ZOOM, 18) } });
-  add({ id: 'bldg-nolevel-line', minzoom: INDOOR_SWITCH_ZOOM, type: 'line', source: 'campus-bldg', filter: none,
-    paint: { 'line-color': '#4a4e55', 'line-width': 1 } });
+  // building view: modelled buildings not entered stay footprints / extrusions (filter set in applyLevel)
+  add({ id: 'campus-bldg-indoor-out', type: 'fill-extrusion', source: 'campus-bldg', filter: indoor, minzoom: INDOOR_SWITCH_ZOOM,
+    paint: { 'fill-extrusion-color': '#e7b3cf', 'fill-extrusion-height': height, 'fill-extrusion-opacity': 0.3 } });
   const colour = ['match', ['get', 'category'], ...Object.entries(CATEGORY_COLOURS).flat(), '#efece6'];
   add({ id: 'outline-fill', minzoom: INDOOR_SWITCH_ZOOM, type: 'fill', source: 'outline',
     paint: { 'fill-color': '#ffffff', 'fill-opacity': fade(0.5, 1, INDOOR_SWITCH_ZOOM, 18) } });
@@ -252,12 +256,10 @@ map.on('load', () => {
   add({ id: 'campus-bldg-label', type: 'symbol', source: 'campus-bldg', minzoom: 15, filter: ['all', ['!', indoor],
     ['!=', ['coalesce', ['get', 'bldg_no'], ['get', 'osm_name'], ['get', 'bldg_name'], ''], '']],
   layout: { ...labelLayout(LABEL_NAME_ZOOM_DEFAULT, false), 'text-font': ['Noto Sans Medium'] }, paint: labelPaint }, true);
-  add({ id: 'bldg-nolevel-label', type: 'symbol', source: 'campus-bldg', minzoom: INDOOR_SWITCH_ZOOM, filter: none,
-    layout: { 'text-field': ['format', ['coalesce', ['get', 'indoor_name'], ['get', 'bldg_name'], ['get', 'osm_name'], ['get', 'has_indoor']],
-      { 'font-scale': 1.1 }, '\n', {}, ['coalesce', ['get', 'indoor_range'], ''], { 'font-scale': 0.95 }],
-      'text-font': ['Noto Sans Medium'], 'text-size': 12, 'text-allow-overlap': false, 'text-padding': 2, 'text-max-width': 9 },
-    paint: { 'text-color': '#ffffff', 'text-halo-color': '#3c4046', 'text-halo-width': 1.4 } }, true);
   add({ id: 'campus-bldg-indoor-label', type: 'symbol', source: 'campus-bldg', filter: indoor, maxzoom: INDOOR_SWITCH_ZOOM,
+    layout: { ...labelLayout(LABEL_NAME_ZOOM_DEFAULT, true), 'text-font': ['Noto Sans Medium'] },
+    paint: { ...labelPaint, 'text-color': ROUTE } }, true);
+  add({ id: 'campus-bldg-indoor-label-out', type: 'symbol', source: 'campus-bldg', filter: indoor, minzoom: INDOOR_SWITCH_ZOOM,
     layout: { ...labelLayout(LABEL_NAME_ZOOM_DEFAULT, true), 'text-font': ['Noto Sans Medium'] },
     paint: { ...labelPaint, 'text-color': ROUTE } }, true);
   map.addLayer({ id: 'ends', type: 'circle', source: 'ends', paint: {
@@ -277,13 +279,15 @@ map.on('load', () => {
   map.on('mouseenter', 'rooms-fill', () => { map.getCanvas().style.cursor = 'pointer'; });
   map.on('mouseleave', 'rooms-fill', () => { map.getCanvas().style.cursor = ''; });
   // popups only for modelled (indoor) buildings; a click on any other building does nothing (2026-12-14)
-  map.on('click', 'campus-bldg-indoor', (e) => {
-    if (state.choosing) return;
-    if (map.queryRenderedFeatures(e.point, { layers: ['rooms-fill'] }).length) return; // rooms first
-    openBuilding(e.features[0].properties, e.lngLat);
-  });
-  map.on('mouseenter', 'campus-bldg-indoor', () => { if (!state.choosing) map.getCanvas().style.cursor = 'pointer'; });
-  map.on('mouseleave', 'campus-bldg-indoor', () => { if (!state.choosing) map.getCanvas().style.cursor = ''; });
+  for (const id of ['campus-bldg-indoor', 'campus-bldg-indoor-out']) {
+    map.on('click', id, (e) => {
+      if (state.choosing) return;
+      if (map.queryRenderedFeatures(e.point, { layers: ['rooms-fill'] }).length) return; // rooms first
+      openBuilding(e.features[0].properties, e.lngLat);
+    });
+    map.on('mouseenter', id, () => { if (!state.choosing) map.getCanvas().style.cursor = 'pointer'; });
+    map.on('mouseleave', id, () => { if (!state.choosing) map.getCanvas().style.cursor = ''; });
+  }
   map.on('zoom', updateLabels);
   // Phase 2f: choose on map (next click), right-click / long-press menu "Route from here / to here"
   map.on('click', (e) => {
@@ -321,7 +325,7 @@ function fadeHillshade() {
 }
 
 async function initCampus() {
-  if (!CAMPUSES.size) { $('campus').hidden = true; return; }
+  if (!CAMPUSES.size) { $('campus').hidden = true; enter(INDOOR_P); return; }
   $('campus').hidden = CAMPUSES.size < 2; // one enabled campus: no selector
   $('campus').innerHTML = [...CAMPUSES.values()].map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
   limits = createLimits(map, { LngLat: maplibregl.LngLat, extra: campusesJson.min_zoom_extra_levels, onApply: fadeHillshade });
@@ -376,10 +380,12 @@ async function setCampus(id, { move }) {
     map.getSource('walls').setData(d.walls);
     map.getSource('outline').setData(outlineData(indoors));
   }
-  setIndoor(indoors[0] ?? null, { keepLevel: true });
-  if (move === 'fly' || !campusLevels().includes(state.level)) setLevel(Math.min(...campusLevels())); // a switch: the lowest floor
+  // nothing entered on a campus switch; the pilot campus opens on P (its start view), so P is entered there
+  state.entered = [];
+  state.indoor = null;
+  if (indoors === P_LIST) enter(INDOOR_P, move === 'fly' ? undefined : state.level); else applyLevel();
   const nz = LABEL_NAME_ZOOM[id] ?? LABEL_NAME_ZOOM_DEFAULT;
-  for (const [layer, mod] of [['campus-bldg-label', false], ['campus-bldg-indoor-label', true]]) {
+  for (const [layer, mod] of [['campus-bldg-label', false], ['campus-bldg-indoor-label', true], ['campus-bldg-indoor-label-out', true]]) {
     for (const [k, v] of Object.entries(labelLayout(nz, mod))) map.setLayoutProperty(layer, k, v);
   }
   // walking network (with any local overlay paths and the splits at its joins)
@@ -392,10 +398,14 @@ async function setCampus(id, { move }) {
   for (const k of ['from', 'to']) $(`${k}-pick`).hidden = !outdoorOn();
   updateHints(); // From / To hints of this campus
   state.campusData = { contours: !!contours, buildings: full ? 'full' : buildings ? 'public' : 'none' };
-  const named = (p) => (full ? { code: p.bldg_no ?? '', name: p.bldg_name ?? '' } : { code: '', name: p.osm_name ?? '' });
-  // search aliases: the indoor building's name (e.g. Sports Science Hub) and the OSM name (South Australian Sports Institute)
+  // modelled buildings by their indoor name (index.json, e.g. "101 Currie" for AU, 2026-12-15)
+  const named = (p) => ({ code: full ? p.bldg_no ?? '' : '', name: p.indoor_name ?? (full ? p.bldg_name : p.osm_name) ?? '' });
+  // search aliases: the indoor building's name (e.g. Sports Science Hub), its index.json aliases and the OSM name
+  // (South Australian Sports Institute)
+  const aliasOf = (p) => indoors.find((i) => i.code === p.has_indoor)?.alias ?? [];
   state.buildings = (buildings?.features ?? []).map((f) => ({ kind: 'building', ...named(f.properties),
-    alias: [f.properties.indoor_name, f.properties.osm_name].filter((s) => typeof s === 'string' && s),
+    alias: [f.properties.indoor_name, f.properties.osm_name, f.properties.bldg_name, ...aliasOf(f.properties)]
+      .filter((s, i, a) => typeof s === 'string' && s && a.indexOf(s) === i),
     props: f.properties, center: centre(f.geometry) })).filter((b) => b.code || b.name || b.alias.length);
   applyTerrain();
   const u = new URL(location.href);
@@ -413,19 +423,51 @@ async function campusIndoorData(list) {
   const [rooms, walls] = await Promise.all([fc('roomsUrl'), fc('wallsUrl')]);
   return { rooms, walls };
 }
-// the indoor building entered (state.indoor): its floors in the floor selector, its name in the steps; the lowest floor shown
-function setIndoor(ind, { keepLevel = false } = {}) {
-  if (ind !== state.indoor) {
-    state.indoor = ind;
-    if (ind && !keepLevel && !ind.levels.includes(state.level)) state.level = Math.min(...ind.levels);
+// enter a building (2026-12-15): at `level` if it has it, else the floor it shows (a new entry: its lowest); entering it again makes
+// it the newest; a third replaces the one entered first ("Left <name>"). focus: it becomes state.indoor / state.level.
+function enter(ind, level, { focus = true } = {}) {
+  if (!ind) return;
+  let e = state.entered.find((x) => x.ind === ind);
+  if (e) state.entered.splice(state.entered.indexOf(e), 1);
+  else {
+    e = { ind, level: Math.min(...ind.levels) };
+    if (state.entered.length >= MAX_ENTERED) toast(`Left ${state.entered.shift().ind.name}`);
+  }
+  state.entered.push(e);
+  if (ind.levels.includes(level)) e.level = level;
+  if (focus || !state.indoor || !state.entered.some((x) => x.ind === state.indoor)) { state.indoor = ind; state.level = e.level; }
+  applyLevel();
+}
+// exit a building: its floors hidden, its row removed
+function leave(code) {
+  state.entered = state.entered.filter((e) => e.ind.code !== code);
+  if (state.indoor?.code === code) {
+    const last = state.entered[state.entered.length - 1];
+    state.indoor = last?.ind ?? null;
+    if (last) state.level = last.level;
   }
   applyLevel();
 }
-// switch to the campus indoor building with this code (a room or footprint of another building chosen)
-function useBuilding(code) {
+// enter the campus indoor building with this code (a room, footprint or route end in it)
+function useBuilding(code, level, opts) {
   const ind = state.indoors.find((i) => i.code === code);
-  if (ind && ind !== state.indoor) setIndoor(ind);
+  if (ind) enter(ind, level, opts);
 }
+let toastTimer = 0;
+function toast(text) {
+  const t = $('toast');
+  t.textContent = text;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 2500);
+}
+// the building of a graph node (indoor nodes come first; each campus building has its node range, P at the pilot none)
+function indOfNode(n) {
+  if (n == null || n >= (graph.outdoor?.node0 ?? graph.n)) return null;
+  return state.indoors.find((i) => i.nodeRange && n >= i.nodeRange[0] && n < i.nodeRange[1])
+    ?? (state.indoors.length === 1 && !state.indoors[0].nodeRange ? state.indoors[0] : null);
+}
+const edgeBldg = (edge) => { const [a, b] = graph.edges[edge]; return (indOfNode(a) ?? indOfNode(b))?.code ?? ''; };
 const allRooms = () => state.indoors.flatMap((i) => i.rooms); // search: all buildings of the selected campus
 const indoorAt = (lon, lat) => state.indoors.find((i) => insidePolygon(lowest(i).outline, lon, lat)) ?? null;
 function outlineData(list) {
@@ -463,8 +505,13 @@ function bestFootprint(fc, outline) {
 }
 
 // ---------- floors ----------
-function setLevel(level) {
-  state.level = level;
+// the floor of an entered building (default: the one last used); a building not entered is entered at that floor
+function setLevel(level, code = state.indoor?.code) {
+  const e = state.entered.find((x) => x.ind.code === code);
+  if (!e) { if (code) useBuilding(code, level); return; }
+  if (e.ind.levels.includes(level)) e.level = level;
+  state.indoor = e.ind;
+  state.level = e.level;
   applyLevel();
 }
 
@@ -478,28 +525,29 @@ function applyStack(f = onLevel()) {
   for (const [id, filter, lo, hi] of [
     ['rooms-3d', f, base, ['+', base, SLAB_M]],
     ['walls-3d', f, ['+', base, SLAB_M], ['+', base, SLAB_M + STACK_WALL_M]],
-    ['walls-3d-other', ['!', f], ['+', base, SLAB_M], ['+', base, SLAB_M + STACK_WALL_M]],
-    ['route-3d', ['>', ['get', 'level'], 0], ['+', base, SLAB_M + 0.1], ['+', base, SLAB_M + 0.7]],
+    // the other floors of the entered buildings only
+    ['walls-3d-other', ['all', ['in', BLDG, ['literal', enteredCodes()]], ['!', f]], ['+', base, SLAB_M], ['+', base, SLAB_M + STACK_WALL_M]],
+    ['route-3d', ['!=', ['get', 'bldg'], ''], ['+', base, SLAB_M + 0.1], ['+', base, SLAB_M + 0.7]],
     ['room-hl-3d', hl, ['+', base, SLAB_M], ['+', base, SLAB_M + 0.2]]]) {
     map.setFilter(id, filter);
     map.setPaintProperty(id, 'fill-extrusion-base', lo);
     map.setPaintProperty(id, 'fill-extrusion-height', hi);
   }
   map.setPaintProperty('room-hl-3d', 'fill-extrusion-color', ['case', ['==', ['get', 'room_id'], state.selected ?? ''], '#222222', ROUTE]);
-  if (state.tilt) { // the route lines stay for the outdoor run (level 0); indoors the 3D strips are drawn
-    for (const id of ['route-casing', 'route-active']) map.setFilter(id, ['==', ['get', 'level'], 0]);
-    map.setFilter('route-other', ['==', ['get', 'level'], 0]);
+  if (state.tilt) { // the route lines stay for the outdoor run; indoors the 3D strips are drawn
+    for (const id of ['route-casing', 'route-active', 'route-other']) map.setFilter(id, ['==', ['get', 'bldg'], '']);
   }
 }
 
 function applyLevel() {
   if (!map.getLayer('rooms-fill')) return; // before map load
-  const f = onLevel();
+  const f = onLevel(), codes = enteredCodes();
   for (const id of ['outline-fill', 'outline-line', 'rooms-fill', 'rooms-line', 'walls-flat']) map.setFilter(id, f);
-  const none = ['in', ['get', 'has_indoor'], ['literal', noLevelCodes()]];
-  for (const id of ['bldg-nolevel-fill', 'bldg-nolevel-line', 'bldg-nolevel-label']) map.setFilter(id, none);
-  // route parts on the active floor and outdoors (level 0) are drawn active, other floors dashed
-  const active = ['any', f, ['==', ['get', 'level'], 0]];
+  const out = ['all', ['to-boolean', ['get', 'has_indoor']], ['!', ['in', ['get', 'has_indoor'], ['literal', codes]]]];
+  for (const id of ['campus-bldg-indoor-out', 'campus-bldg-indoor-label-out']) map.setFilter(id, out);
+  // route parts outdoors, on an entered building's floor and in buildings not entered (their line only) are drawn active,
+  // other floors dashed
+  const active = ['any', ['==', ['get', 'bldg'], ''], f, ['!', ['in', ['get', 'bldg'], ['literal', codes]]]];
   for (const id of ['route-casing', 'route-active']) map.setFilter(id, active);
   map.setFilter('route-other', ['!', active]);
   applyStack(f);
@@ -512,45 +560,54 @@ function applyLevel() {
   renderFloorSel();
   renderStrip();
   updateLabels();
+  if (urlReady) syncUrl();
 }
 
-function usedLevels() { return new Set(state.result?.found ? state.result.levels : []); }
+// floors the route uses, per building: "JS:4"
+function usedLevels() { return new Set(state.result?.found ? state.result.legs.map(([l, b]) => `${b}:${l}`) : []); }
 
-// floor selector (2026-12-14; replaces the floor rail): a native <select> of the campus's floors, top first, with up / down
-// steps. Closed it shows the floor ("L4"); opened, each floor names how many modelled buildings in view have it (floors with
-// none in view greyed) and whether the route uses it.
-function floorsInView() {
-  const v = map.getBounds(), n = new Map();
-  for (const i of state.indoors ?? []) {
-    const [w, s, e, no] = i.bounds.flat(); // [[w, s], [e, n]] (index.json) or [w, s, e, n] (levels.json)
-    if (e < v.getWest() || w > v.getEast() || no < v.getSouth() || s > v.getNorth()) continue;
-    for (const l of i.levels) n.set(l, (n.get(l) ?? 0) + 1);
-  }
-  return n;
-}
-let floorOpen = false; // long entries while the list is open / focused
+// floor selector (2026-12-15; replaces the campus-wide dropdown): one row per entered building, "<code> [L4 v] [up] [down] [x]";
+// each dropdown lists only that building's floors (route floors marked); x exits the building. No row when nothing is entered.
+let floorKey = '';
 function renderFloorSel() {
-  const sel = $('floor'), lv = campusLevels(), used = usedLevels(), inView = floorsInView();
-  sel.innerHTML = lv.map((l) => {
-    const c = inView.get(l) ?? 0;
-    const text = floorOpen ? `L${l} · ${c ? `${c} building${c > 1 ? 's' : ''}` : 'none in view'}${used.has(l) ? ' · on route' : ''}` : `L${l}`;
-    return `<option value="${l}" class="${c ? '' : 'out'}${used.has(l) ? ' used' : ''}" data-count="${c}">${esc(text)}</option>`;
-  }).join('');
-  sel.value = String(state.level);
-  $('floor-up').disabled = !lv.length || state.level >= lv[0];
-  $('floor-down').disabled = !lv.length || state.level <= lv[lv.length - 1];
+  const box = $('floorsel'), used = usedLevels();
+  const key = JSON.stringify([enteredCodes(), [...used]]);
+  if (key !== floorKey) {
+    floorKey = key;
+    box.innerHTML = state.entered.map(({ ind }) => {
+      const c = esc(ind.code), n = esc(ind.name ?? ind.code);
+      return `<div class="frow" data-code="${c}" role="group" aria-label="${n}">
+        <span class="fcode" title="${n}">${c}</span>
+        <select aria-label="Floor of ${n}" title="Floor">${ind.levels.map((l) => `<option value="${l}"${used.has(`${ind.code}:${l}`)
+          ? ' class="used"' : ''}>L${l}</option>`).join('')}</select>
+        <button class="fstep up" type="button" aria-label="One floor up in ${n}" title="One floor up">&#9650;</button>
+        <button class="fstep down" type="button" aria-label="One floor down in ${n}" title="One floor down">&#9660;</button>
+        <button class="fx" type="button" aria-label="Leave ${n}" title="Leave building">&#215;</button></div>`;
+    }).join('');
+  }
+  for (const row of box.children) {
+    const e = state.entered.find((x) => x.ind.code === row.dataset.code);
+    row.querySelector('select').value = String(e.level);
+    row.classList.toggle('active', e.ind === state.indoor && state.entered.length > 1);
+    row.querySelector('.up').disabled = e.level >= Math.max(...e.ind.levels);
+    row.querySelector('.down').disabled = e.level <= Math.min(...e.ind.levels);
+  }
+  box.hidden = !state.entered.length || map.getZoom() < INDOOR_SWITCH_ZOOM; // building view only
 }
-function stepFloor(d) { // d = +1 up, -1 down: the next campus floor
-  const lv = campusLevels(), i = lv.indexOf(state.level), j = i < 0 ? 0 : i - d;
-  if (j >= 0 && j < lv.length) setLevel(lv[j]);
+function stepFloor(code, d) { // d = +1 up, -1 down: that building's next floor
+  const e = state.entered.find((x) => x.ind.code === code);
+  const lv = [...(e?.ind.levels ?? [])].sort((a, b) => a - b), j = lv.indexOf(e?.level) + d;
+  if (e && j >= 0 && j < lv.length) setLevel(lv[j], code);
 }
-const expandFloors = (on) => { if (floorOpen !== on) { floorOpen = on; renderFloorSel(); } };
-for (const ev of ['pointerdown', 'focus']) $('floor').addEventListener(ev, () => expandFloors(true));
-$('floor').addEventListener('blur', () => expandFloors(false));
-$('floor').addEventListener('change', (e) => { floorOpen = false; setLevel(Number(e.target.value)); });
-$('floor-up').onclick = () => stepFloor(1);
-$('floor-down').onclick = () => stepFloor(-1);
-map.on('moveend', () => renderFloorSel());
+$('floorsel').addEventListener('change', (e) => {
+  const row = e.target.closest('.frow');
+  if (row && e.target.tagName === 'SELECT') setLevel(Number(e.target.value), row.dataset.code);
+});
+$('floorsel').addEventListener('click', (e) => {
+  const b = e.target.closest('button'), row = b?.closest('.frow');
+  if (!row) return;
+  if (b.classList.contains('fx')) leave(row.dataset.code); else stepFloor(row.dataset.code, b.classList.contains('up') ? 1 : -1);
+});
 
 // ---------- room labels ----------
 const labels = [];
@@ -565,12 +622,30 @@ function addLabels(rs) {
 addLabels(rooms);
 function updateLabels() {
   map.getContainer().classList.toggle('hide-labels', map.getZoom() < LABEL_MIN_ZOOM);
-  $('floorsel').hidden = map.getZoom() < INDOOR_SWITCH_ZOOM; // floor selector only in building view
-  for (const l of labels) {
-    const show = state.indoors.some((i) => i.code === l.room.bldg) && l.room.level === state.level;
+  $('floorsel').hidden = !state.entered.length || map.getZoom() < INDOOR_SWITCH_ZOOM; // floor selector only in building view
+  for (const l of labels) { // entered buildings only, at their floor
+    const show = levelOf(l.room.bldg) === l.room.level && state.indoors.some((i) => i.code === l.room.bldg);
     if (show !== l.shown) { show ? l.marker.addTo(map) : l.marker.remove(); l.shown = show; }
   }
+  liftLabels();
 }
+// 3D: a room label at its floor's height in the stack (slab top), as a screen offset: markers have no altitude. A height h at
+// pitch p rises h x sin(p) x (pixels per ground metre across the view, not foreshortened) up the screen (2026-12-15)
+function liftLabels() {
+  const p = state.tilt ? (map.getPitch() * Math.PI) / 180 : 0, b = (map.getBearing() * Math.PI) / 180;
+  const gap = campusesJson?.floor_gap_m ?? DEFAULT_FLOOR_GAP_M, lo = Math.min(...campusLevels());
+  for (const l of labels) {
+    if (!l.shown) continue;
+    let dy = 0;
+    if (p > 0.01) {
+      const { lon, lat } = l.room, k = 111320 * Math.cos((lat * Math.PI) / 180);
+      const a = map.project([lon, lat]), c = map.project([lon + Math.cos(b) / k, lat - Math.sin(b) / 111320]);
+      dy = -(Math.max(0, l.room.level - lo) * gap + SLAB_M) * Math.hypot(c.x - a.x, c.y - a.y) * Math.sin(p);
+    }
+    if (Math.abs(dy - (l.dy ?? 0)) > 0.5) { l.dy = dy; l.marker.setOffset([0, dy]); }
+  }
+}
+map.on('move', () => { if (state.tilt) liftLabels(); });
 
 // ---------- room card ----------
 const popup = new maplibregl.Popup({ closeButton: true, maxWidth: '260px', offset: 4 });
@@ -618,7 +693,7 @@ function openBuilding(p, lngLat) {
   const el = document.createElement('div');
   el.className = 'card bcard';
   const pub = isPublic(p);
-  const title = (pub ? p.osm_name : p.bldg_no || p.bldg_name) || 'Building';
+  const title = (p.indoor_name ?? (pub ? p.osm_name : p.bldg_no || p.bldg_name)) || 'Building'; // modelled: its indoor name
   const src = pub ? `Footprint: ${p.geom_src === 'MS' ? 'Microsoft Building Footprints' : 'OpenStreetMap'}`
     : NAME_SOURCES[p.name_src] ? `Name: ${NAME_SOURCES[p.name_src]}` : p.name_src ? `Name: ${p.name_src}` : '';
   el.innerHTML = `<h3>${esc(title)}</h3>${p.bldg_name && p.bldg_name !== title ? `<p>${esc(p.bldg_name)}</p>` : ''}
@@ -636,10 +711,8 @@ function openBuilding(p, lngLat) {
 const visibleOffset = () => { const p = padding(); return [(p.left - p.right) / 2, (p.top - p.bottom) / 2]; };
 
 // P fully in the visible map, at most BUILDING_ZOOM (phones: a little less, so P is not cut off)
-function enterBuilding() {
+function enterBuilding() { // after useBuilding: a new entry shows its lowest (entrance) floor, an entered one keeps its floor
   bpopup?.remove();
-  // a plan-derived building is entered at its lowest (entrance) floor; P keeps its floor (accepted behaviour)
-  if (state.indoor && state.indoor !== INDOOR_P && state.level !== Math.min(...state.indoor.levels)) setLevel(Math.min(...state.indoor.levels));
   map.fitBounds(state.indoor?.bounds ?? levelsJson.bounds, { padding: padding(map.getPadding()), maxZoom: BUILDING_ZOOM, duration: 800 });
 }
 
@@ -660,9 +733,8 @@ function selectBuilding(b) {
   openBuilding(b.props, b.center);
 }
 
-function selectRoom(room) {
-  useBuilding(room.bldg);
-  setLevel(room.level);
+function selectRoom(room) { // enters its building at the room's floor
+  useBuilding(room.bldg, room.level);
   map.flyTo({ center: [room.lon, room.lat], zoom: Math.max(map.getZoom(), 19.3), padding: padding() });
   openCard(room, [room.lon, room.lat]);
 }
@@ -680,7 +752,7 @@ function renderResults() {
         <span>${esc(r.name)}</span><span class="lvl">Building</span></li>`
       : `<li role="option" data-i="${i}" aria-selected="${i === 0}"><b>${esc(r.number)}</b>
         <span>${esc(r.name)}</span><span class="lvl">L${r.level}</span></li>`)).join('')
-    : `<li class="empty">No ${state.indoor ? 'rooms or buildings' : 'buildings'} match</li>`;
+    : `<li class="empty">No ${state.indoors.length ? 'rooms or buildings' : 'buildings'} match</li>`;
 }
 function pick(i) {
   const room = hits[i];
@@ -716,12 +788,21 @@ function setEnd(which, place, { quiet = false } = {}) {
 function update() {
   updateHints();
   computeRoute();
+  if (!state.result?.found) for (const p of [state.from, state.to]) { const b = endBuilding(p); if (b) useBuilding(b.code, b.level); }
   syncUrl();
 }
 
-// hints: rooms only at the pilot campus; points where the campus has a walking network (Phase 2f / 2h)
+// the modelled building of a From / To place and its floor (a room, or a node inside a building), else null
+function endBuilding(p) {
+  const room = p?.id ? byId.get(p.id) : null;
+  if (room) return { code: room.bldg, level: room.level };
+  const ind = p?.node !== undefined ? indOfNode(p.node) : null;
+  return ind ? { code: ind.code, level: graph.level[p.node] } : null;
+}
+
+// hints: rooms where the campus has indoor buildings; points where the campus has a walking network (Phase 2f / 2h)
 function updateHints() {
-  const roomsHere = !!state.indoor, pts = outdoorOn();
+  const roomsHere = state.indoors.length > 0, pts = outdoorOn();
   $('from-label').textContent = state.from ? placeLabel(state.from)
     : !roomsHere && pts ? 'Choose on map or use my location'
       : pts ? 'Search, tap a room, choose on map, or use my location' : 'Search, tap a room, or use my location';
@@ -777,39 +858,58 @@ function routeStrips(seg) {
   return out;
 }
 
+// the route's coordinates [lon, lat, level, building code ('' outdoors)]: a piece is in the building of its indoor node(s);
+// on an entrance edge only its indoor end
+function routeCoords(r) {
+  const out = [];
+  for (const p of r.pieces) {
+    const [a, b] = graph.edges[p.edge], code = edgeBldg(p.edge), both = !!(indOfNode(a) && indOfNode(b));
+    for (const c of cutLine(graph, edgeLine(graph, p.edge), p.a, p.b)) {
+      const last = out[out.length - 1], cd = both || c[2] !== 0 ? code : '';
+      if (!last || last[0] !== c[0] || last[1] !== c[1] || last[2] !== c[2]) out.push([c[0], c[1], c[2], cd]);
+    }
+  }
+  return out;
+}
+
 function drawRoute(r) {
-  const features = [];
-  let seg = [r.coords[0]];
-  for (const c of r.coords.slice(1)) {
+  const features = [], T = routeCoords(r);
+  let seg = [T[0]];
+  for (const c of T.slice(1)) {
     const prev = seg[seg.length - 1];
-    if (c[2] !== prev[2]) { // floor change: split; an entrance connector (outside <-> L1) stays on the outdoor run
-      if (prev[2] === 0) seg.push([c[0], c[1], 0]);
+    if (c[2] !== prev[2] || c[3] !== prev[3]) { // floor or building change: split; an entrance connector stays on the outdoor run
+      if (prev[3] === '') seg.push([c[0], c[1], prev[2], '']);
       features.push(seg);
-      seg = c[2] === 0 ? [[prev[0], prev[1], 0]] : [];
+      seg = c[3] === '' ? [[prev[0], prev[1], c[2], '']] : [];
     }
     seg.push(c);
   }
   features.push(seg);
   map.getSource('route').setData({ type: 'FeatureCollection', features: features.filter((s) => s.length > 1).map((s) => ({
-    type: 'Feature', properties: { level: s[0][2] },
+    type: 'Feature', properties: { level: s[0][2], bldg: s[0][3] },
     geometry: { type: 'LineString', coordinates: s.map(([x, y]) => [x, y]) } })) });
-  map.getSource('route3d').setData({ type: 'FeatureCollection', features: features.filter((s) => s.length > 1 && s[0][2] > 0)
-    .flatMap((s) => routeStrips(s)) });
-  const first = r.coords[0], last = r.coords[r.coords.length - 1];
+  map.getSource('route3d').setData({ type: 'FeatureCollection', features: features.filter((s) => s.length > 1 && s[0][3] !== '')
+    .flatMap((s) => routeStrips(s).map((f) => ({ ...f, properties: { ...f.properties, bldg: s[0][3] } }))) });
+  const first = T[0], last = T[T.length - 1];
   map.getSource('ends').setData({ type: 'FeatureCollection', features: [['from', first], ['to', last]].map(([role, c]) => ({
-    type: 'Feature', properties: { role, level: c[2] }, geometry: { type: 'Point', coordinates: [c[0], c[1]] } })) });
+    type: 'Feature', properties: { role, level: c[2], bldg: c[3] }, geometry: { type: 'Point', coordinates: [c[0], c[1]] } })) });
+  // the route's legs (floor, building) in order; the start and destination buildings entered, each at the first floor the
+  // route uses in it, the start building's floor shown (2026-12-15)
+  r.legs = T.map((c) => [c[2], c[3]]).filter((c, k, a) => k === 0 || c[0] !== a[k - 1][0] || c[1] !== a[k - 1][1]);
+  const firstIn = (code) => r.legs.find(([, b]) => b === code)?.[0];
+  const ends = [first[3], last[3]].filter((b, k, a) => b && a.indexOf(b) === k);
+  for (const code of ends) useBuilding(code, firstIn(code), { focus: false });
+  if (ends.length) setLevel(firstIn(ends[0]), ends[0]);
 
   const steps = buildSteps(r);
   const prof = Number.isFinite(r.coords[0][3]) ? profileData(graph, r) : null;
   const walk = prof?.length ?? steps.reduce((sum, s) => sum + (s.metres || 0), 0);
   $('summary').textContent = `About ${formatTime(r.seconds)} · ${Math.round(walk)} m walking`
     + `${state.stepFree ? ' · step-free' : ''}`;
-  $('steps').innerHTML = steps.map((s, i) => `<li data-i="${i}" data-level="${s.level}"
+  $('steps').innerHTML = steps.map((s, i) => `<li data-i="${i}" data-level="${s.level}" data-bldg="${esc(s.bldg ?? '')}"
     class="${s.floorChange ? 'floor' : ''}">${esc(s.text)}</li>`).join('');
   $('route').hidden = false;
   renderRouteProfile(prof);
-  const firstIn = r.coords.find((c) => c[2] > 0);
-  setLevel(firstIn ? firstIn[2] : state.level);
   const b = new maplibregl.LngLatBounds();
   r.coords.forEach(([x, y]) => b.extend([x, y]));
   map.fitBounds(b, { padding: padding(map.getPadding()), maxZoom: 20, duration: 600 });
@@ -825,8 +925,8 @@ function buildSteps(r) {
     const n = Math.min(graph.edges[edge][0], graph.edges[edge][1]);
     return state.indoors.find((i) => i.nodeRange && n >= i.nodeRange[0] && n < i.nodeRange[1])?.name ?? bname0;
   };
-  const start = r.coords[0][2];
-  const steps = [{ text: `Start at ${placeLabel(state.from)}${start > 0 ? ` (L${start})` : ''}`, level: start }];
+  const start = r.coords[0][2], end = r.legs?.[r.legs.length - 1] ?? [0, ''];
+  const steps = [{ text: `Start at ${placeLabel(state.from)}${start > 0 ? ` (L${start})` : ''}`, level: start, bldg: r.legs?.[0]?.[1] ?? '' }];
   const runs = [];
   for (const p of r.pieces) {
     const cs = cutLine(graph, edgeLine(graph, p.edge), p.a, p.b);
@@ -855,7 +955,7 @@ function buildSteps(r) {
         continue;
       }
     }
-    runs.push({ type, m, level: lvA, to: lvB, via: p.kind, steps: p.kind === 'steps' || p.kind === 'entrance_steps',
+    runs.push({ type, m, level: lvA, to: lvB, via: p.kind, steps: p.kind === 'steps' || p.kind === 'entrance_steps', bldg: type === 'out' ? '' : edgeBldg(p.edge),
       bname: type === 'door' ? bnameOf(p.edge) : bname0, end: cs[cs.length - 1], approx: /_approx$/.test(p.kind),
       z0: cs[0][3], z1: cs[cs.length - 1][3] });
   }
@@ -864,22 +964,22 @@ function buildSteps(r) {
     if (run.type === 'conn') {
       const name = connName(run.via);
       const approx = run.approx ? ' (approximate)' : ''; // inferred stair / lift connector (--autofix)
-      steps.push({ text: `Take the ${name} from L${run.level} to L${run.to}${approx}`, level: run.to, floorChange: true });
+      steps.push({ text: `Take the ${name} from L${run.level} to L${run.to}${approx}`, level: run.to, bldg: run.bldg, floorChange: true });
     } else if (run.type === 'ramp') { // Phase 3a: a ramp inside the building (K_access.gpkg)
-      steps.push({ text: `Take the ramp ${run.z1 < run.z0 ? 'down' : 'up'} (about ${roundTo5(run.m)} m)`, level: run.level, metres: run.m });
+      steps.push({ text: `Take the ramp ${run.z1 < run.z0 ? 'down' : 'up'} (about ${roundTo5(run.m)} m)`, level: run.level, bldg: run.bldg, metres: run.m });
     } else if (run.type === 'door') {
       const st = run.steps ? ', with steps' : '';
-      steps.push(run.to > 0 ? { text: `Enter ${run.bname} (L${run.to}${st})`, level: run.to, floorChange: true }
+      steps.push(run.to > 0 ? { text: `Enter ${run.bname} (L${run.to}${st})`, level: run.to, bldg: run.bldg, floorChange: true }
         : { text: `Leave ${run.bname}${st ? ' (with steps)' : ''}`, level: 0, floorChange: true });
     } else if (run.m > 0 || !next) {
       const target = !next ? placeLabel(state.to) : next.type === 'conn' ? `the ${connName(next.via)}`
         : next.type === 'door' ? (run.type === 'out' ? `the ${next.bname} entrance` : 'the exit') : next.type === 'ramp' ? 'the ramp' : '';
       steps.push({ text: `Walk about ${roundTo5(run.m)} m${run.type === 'out' ? ' outside' : ''}${run.steps ? ' (with steps)' : ''}`
-        + `${target ? ` to ${target}` : ''}`, level: run.level, metres: run.m });
+        + `${target ? ` to ${target}` : ''}`, level: run.level, bldg: run.type === 'out' ? '' : run.bldg, metres: run.m });
     }
   });
   if (!runs.length || runs[runs.length - 1].type === 'conn' || runs[runs.length - 1].type === 'door') {
-    steps.push({ text: `Arrive at ${placeLabel(state.to)}`, level: r.coords[r.coords.length - 1][2], metres: 0 });
+    steps.push({ text: `Arrive at ${placeLabel(state.to)}`, level: end[0], bldg: end[1], metres: 0 });
   }
   return steps;
 }
@@ -899,19 +999,18 @@ const formatTime = (s) => (s < 60 ? `${Math.max(1, Math.round(s))} s` : `${Math.
 
 function renderStrip() {
   const r = state.result;
-  if (!r?.found) { $('strip').innerHTML = ''; return; }
-  $('strip').innerHTML = r.levels.map((l) => (l === 0 ? '<span class="outside">outside</span>' : `<button type="button" data-level="${l}"
-    class="${l === state.level ? 'active' : ''}">L${l}</button>`)).join('<span class="arrow">→</span>');
-  for (const li of $('steps').children) li.classList.toggle('current', Number(li.dataset.level) === state.level);
+  if (!r?.found || !r.legs) { $('strip').innerHTML = ''; return; }
+  // the route's floors per building ("K L2 → outside → DB L3 → DB L8"; one building: "L1 → L2"); current = the building's floor
+  const many = new Set(r.legs.map(([, b]) => b).filter(Boolean)).size > 1;
+  $('strip').innerHTML = r.legs.map(([l, b]) => (!b ? '<span class="outside">outside</span>' : `<button type="button" data-level="${l}"
+    data-bldg="${esc(b)}" class="${levelOf(b) === l ? 'active' : ''}">${many ? `${esc(b)} ` : ''}L${l}</button>`)).join('<span class="arrow">→</span>');
+  for (const li of $('steps').children) li.classList.toggle('current', !!li.dataset.bldg && levelOf(li.dataset.bldg) === Number(li.dataset.level));
 }
-$('strip').addEventListener('click', (e) => {
-  const b = e.target.closest('button');
-  if (b) setLevel(Number(b.dataset.level));
-});
-$('steps').addEventListener('click', (e) => {
-  const li = e.target.closest('li');
-  if (li && Number(li.dataset.level) > 0) setLevel(Number(li.dataset.level));
-});
+// a floor of the route (strip button or route step) switches that building's floor if it is entered (a building the route only
+// passes through shows its route line only)
+const showLeg = (el) => { if (el?.dataset.bldg && levelOf(el.dataset.bldg) !== undefined) setLevel(Number(el.dataset.level), el.dataset.bldg); };
+$('strip').addEventListener('click', (e) => showLeg(e.target.closest('button')));
+$('steps').addEventListener('click', (e) => showLeg(e.target.closest('li')));
 
 $('from-clear').onclick = () => setEnd('from', null);
 $('to-clear').onclick = () => setEnd('to', null);
@@ -983,16 +1082,18 @@ let roomsGeo = null;
 async function placeAt({ lng, lat }) {
   const ind = indoorAt(lng, lat);
   if (ind) {
-    useBuilding(ind.code);
+    useBuilding(ind.code); // entered: its floor; else entered at its lowest floor
+    const lv = levelOf(ind.code);
     roomsGeo = roomsGeo?.url === ind.roomsUrl ? roomsGeo : { url: ind.roomsUrl, fc: await fetch(ind.roomsUrl).then((r) => r.json()) };
-    const f = roomsGeo.fc.features.find((x) => x.properties.level === state.level && insidePolygon(x.geometry, lng, lat));
+    const f = roomsGeo.fc.features.find((x) => x.properties.level === lv && insidePolygon(x.geometry, lng, lat));
     if (f && byId.has(f.properties.room_id)) return { id: f.properties.room_id };
     let best = -1, bd = Infinity;
-    for (let i = 0; i < (graph.outdoor?.node0 ?? graph.n); i++) {
-      const d = graph.level[i] === state.level ? metres([lng, lat], [graph.lon[i], graph.lat[i]]) : Infinity;
+    const [i0, i1] = ind.nodeRange ?? [0, graph.outdoor?.node0 ?? graph.n];
+    for (let i = i0; i < i1; i++) {
+      const d = graph.level[i] === lv ? metres([lng, lat], [graph.lon[i], graph.lat[i]]) : Infinity;
       if (d < bd) { bd = d; best = i; }
     }
-    return { node: best, label: `${ind.name}, L${state.level}`, at: [lng, lat] };
+    return { node: best, label: `${ind.name}, L${lv}`, at: [lng, lat] };
   }
   const bf = state.bldgData?.features.find((f) => !f.properties.has_indoor && insidePolygon(f.geometry, lng, lat));
   if (bf) {
@@ -1067,17 +1168,32 @@ function initFromUrl() {
   const unknown = ['from', 'to'].filter((k) => p.get(k) && !urlPlace(p.get(k)));
   update();
   if (unknown.length) showMessage(`Room or point not found: ${unknown.map((k) => p.get(k)).join(', ')}`, 'warn');
-  const lvl = Number(p.get('level')); // ?level=: that floor (a room link below shows the room's floor)
-  if (p.has('level') && campusLevels().includes(lvl)) setLevel(lvl);
   const only = from && !to ? from : !from && to ? to : null;
   if (only?.id) {
     const room = byId.get(only.id);
-    useBuilding(room.bldg);
-    setLevel(room.level);
+    useBuilding(room.bldg, room.level);
     map.flyTo({ center: [room.lon, room.lat], zoom: 19.3, padding: padding(), duration: 0 });
   } else if (only?.at) map.flyTo({ center: only.at, zoom: 18, padding: padding(), duration: 0 });
+  // ?enter=JS:L4,DB:L6 (2026-12-15): those buildings entered at those floors. Old ?level= links: the building of the link's room
+  // entered at that floor, else ignored
+  const ents = (p.get('enter') ?? '').split(',').map((s) => /^([A-Za-z0-9_]+):L?(-?\d+)$/.exec(s.trim())).filter(Boolean)
+    .map(([, code, l]) => [code, Number(l)]).filter(([code]) => state.indoors.some((i) => i.code === code));
+  if (!ents.length && p.has('level')) {
+    const room = [from, to].map((x) => x?.id && byId.get(x.id)).find(Boolean);
+    if (room) ents.push([room.bldg, Number(p.get('level'))]);
+  }
+  for (const [code, l] of ents) useBuilding(code, l);
+  if (ents.length && !from && !to) {
+    const b = new maplibregl.LngLatBounds();
+    for (const e of state.entered) b.extend(e.ind.bounds);
+    map.fitBounds(b, { padding: padding(map.getPadding()), maxZoom: BUILDING_ZOOM, duration: 0 });
+  }
+  urlReady = true;
+  syncUrl();
 }
 
+// the URL follows the entered buildings once the deep link is read (?enter=, left out when it is the campus's default)
+const defaultEnter = () => (state.campus === PILOT || !CAMPUSES.size ? `P:L${Math.min(...LEVELS)}` : '');
 function syncUrl() {
   const u = new URL(location.href);
   for (const k of ['from', 'to']) {
@@ -1087,7 +1203,11 @@ function syncUrl() {
     else u.searchParams.delete(k);
   }
   if (state.stepFree) u.searchParams.set('stepfree', '1'); else u.searchParams.delete('stepfree');
-  history.replaceState(null, '', u.href.replace(/%2C/gi, ',')); // readable lat,lng
+  const ent = state.entered.map((e) => `${e.ind.code}:L${e.level}`).join(',');
+  if (ent && ent !== defaultEnter()) u.searchParams.set('enter', ent); else u.searchParams.delete('enter');
+  u.searchParams.delete('level'); // replaced by ?enter=
+  const href = u.href.replace(/%2C/gi, ',').replace(/%3A/gi, ':'); // readable lat,lng and JS:L4
+  if (href !== location.href) history.replaceState(null, '', href);
 }
 
 // ---------- use my location (outdoors) ----------
@@ -1127,7 +1247,7 @@ async function onPosition(pos) {
       return;
     }
   }
-  if (state.indoor && insideOutline(lon, lat)) {
+  if (state.indoors.length && insideOutline(lon, lat)) {
     showMessage('You seem to be inside the building, where GPS is unreliable. Choose a start point by search or by tapping a room.', 'warn');
     return;
   }
@@ -1220,14 +1340,16 @@ export function feedbackUrl(template) {
   const c = map.getCenter();
   app.searchParams.set('at', `${c.lat.toFixed(6)},${c.lng.toFixed(6)}`);
   app.searchParams.set('z', map.getZoom().toFixed(2));
-  app.searchParams.set('level', String(state.level));
+  app.searchParams.delete('level');
+  const ent = state.entered.map((e) => `${e.ind.code}:L${e.level}`).join(','); // the entered buildings and their floors
+  if (ent) app.searchParams.set('enter', ent); else app.searchParams.delete('enter');
   const where = [state.indoor?.name, state.selected, state.from?.id && `from ${state.from.id}`, state.to?.id && `to ${state.to.id}`]
     .filter(Boolean).join(', ');
   const u = new URL(FEEDBACK_REPO);
   u.searchParams.set('template', `${template}.yml`);
   u.searchParams.set('campus', CAMPUSES.get(state.campus)?.name ?? state.campus ?? '');
   if (where) u.searchParams.set('location', where);
-  u.searchParams.set('app_state', app.href.replace(/%2C/gi, ','));
+  u.searchParams.set('app_state', app.href.replace(/%2C/gi, ',').replace(/%3A/gi, ':'));
   u.searchParams.set('version', APP_VERSION);
   return u.href;
 }

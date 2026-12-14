@@ -124,6 +124,8 @@ def gate(qa, entrances):
     return out
 
 
+# the app's display name and search aliases where the model's name is not the one people use (2026-12-15); the code stays
+NAMES = {"AU": {"name": "101 Currie", "alias": ["101 Currie Street", "AU"]}}
 REGULARISE = True  # regularise.py in the web export: rooms -> wall-bounded faces (batch 2, 2026-12-14)
 
 
@@ -358,7 +360,9 @@ def _convert(code, name, model, outdoor=None, reg=None):
                "bldg": code, "tier": 1} for r in rooms
               if r["tier"] == 1 and r["name"] and graph["rooms"].get(r["room_id"]) in reach]
     allb = shapely.union_all([r["geometry"] for r in rooms]).bounds
+    name = NAMES.get(code, {}).get("name", name)
     entry = {"id": f"CITY_WEST_{code}", "code": code, "name": name, "topology_src": "models",
+             **({"alias": NAMES[code]["alias"]} if NAMES.get(code, {}).get("alias") else {}),
              "bounds": [[round(allb[0], ROUND), round(allb[1], ROUND)], [round(allb[2], ROUND), round(allb[3], ROUND)]],
              "levels": [{"level": l, "name": f"L{l}", "z_floor_m_ahd": z,
                          "outline": shapely.geometry.mapping(shapely.set_precision(shapely.union_all(

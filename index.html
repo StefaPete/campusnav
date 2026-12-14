@@ -73,12 +73,9 @@
   <div class="mapctl">
     <button id="tilt" class="tilt" type="button" aria-pressed="false" title="Toggle tilted 3D view">3D</button>
     <button id="contours" class="tilt contours" type="button" aria-pressed="false" title="Show contours (height lines)">Contours</button>
-    <div id="floorsel" class="floorsel" role="group" aria-label="Floor">
-      <select id="floor" aria-label="Floor" title="Floor"></select>
-      <button id="floor-up" class="fstep" type="button" aria-label="One floor up" title="One floor up">&#9650;</button>
-      <button id="floor-down" class="fstep" type="button" aria-label="One floor down" title="One floor down">&#9660;</button>
-    </div>
+    <div id="floorsel" class="floorsel" role="group" aria-label="Entered buildings and their floors" hidden></div>
   </div>
+  <p id="toast" class="toast" role="status" hidden></p>
 
   <dialog id="about" aria-labelledby="about-title">
     <h2 id="about-title">Data &amp; attribution</h2>

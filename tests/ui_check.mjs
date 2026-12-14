@@ -15,8 +15,6 @@ import { bboxCentre, fitZoomFor, minZoomFor, START_MARGIN, visibleArea } from '.
 const BASE = process.argv[2] ?? 'http://127.0.0.1:8000/';
 const ORIGIN = new URL(BASE).origin;
 const SHOTS = process.argv[3] ?? fileURLToPath(new URL('../gis/footprints/qa/app/ui_latest/', import.meta.url));
-// City West campus floor rail: L14 (HB, 2026-12-14 --autofix) to L0
-const RAIL_CW = Array.from({ length: 15 }, (_, i) => `L${14 - i}`).join();
 mkdirSync(SHOTS, { recursive: true });
 const chrome = [process.env.CHROME_PATH,
   join(process.env.ProgramFiles ?? '', 'Google/Chrome/Application/chrome.exe'),
@@ -152,7 +150,7 @@ try {
   await ev(`[...document.querySelectorAll('.card button')].find((b) => b.textContent === 'Go here').click()`);
   check('Go here sets destination', await ev(`campusnav.state.to?.id === 'L2-P2-43'`));
 
-  await ev(`((l) => { const s = document.getElementById('floor'); s.value = String(l); s.dispatchEvent(new Event('change')); })(1)`);
+  await ev(`((l) => { const s = document.querySelector('#floorsel .frow[data-code="' + campusnav.state.indoor.code + '"] select'); s.value = String(l); s.dispatchEvent(new Event('change', { bubbles: true })); })(1)`);
   const p110 = await room('P1-10');
   await ev(`void campusnav.map.jumpTo({ center: [${p110.lon}, ${p110.lat}], zoom: 19.5 })`);
   await idle();
@@ -169,7 +167,7 @@ try {
     return f.length > 0 && f.every((x) => x.properties.level === campusnav.state.level || x.properties.level === 0)
       && JSON.stringify(campusnav.map.getFilter('route-other')).startsWith('["!"'); })()`)); // outdoors (level 0): solid (Phase 2f)
   check('floor strip and floor selector mark used floors', await ev(`[...document.querySelectorAll('#strip button')].map((b) => b.textContent).join('>') === 'L1>L2'
-    && [...document.querySelectorAll('#floor option.used')].map((o) => 'L' + o.value).sort().join() === 'L1,L2'`));
+    && [...document.querySelectorAll('#floorsel .frow[data-code="P"] option.used')].map((o) => 'L' + o.value).sort().join() === 'L1,L2'`));
   check('step list shown', await ev(`document.querySelectorAll('#steps li').length >= 3`), await text('summary'));
   await shot('desktop_route');
   await ev(`document.querySelector('#steps li.floor').click()`);
@@ -197,16 +195,23 @@ try {
   const stackState = () => ev(`(() => { const m = campusnav.map, v = (id) => m.getLayoutProperty(id, 'visibility'), L = campusnav.state.level;
     const eq = (id, op) => JSON.stringify(m.getFilter(id)).includes(op === '!' ? '["!",["==",["get","level"],' + L + ']]' : '["==",["get","level"],' + L + ']');
     return { vis: ['rooms-3d', 'walls-3d', 'walls-3d-other'].every((id) => v(id) === 'visible'), flatOff: v('rooms-fill') === 'none',
-      cur: eq('rooms-3d', '=') && eq('walls-3d', '='), oth: eq('walls-3d-other', '!'), noOtherFill: !m.getLayer('rooms-3d-other'),
+      cur: eq('rooms-3d', '=') && eq('walls-3d', '='), oth: JSON.stringify(m.getFilter('walls-3d-other')).includes('["!",["any",["all",') && eq('walls-3d-other', '='), noOtherFill: !m.getLayer('rooms-3d-other'),
       grey: m.getPaintProperty('walls-3d-other', 'fill-extrusion-opacity') === 0.22 && m.getPaintProperty('rooms-3d', 'fill-extrusion-opacity') === 1,
       baseLevel: JSON.stringify(m.getPaintProperty('rooms-3d', 'fill-extrusion-base')).includes('"*"') }; })()`);
   const s3 = await stackState();
   check('3D on: stacked floors (selected floor full colour; other floors: no room fill, grey walls at opacity 0.22), flat layers off', Object.values(s3).every(Boolean), JSON.stringify(s3));
-  await ev(`void ((l) => { const s = document.getElementById('floor'); s.value = String(l); s.dispatchEvent(new Event('change')); })((window.__lv0 === 2 ? 3 : 2))`);
+  await ev(`void ((l) => { const s = document.querySelector('#floorsel .frow[data-code="' + campusnav.state.indoor.code + '"] select'); s.value = String(l); s.dispatchEvent(new Event('change', { bubbles: true })); })((window.__lv0 === 2 ? 3 : 2))`);
   await sleep(500);
   const s3b = await stackState();
   check('3D on: the rail switch moves the highlighted floor (filters follow the selected level)', await ev(`campusnav.state.level !== window.__lv0`) && s3b.cur && s3b.oth, JSON.stringify(s3b));
-  await ev(`void ((l) => { const s = document.getElementById('floor'); s.value = String(l); s.dispatchEvent(new Event('change')); })(window.__lv0)`);
+  // 2026-12-15: room labels at their floor's height in the stack (L2 / L3: 6.3 / 12.3 m up), a screen offset upwards
+  await ev(`void campusnav.map.jumpTo({ zoom: 19.2 })`); await sleep(500); await idle();
+  const lift = await ev(`(async () => { const rs = await (await fetch('data/search.json')).json(), m = campusnav.map, by = new Map(rs.map((r) => [r.number, r]));
+    const c = m.getCanvas().getBoundingClientRect(), d = [...document.querySelectorAll('.maplibregl-marker.label')].filter((e) => e.getBoundingClientRect().width > 0)
+      .map((e) => { const r = by.get(e.textContent), q = e.getBoundingClientRect(), p = m.project([r.lon, r.lat]); return (q.top + q.height / 2) - (c.top + p.y); });
+    return { n: d.length, level: campusnav.state.level, dy: d.length ? Math.round(d.reduce((a, x) => a + x, 0) / d.length) : null }; })()`);
+  check('3D: room labels of the selected floor drawn at its height in the stack (offset up the screen)', lift.n > 0 && lift.dy < -5, JSON.stringify(lift));
+  await ev(`void ((l) => { const s = document.querySelector('#floorsel .frow[data-code="' + campusnav.state.indoor.code + '"] select'); s.value = String(l); s.dispatchEvent(new Event('change', { bubbles: true })); })(window.__lv0)`);
   await sleep(500);
   await shot('desktop_tilt');
   check('3D: the toggle tilts to 50 deg; maxPitch 75, touch pitch on', await ev(`campusnav.map.getMaxPitch() === 75 && campusnav.map.touchPitch.isEnabled()`));
@@ -706,7 +711,7 @@ try {
       && campusnav.map.getLayoutProperty('walk-net', 'visibility') === 'none'`), await ev('location.search'));
   await shot('p2f_choose_on_map_route');
   await open('?to=P2-28');
-  await ev(`((l) => { const s = document.getElementById('floor'); s.value = String(l); s.dispatchEvent(new Event('change')); })(1)`); // the deep link shows L2; the room is on L1
+  await ev(`((l) => { const s = document.querySelector('#floorsel .frow[data-code="' + campusnav.state.indoor.code + '"] select'); s.value = String(l); s.dispatchEvent(new Event('change', { bubbles: true })); })(1)`); // the deep link shows L2; the room is on L1
   await ev(`(async () => { const b = (await (await fetch('data/levels.json')).json()).bounds; campusnav.map.fitBounds(b, { duration: 0, maxZoom: 19 }); })()`);
   await tilesReady();
   const room110 = await ev(`(async () => (await (await fetch('data/search.json')).json()).find((x) => x.number === 'P1-10'))()`);
@@ -836,14 +841,16 @@ try {
   // ---------- Phase 3a slice 2a (desktop): Kaurna in the City West app, from local plan files (skipped without them) ----------
   if (KAURNA) {
     await open('?campus=CITY_WEST');
-    await waitFor(`!document.getElementById('from-pick').hidden && !!campusnav.state.indoor`, 8000).catch(() => {});
+    await waitFor(`!document.getElementById('from-pick').hidden && campusnav.state.indoors.length > 0`, 8000).catch(() => {});
     const k = await ev(`(() => { const s = campusnav.state, g = campusnav.graph;
-      return { indoor: s.indoor?.code, node0: g.outdoor?.node0, rooms: Object.keys(g.rooms).length, levels: s.indoor?.levels.join(),
-        level: s.level, noteGone: !document.getElementById('note'),
+      return { entered: s.entered.length, indoor: s.indoor?.code ?? null, node0: g.outdoor?.node0, rooms: Object.keys(g.rooms).length,
+        levels: s.indoors.find((i) => i.code === 'K')?.levels.join(), noteGone: !document.getElementById('note'),
+        filter: JSON.stringify(campusnav.map.getFilter('rooms-fill')), rows: document.querySelectorAll('#floorsel .frow').length,
         to: document.getElementById('to-label').textContent,
         marked: (s.bldgData?.features ?? []).filter((f) => f.properties.has_indoor === 'K').length }; })()`);
-    check('Kaurna: City West has its indoor building merged into the walking network, floors L4-L2; campus starts at its lowest floor (L1)',
-      k.indoor === 'K' && k.node0 > 0 && k.rooms > 100 && k.levels === '4,3,2' && k.level === 1 && k.marked === 1, JSON.stringify(k));
+    check('Kaurna: City West has its indoor buildings merged into the walking network (K floors L4-L2); nothing entered at the start (no indoor floors, no floor rows)',
+      k.entered === 0 && k.indoor === null && k.node0 > 0 && k.rooms > 100 && k.levels === '4,3,2' && k.marked === 1
+      && k.filter === '["==",["get","level"],-9999]' && k.rows === 0, JSON.stringify(k));
     check('Kaurna: no demo note on the page (removed everywhere); room hints', k.noteGone && /tap a room/.test(k.to), k.to);
     // 2026-12-14: Sports Science Hub (S, L2) found by its name and by its alias (OSM name)
     const sHits = [];
@@ -863,7 +870,7 @@ try {
         return !(r.right < q.left || r.left > q.right || r.bottom < q.top || r.top > q.bottom); };
       return { bug: u.origin + u.pathname === 'https://github.com/StefaPete/campusnav-feedback/issues/new' && u.searchParams.get('template') === 'bug.yml',
         idea: v.searchParams.get('template') === 'suggestion.yml', campus: u.searchParams.get('campus'),
-        view: app.searchParams.has('at') && app.searchParams.has('z') && app.searchParams.get('level') === String(campusnav.state.level),
+        view: app.searchParams.has('at') && app.searchParams.has('z') && !app.searchParams.has('level') && !app.searchParams.has('enter'),
         version: !!u.searchParams.get('version'), target: a.target === '_blank',
         clear: ![document.getElementById('floorsel'), document.getElementById('tilt'), document.querySelector('.maplibregl-ctrl-bottom-right')].some(hit) }; })()`);
     check('feedback links: prefilled issue forms (campus, view, floor, version), new tab, clear of rail / 3D / zoom',
@@ -876,12 +883,13 @@ try {
     await ev(`document.querySelector('#results li[data-i="0"]').click()`);
     await sleep(1200);
     await tilesReady().catch(() => {});
-    const kv = await ev(`(() => { const rail = [...document.getElementById('floor').options].map((o) => 'L' + o.value).join();
+    const kv = await ev(`(() => { const rail = [...document.querySelectorAll('#floorsel .frow')].map((r) => r.dataset.code + ' '
+        + [...r.querySelectorAll('option')].map((o) => 'L' + o.value).join()).join('|');
       return { zoom: campusnav.map.getZoom(), rail, railShown: !document.getElementById('floorsel').hidden,
         rooms: campusnav.map.queryRenderedFeatures({ layers: ['rooms-fill'] }).length,
         walls: campusnav.map.queryRenderedFeatures({ layers: ['walls-flat'] }).length }; })()`);
-    check('Kaurna: building search "K" (public data: its name) -> Enter building: building view, campus floor rail L14-L0, its rooms and walls drawn',
-      /^(K |Kaurna)/.test(kSearchB.trim()) && kv.zoom >= 17.5 && kv.railShown && kv.rail === RAIL_CW && kv.rooms > 10 && kv.walls > 0,
+    check('Kaurna: building search "K" (public data: its name) -> Enter building: building view, one floor row "K" with its floors L4-L2, its rooms and walls drawn',
+      /^(K |Kaurna)/.test(kSearchB.trim()) && kv.zoom >= 17.5 && kv.railShown && kv.rail === 'K L4,L3,L2' && kv.rooms > 10 && kv.walls > 0,
       `${kSearchB}; ${JSON.stringify(kv)}`);
     await shot('p3a_kaurna_building_view');
     // 2026-12-09 fixes: Enter building from a popup enters THAT building; the floor rail and the floors drawn follow
@@ -902,7 +910,6 @@ try {
       const p = m.project(c); return [p.x, p.y]; })()`);
     // 2026-12-09 redesign: the rail offers the campus's floors (L8-L1, DB reaches L8); Enter opens the building's lowest floor
     for (const [code, range, lowest] of [['DP', 'L1–L2', 1], ['L', 'L1', 1], ['LB', 'L1–L2', 1], ['JS', 'L1–L2, L4–L7', 1], ['DB', 'L3–L8', 3], ['K', 'L2–L4', 2]]) {
-      const rail = RAIL_CW;
       await ev(`void campusnav.map.setPadding({ top: 0, right: 0, bottom: 0, left: 0 })`);
       await bldgClick(code);
       await tilesReady().catch(() => {});
@@ -913,11 +920,13 @@ try {
       await sleep(1200); await tilesReady().catch(() => {});
       const st = await ev(`(() => { const s = campusnav.state, b = s.indoor?.bounds, c = campusnav.visibleCentre();
         const inB = b && c.lng >= b[0][0] - 1e-4 && c.lng <= b[1][0] + 1e-4 && c.lat >= b[0][1] - 1e-4 && c.lat <= b[1][1] + 1e-4;
-        return { indoor: s.indoor?.code, inB, rail: [...document.getElementById('floor').options].map((o) => 'L' + o.value).join(),
-          level: s.level, rooms: campusnav.map.queryRenderedFeatures({ layers: ['rooms-fill'] })
-            .filter((f) => f.properties.bldg === '${code}').length }; })()`);
-      check(`popup Enter building ${code}: enters ${code} (not Kaurna), campus rail L14-L0, its lowest floor L${lowest}, its rooms drawn; popup ${range}`,
-        st.indoor === code && st.inB && st.rail === rail && st.rooms > 0 && st.level === lowest && pop.endsWith(range), `${pop}; ${JSON.stringify(st)}`);
+        const row = document.querySelector('#floorsel .frow[data-code="${code}"]'), q = campusnav.map.queryRenderedFeatures({ layers: ['rooms-fill'] });
+        return { indoor: s.indoor?.code, inB, rail: row ? [...row.querySelectorAll('option')].map((o) => 'L' + o.value).join() : null,
+          own: s.indoors.find((i) => i.code === '${code}').levels.map((l) => 'L' + l).join(), entered: s.entered.map((e) => e.ind.code).join(),
+          level: s.level, rooms: q.filter((f) => f.properties.bldg === '${code}').length,
+          others: q.filter((f) => !s.entered.some((e) => e.ind.code === f.properties.bldg)).length }; })()`);
+      check(`popup Enter building ${code}: enters ${code}, its floor row lists only its floors, its lowest floor L${lowest}, its rooms drawn (none of a building not entered); popup ${range}`,
+        st.indoor === code && st.inB && st.rail === st.own && st.others === 0 && st.rooms > 0 && st.level === lowest && pop.endsWith(range), `${pop}; ${JSON.stringify(st)}`);
     }
     // 2026-12-14 --autofix: a building with > 10 % low-confidence fixes says "Approximate indoor map" in its popup; DB does not
     {
@@ -935,82 +944,142 @@ try {
       await ev(`document.querySelector('.maplibregl-popup-close-button')?.click()`);
     }
     await ev(`void campusnav.map.setPadding({ top: 0, right: 0, bottom: 0, left: 0 })`);
-    // L4: only Kaurna has it: its plan drawn; DP / L / LB / JS no plan, a dark footprint with name and floor range
-    await ev(`void ((l) => { const s = document.getElementById('floor'); s.value = String(l); s.dispatchEvent(new Event('change')); })(4)`);
-    await sleep(300);
+    // 2026-12-15 entered buildings (replace the campus-wide floor and the dark "no such floor" footprints), at 1280 x 800 and 375 x 667
     const panTo = (code, z = 18) => ev(`(() => { const b = campusnav.state.indoors.find((i) => i.code === '${code}').bounds, m = campusnav.map;
-      const c = [(b[0][0] + b[1][0]) / 2, (b[0][1] + b[1][1]) / 2]; m.jumpTo({ center: c, zoom: ${z} });
+      const c = [(b[0][0] + b[1][0]) / 2, (b[0][1] + b[1][1]) / 2]; m.jumpTo({ center: c, zoom: ${z}, pitch: m.getPitch() });
       const v = campusnav.visibleCentre(); m.jumpTo({ center: [2 * c[0] - v.lng, 2 * c[1] - v.lat] }); })()`);
-    const nolevel = () => ev(`(() => { const m = campusnav.map, q = (l) => m.queryRenderedFeatures({ layers: [l] });
-      return { filter: JSON.stringify(m.getFilter('rooms-fill')), dark: [...new Set(q('bldg-nolevel-fill').map((f) => f.properties.has_indoor))].sort().join(),
-        labels: q('bldg-nolevel-label').map((f) => f.properties.indoor_name + ' ' + f.properties.indoor_range).sort(),
-        roomsBy: [...new Set(q('rooms-fill').map((f) => f.properties.bldg))].sort().join(),
-        rail: [...document.getElementById('floor').options].map((o) => 'L' + o.value).join(), level: campusnav.state.level }; })()`);
-    // symbol placement follows a floor switch with a delay (more data, slower): wait until the placed dark labels are this floor's
-    const labelsSettled = () => waitFor(`(() => { const s = campusnav.state, dark = new Set(s.indoors.filter((i) => i.code && !i.levels.includes(s.level)).map((i) => i.code));
-      return campusnav.map.queryRenderedFeatures({ layers: ['bldg-nolevel-label'] }).every((f) => dark.has(f.properties.has_indoor)); })()`, 10000).catch(() => {});
-    await panTo('DP', 17.8);
-    await sleep(600); await tilesReady().catch(() => {});
-    let nl = await nolevel();
-    check('L4 at City West: rooms filter = L4 only; David Pank (L1-L2) no plan, dark footprint labelled "David Pank Building L1–L2"',
-      nl.filter === '["==",["get","level"],4]' && /DP/.test(nl.dark) && !/DP/.test(nl.roomsBy)
-      && nl.labels.some((t) => t === 'David Pank Building L1–L2') && nl.rail === RAIL_CW, JSON.stringify(nl));
-    await shot('p3a_redesign_L4_dp_dark');
-    await panTo('K', 17.8);
-    await sleep(600); await tilesReady().catch(() => {});
-    nl = await nolevel();
-    check('L4 at Kaurna: Kaurna plan drawn (not dark), neighbours without L4 dark', /K/.test(nl.roomsBy) && !/(^|,)K(,|$)/.test(nl.dark), JSON.stringify(nl));
-    // L1: Kaurna (L2-L4) has no L1: dark with "Kaurna Building L2–L4"; the L1 buildings show their plans
-    await ev(`void ((l) => { const s = document.getElementById('floor'); s.value = String(l); s.dispatchEvent(new Event('change')); })(1)`);
-    await sleep(600); await tilesReady().catch(() => {}); await labelsSettled();
-    nl = await nolevel();
-    check('L1 at Kaurna: Kaurna dark "Kaurna Building L2–L4" (its plan starts higher), L1 plans of the others drawn',
-      /(^|,)K(,|$)/.test(nl.dark) && nl.labels.some((t) => t === 'Kaurna Building L2–L4') && !/(^|,)K(,|$)/.test(nl.roomsBy), JSON.stringify(nl));
-    await shot('p3a_redesign_L1_k_dark');
-    // 2026-12-14 floor selector (replaces the rail): a native <select> of the 15 campus floors + up / down steps, top right
-    // below the 3D button, inside the map area (phone: above the 46vh sheet), clear of the zoom controls; list and arrows switch
-    const selState = () => ev(`(() => { const sel = document.getElementById('floor'), g = document.getElementById('floorsel').getBoundingClientRect();
-      const t = document.getElementById('tilt').getBoundingClientRect(), z = document.querySelector('.maplibregl-ctrl-bottom-right').getBoundingClientRect();
-      const up = document.getElementById('floor-up').getBoundingClientRect(), lim = innerWidth <= 700 ? innerHeight * 0.54 : innerHeight;
-      const ov = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
-      return { n: sel.options.length, value: sel.value, level: campusnav.state.level, shown: !document.getElementById('floorsel').hidden && g.width > 0,
-        closed: sel.options[sel.selectedIndex]?.textContent, below3d: g.top >= t.bottom + 4, inMap: g.bottom <= lim && g.right <= innerWidth,
-        clear: !ov(g, z), a11y: sel.getAttribute('aria-label') === 'Floor' && !!document.getElementById('floor-up').getAttribute('aria-label'),
-        target: Math.min(g.height, up.width, up.height), out: sel.querySelectorAll('option.out').length }; })()`);
-    const lvl0 = await ev('campusnav.state.level');
+    const ent = () => ev(`(() => { const s = campusnav.state, m = campusnav.map, q = (l) => m.queryRenderedFeatures({ layers: [l] });
+      const rows = [...document.querySelectorAll('#floorsel .frow')], t = document.getElementById('toast');
+      const codes = s.entered.map((e) => e.ind.code), labs = [...document.querySelectorAll('.maplibregl-marker.label')].map((e) => e.textContent);
+      return { entered: s.entered.map((e) => e.ind.code + ':L' + e.level).join(), rows: rows.map((r) => r.dataset.code + ':L' + r.querySelector('select').value).join(),
+        opts: Object.fromEntries(rows.map((r) => [r.dataset.code, [...r.querySelectorAll('option')].map((o) => o.value).join()])),
+        own: Object.fromEntries(s.entered.map((e) => [e.ind.code, e.ind.levels.join()])),
+        lvBy: [...new Set(['rooms-fill', 'walls-flat'].flatMap(q).map((f) => (f.properties.bldg ?? 'P') + ':L' + f.properties.level))].sort().join(),
+        out: [...new Set(q('campus-bldg-indoor-out').map((f) => f.properties.has_indoor))].sort().join(),
+        labels: labs.length, labelsOk: labs.every((x) => codes.some((c) => x.startsWith(c))),
+        toast: t.hidden ? '' : t.textContent, shown: !document.getElementById('floorsel').hidden, url: new URLSearchParams(location.search).get('enter') }; })()`);
+    const enterBy = async (code) => { // building search by its indoor name -> enters it
+      await ev(`(() => { const q = document.getElementById('q'); q.value = campusnav.state.indoors.find((i) => i.code === '${code}').name;
+        q.dispatchEvent(new Event('input')); document.querySelector('#results li.bldg')?.click(); })()`);
+      await sleep(1000); await tilesReady().catch(() => {});
+    };
+    const rowSet = (code, l) => ev(`void ((l) => { const s = document.querySelector('#floorsel .frow[data-code="${code}"] select');
+      s.value = String(l); s.dispatchEvent(new Event('change', { bubbles: true })); })(${l})`);
+    // floors drawn in view: this one, and nothing but the entered floors (JS and DB are neighbours)
+    const only = (lvBy, want) => lvBy.split(',').includes(want) && lvBy.split(',').every((x) => ['JS:L4', 'DB:L6'].includes(x));
+    const settle = async () => { await sleep(500); await tilesReady().catch(() => {}); };
     for (const [vw, vh, mob] of [[1280, 800, false], [375, 667, true]]) {
+      const tag = `${vw} x ${vh}`;
       await send('Emulation.setDeviceMetricsOverride', { width: vw, height: vh, deviceScaleFactor: 1, mobile: mob });
-      await sleep(600);
-      await ev(`void campusnav.map.jumpTo({ zoom: 18 })`); await sleep(500);
-      const f = await selState();
-      await ev(`((l) => { const s = document.getElementById('floor'); s.value = String(l); s.dispatchEvent(new Event('change')); })(0)`);
+      await open('?campus=CITY_WEST');
+      await waitFor('campusnav.state.indoors.length > 0', 8000).catch(() => {});
+      await panTo('JS'); await settle();
+      const e0 = await ent();
+      await ev(`document.getElementById('tilt').click()`); await sleep(900); await panTo('JS', 19); await settle();
+      const e0t = await ev(`(() => { const m = campusnav.map; return ['rooms-fill', 'walls-flat', 'rooms-3d', 'walls-3d', 'walls-3d-other']
+        .map((l) => m.queryRenderedFeatures({ layers: [l] }).length).join(); })()`);
+      await ev(`document.getElementById('tilt').click()`); await sleep(900);
+      check(`entered ${tag}: nothing entered -> no indoor floors (2D, 3D at z19), no floor rows, JS as an extrusion; modelled popups kept`,
+        e0.entered === '' && e0.lvBy === '' && e0t === '0,0,0,0,0' && e0.rows === '' && !e0.shown && /JS/.test(e0.out) && e0.labels === 0,
+        `${JSON.stringify(e0)}; 3D ${e0t}`);
+      await enterBy('JS'); await panTo('JS'); await settle();
+      const e1 = await ent();
+      check(`entered ${tag}: enter JS -> JS floors only (L1), one row "JS" whose dropdown lists only JS's floors; room labels of JS only`,
+        e1.entered === 'JS:L1' && e1.rows === 'JS:L1' && e1.opts.JS === e1.own.JS && e1.lvBy === 'JS:L1' && e1.shown && e1.labelsOk
+        && e1.url === 'JS:L1', JSON.stringify(e1));
+      if (!mob) await shot('entered_js');
+      await enterBy('DB');
+      await rowSet('DB', 6); await rowSet('JS', 4);
+      await panTo('JS'); await settle();
+      const e2a = await ent();
+      await panTo('DB'); await settle();
+      const e2 = await ent();
+      check(`entered ${tag}: enter DB -> two rows, a different floor each (JS L4 drawn at JS, DB L6 at DB, no other floor), each dropdown its own floors`,
+        e2.entered === 'JS:L4,DB:L6' && e2.rows === 'JS:L4,DB:L6' && only(e2a.lvBy, 'JS:L4') && only(e2.lvBy, 'DB:L6') && e2.opts.DB === e2.own.DB
+        && e2.opts.JS === e2.own.JS && e2.labelsOk && e2.url === 'JS:L4,DB:L6', JSON.stringify([e2a.lvBy, e2]));
+      if (!mob) await shot('entered_js_db');
+      await ev(`document.querySelector('#floorsel .frow[data-code="DB"] .up').click()`); await sleep(200);
+      await ev(`document.querySelector('#floorsel .frow[data-code="DB"] .down').click()`); await ev(`document.querySelector('#floorsel .frow[data-code="DB"] .down').click()`);
       await sleep(200);
-      const viaList = await ev('campusnav.state.level');
-      await ev(`document.getElementById('floor-up').click()`); await sleep(200);
-      const up1 = await ev('campusnav.state.level');
-      await ev(`document.getElementById('floor-up').click()`); await sleep(200);
-      await ev(`document.getElementById('floor-down').click()`); await sleep(200);
-      const f2 = await selState();
-      check(`floor selector ${vw} x ${vh}: dropdown with the 15 campus floors (closed: "L<n>"), below the 3D button, in the map area, `
-        + `clear of the zoom controls, labelled, touch target ${mob ? '>= 44' : '>= 34'} px; list and up / down arrows change the floor`,
-        f.n === 15 && f.shown && /^L\d+$/.test(f.closed) && f.value === String(f.level) && f.below3d && f.inMap && f.clear && f.a11y
-          && f.target >= (mob ? 44 : 34) && viaList === 0 && up1 === 1 && f2.level === 1 && f2.value === '1',
-        JSON.stringify({ f, viaList, up1, f2 }));
+      const e2b = await ent();
+      check(`entered ${tag}: up / down step that building's floors only (DB L6 -> L7 -> L5; JS stays L4)`, e2b.rows === 'JS:L4,DB:L5', JSON.stringify(e2b));
+      // floor rows: top right below the 3D button, in the map area (phone: above the sheet), clear of the zoom controls, labelled, touch targets
+      const lay = await ev(`(() => { const g = document.getElementById('floorsel').getBoundingClientRect(), rows = [...document.querySelectorAll('#floorsel .frow')];
+        const t = document.getElementById('tilt').getBoundingClientRect(), z = document.querySelector('.maplibregl-ctrl-bottom-right').getBoundingClientRect();
+        const lim = innerWidth <= 700 ? document.getElementById('panel').getBoundingClientRect().top : innerHeight;
+        const ov = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+        const btn = rows.flatMap((r) => [...r.querySelectorAll('button, select')].map((x) => x.getBoundingClientRect()));
+        return { below3d: g.top >= t.bottom + 4, inMap: g.bottom <= lim && g.right <= innerWidth && g.left >= 0, clear: !ov(g, z),
+          stacked: rows.length === 2 && rows[1].getBoundingClientRect().top >= rows[0].getBoundingClientRect().bottom,
+          a11y: rows.every((r) => /^Floor of /.test(r.querySelector('select').getAttribute('aria-label')) && /^Leave /.test(r.querySelector('.fx').getAttribute('aria-label'))),
+          target: Math.round(Math.min(...btn.map((r) => Math.min(r.width, r.height)))) }; })()`);
+      check(`entered ${tag}: rows below the 3D button, in the map area, clear of the zoom controls, stacked, labelled, touch targets ${mob ? '>= 44' : '>= 34'} px`,
+        lay.below3d && lay.inMap && lay.clear && lay.stacked && lay.a11y && lay.target >= (mob ? 44 : 34), JSON.stringify(lay));
+      if (mob) await shot('entered_rows_375');
+      await enterBy('K'); await panTo('JS'); await settle();
+      const e3 = await ent();
+      check(`entered ${tag}: enter K (a third) -> JS (entered first) replaced, toast "Left Jeffrey Smart Building", JS floors gone`,
+        e3.entered === 'DB:L5,K:L2' && e3.rows === 'DB:L5,K:L2' && /^Left Jeffrey Smart/.test(e3.toast) && !/JS/.test(e3.lvBy) && /JS/.test(e3.out),
+        JSON.stringify(e3));
+      await ev(`document.querySelector('#floorsel .frow[data-code="K"] .fx').click()`);
+      await panTo('K'); await settle();
+      const e4 = await ent();
+      check(`entered ${tag}: x on K -> K floors gone, its row removed (DB stays)`, e4.entered === 'DB:L5' && e4.rows === 'DB:L5' && !/K:/.test(e4.lvBy)
+        && /(^|,)K(,|$)/.test(e4.out), JSON.stringify(e4));
+      // a route from a K room to a DB room enters both; its stair / lift step switches DB's dropdown; clearing keeps them entered
+      await open('?campus=CITY_WEST&from=K2-08&to=DB5-11');
+      await waitFor('campusnav.state.result !== null', 8000).catch(() => {});
+      const r0 = await ent();
+      const stepLv = await ev(`(() => { const li = [...document.querySelectorAll('#steps li')].find((l) => /^Take the .* to L5/.test(l.textContent));
+        li?.click(); return [Number(li?.dataset.level), li?.dataset.bldg]; })()`);
+      await sleep(300);
+      const r1 = await ent();
+      await ev(`document.getElementById('from-clear').click()`); await ev(`document.getElementById('to-clear').click()`); await sleep(300);
+      const r2 = await ent();
+      check(`entered ${tag}: route K2-08 -> DB5-11 enters K and DB; the step "Take the .. to L5" switches DB's dropdown to L5; clearing keeps both`,
+        /^K:L2,DB:L\d$/.test(r0.entered) && stepLv[0] === 5 && stepLv[1] === 'DB' && /DB:L5/.test(r1.rows) && r2.entered === r1.entered,
+        JSON.stringify({ r0: r0.entered, stepLv, r1: r1.rows, r2: r2.entered }));
+      // deep link
+      await open('?campus=CITY_WEST&enter=JS:L4,DB:L6');
+      await waitFor('campusnav.state.entered.length === 2', 8000).catch(() => {});
+      await panTo('DB'); await settle();
+      const d1 = await ent();
+      check(`entered ${tag}: deep link ?enter=JS:L4,DB:L6 -> both entered at those floors (DB L6 drawn), URL kept`,
+        d1.entered === 'JS:L4,DB:L6' && d1.rows === 'JS:L4,DB:L6' && only(d1.lvBy, 'DB:L6') && d1.url === 'JS:L4,DB:L6', JSON.stringify(d1));
     }
-    check('floor selector: floors without a modelled building in view greyed; open list names the count',
-      await ev(`(() => { const s = document.getElementById('floor'); s.dispatchEvent(new Event('focus'));
-        const t = [...s.options].map((o) => o.textContent); s.dispatchEvent(new Event('blur'));
-        return s.querySelectorAll('option.out').length > 0 && t.some((x) => /building/.test(x)) && t.some((x) => /none in view/.test(x))
-          && /^L\\d+$/.test(s.options[s.selectedIndex].textContent); })()`));
     await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
     await sleep(400);
-    await ev(`void ((l) => { const s = document.getElementById('floor'); s.value = String(l); s.dispatchEvent(new Event('change')); })(${lvl0})`);
-    await sleep(300);
-    await ev(`void ((l) => { const s = document.getElementById('floor'); s.value = String(l); s.dispatchEvent(new Event('change')); })(2)`);
+    // old ?level= links: with a room, its building at that floor; without, ignored
+    await open('?campus=CITY_WEST&to=K3-01&level=4');
+    await waitFor('campusnav.state.entered.length > 0', 8000).catch(() => {});
+    const lv1 = await ent();
+    await open('?campus=CITY_WEST&level=4');
+    await waitFor('campusnav.state.indoors.length > 0', 8000).catch(() => {});
+    const lv2 = await ent();
+    check('old ?level= links: with a room -> its building at that floor (K L4); without one -> ignored (nothing entered)',
+      lv1.entered === 'K:L4' && lv2.entered === '', JSON.stringify([lv1.entered, lv2.entered]));
+    // 2026-12-15 AU shown as "101 Currie" (index.json name, aliases "101 Currie Street" and "AU")
+    const auHits = {};
+    for (const q of ['101 Currie', '101 Currie Street', 'AU']) {
+      auHits[q] = await ev(`(() => { const i = document.getElementById('q'); i.value = ${JSON.stringify(q)}; i.dispatchEvent(new Event('input'));
+        const li = document.querySelector('#results li'); return li ? [li.className, li.innerText.replace(/\\s+/g, ' ').trim()] : null; })()`);
+    }
+    await ev(`(() => { const i = document.getElementById('q'); i.value = ''; i.dispatchEvent(new Event('input')); })()`);
+    await bldgClick('AU'); await tilesReady().catch(() => {});
+    { const pt = await bldgPick('AU'); if (pt) await click(pt); }
+    const auPop = await ev(`document.querySelector('.bcard h3')?.textContent ?? null`);
+    const auLabel = await ev(`campusnav.state.bldgData.features.find((f) => f.properties.has_indoor === 'AU')?.properties.indoor_name`);
+    check('AU: search "101 Currie", "101 Currie Street" and "AU" find the building first; popup and map label show "101 Currie"',
+      Object.values(auHits).every((h) => h?.[0] === 'bldg' && /101 Currie/.test(h[1])) && auPop === '101 Currie' && auLabel === '101 Currie',
+      JSON.stringify({ auHits, auPop, auLabel }));
+    await shot('au_101_currie_popup');
+    await ev(`document.querySelector('.maplibregl-popup-close-button')?.click()`);
+    await open('?campus=CITY_WEST');
+    await waitFor('campusnav.state.indoors.length > 0', 8000).catch(() => {});
     // 2026-12-14 building labels by zoom (City West, densest): codes below the name zoom, full names above; no two placed
     // label boxes intersect (MapLibre collision grid: the boxes of the building label layers), at 1280 x 800 and 375 x 667
     const labelState = (z) => ev(`(async () => { const m = campusnav.map, c = m.getCenter();
-      const ours = ['campus-bldg-label', 'campus-bldg-indoor-label', 'bldg-nolevel-label'];
+      const ours = ['campus-bldg-label', 'campus-bldg-indoor-label', 'campus-bldg-indoor-label-out'];
       const pl = m.style.placement, g = pl.collisionIndex.grid, b = [];
       g.boxKeys.forEach((k, i) => { const q = pl.retainedQueryData[k.bucketInstanceId];
         const ids = q?.featureIndex?.bucketLayerIDs?.[q.bucketIndex] ?? [];
@@ -1098,7 +1167,7 @@ try {
       JSON.stringify({ thr, thrApp }));
     if (thr) {
       await open('?campus=CITY_WEST');
-      await waitFor(`!document.getElementById('from-pick').hidden && !!campusnav.state.indoor`, 8000).catch(() => {});
+      await waitFor(`!document.getElementById('from-pick').hidden && campusnav.state.indoors.length > 0`, 8000).catch(() => {});
     }
     // a route from outside (the walk point of the entry with steps) to a room on L4: deep link with ?campus=
     const kFrom = await ev(`(async () => { const kg = await (await fetch('data/campus/CITY_WEST/indoor/K_graph.json')).json();
@@ -1186,7 +1255,7 @@ try {
       li?.click(); return Number(li?.dataset.level); })()`);
     await sleep(300);
     check('route step "Take the lift from .. to L8" switches the floor selector to L8', stepLv === 8
-      && await ev(`campusnav.state.level === 8 && document.getElementById('floor').value === '8'`));
+      && await ev(`campusnav.state.level === 8 && document.querySelector('#floorsel .frow[data-code="DB"] select')?.value === '8'`));
     // clearing From and To removes every route layer: lines, 3D strips, ends, profile marker, steps, profile
     for (const tilt of [false, true]) {
       await open('?campus=CITY_WEST&from=K2-08&to=DB8-01&stepfree=1');
@@ -1203,7 +1272,7 @@ try {
     }
     // the room links: a Kaurna room link with ?campus= opens City West
     await open('?campus=CITY_WEST&to=K3-01');
-    await waitFor('!!campusnav.state.indoor', 8000).catch(() => {});
+    await waitFor('campusnav.state.indoors.length > 0', 8000).catch(() => {});
     check('Kaurna room link ?campus=CITY_WEST&to=<room> opens City West with that room', await ev(`campusnav.state.campus === 'CITY_WEST'
       && campusnav.state.to?.id === 'K3-01' && campusnav.state.level === 3`));
     // Pages variant (no local files): City West outdoor only, no note, no rooms

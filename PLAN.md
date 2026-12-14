@@ -1519,3 +1519,18 @@ Batch 1 (AU EH HB PH BH): AU L2 regularised (33 rooms incl. AU2-10 and AU2-30 as
 Decided without asking (batch 2): door gaps are sills for the faces (the model's walls are double lines with every door left open: without sills no room closes); the model has no front walls for many rooms (AU2-08..11), so the squared fallback is fully rectilinear (each edge run to its axis, IoU >= 0.8 with the model polygon), the 0.3 m tolerance is the simplification; small overlaps (<= 1 m2 and <= 5 %) are resolved by clipping the smaller regularised room or trimming a kept room's jagged edge, larger ones keep the room; the printed area is the area reference where the model has one; outline holes < 20 m2 are gaps between model rooms (filled); DB, Y and BE (published before autofix) are left for a later batch; recomputed circulation is simplified by 0.05 m and the wall bodies cut out of it use a 2-segment round buffer (HB_rooms.geojson was 5.3 MB with full round caps, now 1.6 MB; flat caps cut AU L2 corridors off), the first batch-1 try stopped at the safety check (files > 5 MB), nothing committed.
 Batch 2 of the regularisation (CS RR WL EM): CS 78 regularised / 31 kept (L2 reverted for (c)), RR 16 / 9, WL 155 / 41 (L2 reverted for (c)), EM 97 / 45; levels, room ids, entrances and search unchanged, union shift <= 0.13 m; gates pass. Not regularised: plan builds (ER, K, DP, L, LB, JS, S: their rooms are the plan's partition, their walls the room boundaries; convert skips them; ER's first try lost its outer circulation strip); LS held back (the current autofix adds LS2-U24 / U25 to the round-2 publish without regularisation too: an unreviewed autofix change, not published).
 Batch 3 of the regularisation (DB BE): DB 104 regularised / 45 kept (its first command, import_models DB), BE 17 / 6 (autofix); levels, room ids, entrances and search unchanged, union shift <= 0.17 m; gates pass. Y left as published: its command (Y --fit --partial --fp AU:Y --infer) no longer passes the gate (route check: no route to Y0-U01), with or without regularisation.
+
+### Entered buildings and AU "101 Currie" (2026-12-15)
+AU (101 Currie Street, L0-L3) is shown as "101 Currie" (map label, popup, search, route steps, index.json name; code AU kept), search aliases
+"101 Currie Street" and "AU" (index.json `alias`); scripts/plans/import_models.py NAMES keeps both on every re-export. Exact alias matches
+rank first in search. No other live building has a missing or code-only name.
+Entered buildings replace the campus-wide floor selector and the dark "no such floor" footprints: nothing entered -> no indoor floors in
+2D or 3D at any zoom; modelled buildings stay extrusions with name, "indoor map" line and popup ("Enter building"). Enter building,
+choosing a room in search, From / To in a modelled building and route ends enter it (at most 2; a third replaces the one entered
+first, toast "Left <name>"); each entered building shows its own floor (2D) or its stacked floors with that one highlighted (3D).
+Floor selector: one row per entered building "<code> [L4 v] [up][down] [x]", its own floors only, x leaves it; stacked on phones
+(44 px targets). Routes: start and destination buildings entered at the first floor the route uses in each; route steps and the
+floor strip switch that building's floor; a building the route only passes through shows its route line only; clearing the route
+keeps the buildings entered. Deep links ?enter=JS:L4,DB:L6 (the URL follows; old ?level= links enter the link's room's building at
+that floor, else ignored). Room labels only for entered buildings; in 3D each label sits at its floor's height in the stack (screen
+offset; markers have no altitude). Mawson Lakes opens with P entered (its start view).
