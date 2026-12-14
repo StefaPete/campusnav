@@ -678,6 +678,49 @@ def infer_entrances(m, outdoor, maxn=3, spacing=8.0):
     return out
 
 
+def infer_connectors(m, tol=3.0):
+    """Inferred connectors: rooms of category stair (or lift) on consecutive levels whose centroids lie within `tol` m (after the
+    fit) -> a stair (lift) edge between stop nodes inside them, unless the model already joins those two levels there. Lifts
+    are step-free, stairs not. Returns [{kind, a: room, b: room, levels}] (flag: inferred)."""
+    from pyproj import Transformer
+    to_m = Transformer.from_crs(4326, 7854, always_xy=True)
+    rooms = []
+    for f in m["rooms"]["features"]:
+        pr = f["properties"]
+        if pr.get("category") in ("stair", "lift") and whole(pr["level"]):
+            g = shapely.make_valid(shapely.transform(shape(f["geometry"]), lambda c: np.c_[to_m.transform(c[:, 0], c[:, 1])]))
+            rooms.append((int(pr["level"]), pr["category"], pr.get("room_id") or "", g, f))
+    nodes = {n["i"]: n for n in m["graph"]["nodes"]}
+    have = set()  # (kind, lower level, rounded position) of the model's own connectors
+    for e in m["graph"]["edges"]:
+        if e["kind"] in ("stair", "lift") and e["a"] in nodes and e["b"] in nodes:
+            a, b = nodes[e["a"]], nodes[e["b"]]
+            if whole(a["level"]) and whole(b["level"]):
+                p = shapely.Point(*to_m.transform(a["lon"], a["lat"]))
+                have.add((e["kind"], min(int(a["level"]), int(b["level"])), p))
+    lvls = sorted({r[0] for r in rooms} | {int(l["level"]) for l in m["index"]["levels"] if whole(l["level"])})
+    nxt, out = max(nodes) + 1, []
+    for lo, hi in zip(lvls, lvls[1:]):
+        for la, ka, ra, ga, fa in (r for r in rooms if r[0] == lo):
+            for lb, kb, rb, gb, fb in (r for r in rooms if r[0] == hi and r[1] == ka):
+                if ga.centroid.distance(gb.centroid) > tol:
+                    continue
+                if any(k == ka and l == lo and q.distance(ga.centroid) <= tol + 2 for k, l, q in have):
+                    continue
+                ids = []
+                for lv, rid, g in ((lo, ra, ga), (hi, rb, gb)):
+                    q = g.representative_point()
+                    lon, lat = Transformer.from_crs(7854, 4326, always_xy=True).transform(q.x, q.y)
+                    m["graph"]["nodes"].append({"i": nxt, "level": str(lv), "z": 0, "lon": lon, "lat": lat, "kind": "room",
+                                                "entrance": False, "steps": False, "room": f"{lv}:{rid}", "inferred": True})
+                    ids.append(nxt)
+                    nxt += 1
+                m["graph"]["edges"].append({"a": ids[0], "b": ids[1], "dist": 0.0, "kind": ka, "step_free": ka == "lift", "inferred": True})
+                have.add((ka, lo, ga.centroid))
+                out.append({"kind": ka, "a": ra, "b": rb, "levels": [lo, hi]})
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("code")
@@ -698,6 +741,7 @@ def main():
     outdoor = json.loads(OUTDOOR.read_text(encoding="utf-8")) if OUTDOOR.exists() else None
     ents_inf = infer_entrances(m, outdoor) if args.infer_entrances and not m["summary"]["entrances"] else []
     res = gate(m["qa"], m["summary"]["entrances"])
+    conns_inf = infer_connectors(m) if args.infer else []
     g, r, w, e, st = convert(args.code, name, m, outdoor)
     inferred = []
     if args.infer:
@@ -725,6 +769,8 @@ def main():
             res[str(lv)].append(f"(c) rebuilt graph: {ms} not reachable, {mf} not step-free of {n_} ({', '.join(ids[:6])})")
     if ents_inf:
         g["inferred_entrances"] = ents_inf
+    if conns_inf:
+        g["inferred_connectors"] = conns_inf
     if args.fit:
         ok = fitinfo and ((fitinfo["inside"] >= 0.95 and fitinfo["edge_within_1m"] >= 0.25) if args.partial
                           else fitinfo["iou"] >= 0.85 and fitinfo["median_m"] <= 1.0)
@@ -739,6 +785,7 @@ def main():
     L = [f"# {args.code} {name}: model import (Phase 3a slice 3)", "",
          f"Model: {len(m['qa'])} levels, {m['summary']['rooms']} rooms, {m['summary']['entrances']} entrances, fit IoU {m['summary'].get('iou')}.",
          f"Georeference: {fitinfo}" if fitinfo else "Georeference: not checked",
+         f"Inferred connectors (stair / lift rooms on consecutive levels, centroids within 3 m): {conns_inf}" if conns_inf else "Connectors: from the model",
          f"Inferred entrances (approximate, step-free access unknown): {ents_inf}" if ents_inf else "Entrances: from the model",
          f"Inferred doors (flag: inferred; longest shared edge with circulation, else the largest reachable tier-1 neighbour): {len(inferred)}"
          + (" - " + "; ".join(f"{d['room_id']} -> {d['to']}" for d in inferred) if inferred else ""),
