@@ -905,9 +905,9 @@ try {
     await sleep(200);
     const fbAgain = await ev(`({ renders: window.__fb.renders, open: document.getElementById('feedback').open })`);
     await ev(`document.getElementById('fb-close').click()`);
-    check('feedback form: opens in-app, Turnstile rendered once (sitekey, action campusnav_feedback), hidden campus / app link (view, no level / enter at the start) / version, View all feedback link, no Turnstile script at start',
+    check('feedback form: opens in-app, Turnstile rendered once (page sitekey; local run renders the test sitekey; action campusnav_feedback), hidden campus / app link (view, no level / enter at the start) / version, View all feedback link, no Turnstile script at start',
       fbStart && fbOpen.open && fbOpen.renders === 1 && fbOpen.cls && fbOpen.sitekey === '0x4AAAAAAGu02BjZLow6LsqT' && fbOpen.action === 'campusnav_feedback'
-        && fbOpen.opts?.sitekey === fbOpen.sitekey && fbOpen.opts?.action === 'campusnav_feedback' && fbOpen.campus.startsWith('Adelaide City Campus West')
+        && fbOpen.opts?.sitekey === '1x00000000000000000000AA' && fbOpen.opts?.action === 'campusnav_feedback' && fbOpen.campus.startsWith('Adelaide City Campus West')
         && /[?&]at=/.test(fbOpen.app) && !/[?&]level=/.test(fbOpen.app) && !/[?&]enter=/.test(fbOpen.app) && !!fbOpen.version && fbOpen.all === 'https://stefapete.github.io/campusnav-feedback/'
         && fbAgain.renders === 1 && fbAgain.open, JSON.stringify({ fbStart, fbOpen, fbAgain }));
     check('feedback form: too-short description not sent; submit posts type / description / token / campus / app link / version to the Worker, success message, widget reset by id',

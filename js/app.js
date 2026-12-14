@@ -18,8 +18,12 @@ import { search, findRoom } from './search.js';
 
 const ROUTE = '#d4007a';
 export const APP_VERSION = '2026-12-14'; // shown in feedback reports
-const FEEDBACK_ENDPOINT = 'https://campusnav-feedback.WORKERS_SUBDOMAIN.workers.dev/feedback'; // Worker (StefaPete/campusnav-feedback/worker)
+const FEEDBACK_ENDPOINT = 'https://campusnav-feedback.speters-tum.workers.dev/feedback'; // Worker (StefaPete/campusnav-feedback/worker)
 const TURNSTILE_JS = 'https://challenges.cloudflare.com/turnstile/v0/api.js';
+// local runs never use the real widget (its hostnames: stefapete.github.io only): Cloudflare's public always-pass test sitekey
+// (pair it with the test secret 1x0000000000000000000000000000000AA in a local Worker's .dev.vars)
+const TURNSTILE_TEST_SITEKEY = '1x00000000000000000000AA';
+const LOCAL_HOST = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
 const CATEGORY_COLOURS = {
   office: '#a9c8ec', teaching: '#f6c86b', lab: '#cdb8ea', meeting: '#a9d9a0',
   circulation: '#e4e4e2', toilet: '#86d0c9', stair: '#e98b8b', lift: '#e98b8b',
@@ -1399,7 +1403,7 @@ async function openFeedback() {
     await loadTurnstile();
     const box = $('fb-turnstile');
     if (tsWidget === null) {
-      tsWidget = window.turnstile.render(box, { sitekey: box.dataset.sitekey, action: box.dataset.action });
+      tsWidget = window.turnstile.render(box, { sitekey: LOCAL_HOST ? TURNSTILE_TEST_SITEKEY : box.dataset.sitekey, action: box.dataset.action });
     }
   } catch {
     fbStatus('The spam check could not load. Please try again later.', 'err');
