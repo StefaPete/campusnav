@@ -438,6 +438,7 @@ try {
     await open(`?campus=${id}`);
     const waite = id === 'WAITE';
     if (waite) await ev(`document.getElementById('contours').click()`);
+    await waitFor(`campusnav.state.campus === '${id}' && !!campusnav.state.campusData`, 60000); // campus data (City West: all indoor files) can finish after the tiles
     await tilesReady();
     check(`campus ${id}: switcher, basemap, hillshade, ${waite ? 'Contours button and contours' : 'no Contours button, no contours'}`,
       await ev(`(() => { const m = campusnav.map, b = document.getElementById('contours');
