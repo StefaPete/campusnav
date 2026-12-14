@@ -898,7 +898,7 @@ try {
         if (m.queryRenderedFeatures([p.x, p.y]).some((x) => x.properties.has_indoor === '${code}')) return [p.x, p.y]; }
       const p = m.project(c); return [p.x, p.y]; })()`);
     // 2026-12-09 redesign: the rail offers the campus's floors (L8-L1, DB reaches L8); Enter opens the building's lowest floor
-    for (const [code, range, lowest] of [['DP', 'L1–L2', 1], ['L', 'L1', 1], ['LB', 'L1–L2', 1], ['JS', 'L1–L7', 1], ['DB', 'L3–L8', 3], ['K', 'L2–L4', 2]]) {
+    for (const [code, range, lowest] of [['DP', 'L1–L2', 1], ['L', 'L1', 1], ['LB', 'L1–L2', 1], ['JS', 'L1–L2, L4–L7', 1], ['DB', 'L3–L8', 3], ['K', 'L2–L4', 2]]) {
       const rail = RAIL_CW;
       await ev(`void campusnav.map.setPadding({ top: 0, right: 0, bottom: 0, left: 0 })`);
       await bldgClick(code);

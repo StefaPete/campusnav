@@ -175,7 +175,12 @@ const campusLevels = () => {
   return [...set].sort((a, b) => b - a);
 };
 const noLevelCodes = () => (state.indoors ?? []).filter((i) => i.code && i !== INDOOR_P && !i.levels.includes(state.level)).map((i) => i.code);
-const levelRange = (ind) => { const lo = Math.min(...ind.levels), hi = Math.max(...ind.levels); return lo === hi ? `L${lo}` : `L${lo}–L${hi}`; };
+// a building's floors as ranges; a dropped (missing) floor shows as a gap: "L2–L3, L5–L6" (2026-12-14)
+const levelRange = (ind) => {
+  const ls = [...ind.levels].sort((a, b) => a - b), out = [];
+  for (const l of ls) { const r = out[out.length - 1]; if (r && l === r[1] + 1) r[1] = l; else out.push([l, l]); }
+  return out.map(([a, b]) => (a === b ? `L${a}` : `L${a}–L${b}`)).join(', ');
+};
 
 map.on('load', () => {
   // app layers go under the basemap labels; building labels, route ends and the blue dot above them
@@ -594,8 +599,7 @@ function floorsText(p) {
   if (p.has_indoor) {
     const ind = state.indoors.find((i) => i.code === p.has_indoor) ?? state.indoor;
     if (!ind || ind === INDOOR_P) return `${LEVELS.length} floors (indoor map)`;
-    const lo = Math.min(...ind.levels), hi = Math.max(...ind.levels);
-    return `Indoor map: ${ind.name ? `${ind.name}, ` : ''}${lo === hi ? `L${lo}` : `L${lo}–L${hi}`}`;
+    return `Indoor map: ${ind.name ? `${ind.name}, ` : ''}${levelRange(ind)}`;
   }
   if (isPublic(p)) return p.floors > 0 ? `${p.floors} floor${p.floors > 1 ? 's' : ''} · estimated`
     : `Floors unknown · drawn as ${DEFAULT_FLOORS} floors, estimated`;

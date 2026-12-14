@@ -287,22 +287,39 @@ def autofit(m, code, log):
                     shape_ok = ((res["inside"] >= 0.90 and (named or res["edge_within_1m"] >= 0.25)) if contain else res["iou"] >= 0.70)
                     ok = shape_ok and street <= 5 and over <= 0.1
                     ok = ok and (not strict or (a["dx"] ** 2 + a["dy"] ** 2) ** 0.5 <= 50)
-                    if named and (top is None or key > top[0]):
+                    if top is None or key > top[0]:  # best try per footprint (diagnostics)
                         top = (key, {"label": r["label"], "contain": contain, "scale": s, "level": lv, "iou": res.get("iou"),
                                      "inside": res.get("inside"), "edge": res.get("edge_within_1m"), "street_m": round(street, 1),
                                      "over": round(over, 3), "shift_m": round((a["dx"] ** 2 + a["dy"] ** 2) ** 0.5, 1)})
                     if ok and (best is None or key > best["key"]):
                         best = {"key": key, "res": res, "a": a, "scale": s, "o": o, "level": lv, "label": r["label"], "g": g,
                                 "street_m": round(street, 1), "over_modelled": round(over, 3), "contain": contain}
-            if top:
+            if top and not strict:
                 diag.append(top[1])
-                print("name-match candidate:", top[1])
+                print("fit candidate:", top[1])
         return best
 
-    best, how = tries(mine, False), "code match, IoU"
-    if best is None and len(mine):
-        best, how = tries(mine, True), "code match, containment"
-    named = name_matches(fps, m["index"].get("name") or "", code)
+    if code in FP_POINTS:  # the user's point: the footprint containing it, else the nearest within 20 m (2026-12-14); nothing else
+        lat, lon = FP_POINTS[code]
+        P = shapely.Point(*TO_M.transform(lon, lat))
+        at = fps[fps.contains(P)]
+        if not len(at):
+            d = fps.distance(P)
+            at = fps[d == d.min()] if d.min() <= 20 else fps.iloc[0:0]
+        print("footprints at the point:", list(at.label), [round(g.area) for g in at.geometry])
+        best, how = tries(at, False, named=True), "footprint at the given point, IoU"
+        if best is None:
+            best, how = tries(at, True, named=True), "footprint at the given point, containment"
+        if best is None:
+            why = f"footprint at the given point ({', '.join(at.label) or 'none within 20 m'}) does not fit (IoU >= 0.70 or >= 90 % inside, sheet scales)"
+            log.add("", "", "georeference", "building skipped: " + why, "low", P)
+            return {"accepted": False, "reason": why, "diag": diag}
+        mine = rest = named = at.iloc[0:0]
+    else:
+        best, how = tries(mine, False), "code match, IoU"
+        if best is None and len(mine):
+            best, how = tries(mine, True), "code match, containment"
+    named = name_matches(fps, m["index"].get("name") or "", code) if code not in FP_POINTS else named
     if best is None and len(named):  # name match: any distance within the campus extent, sheet-scale factors (2026-12-14)
         best, how = tries(named, False, named=True), "name match, IoU"
         if best is None:
@@ -412,6 +429,140 @@ def other_footprints(fp, code):
     b = gpd.read_file(ROOT / "data" / "campus" / "CITY_WEST" / "buildings.geojson").to_crs(7854)
     gs = [(c or f"{u} {n or ''}", shapely.make_valid(g)) for g, c, u, n in zip(b.geometry, b["bldg_no"].fillna(""), b["bldg_uid"], b["bldg_name"]) if c != code]
     return [(k, g) for k, g in gs if not g.is_empty and g.intersection(fp).area < 0.5 * g.area]
+
+
+ALIGN_MAX_M = 10.0  # a level whose cores are 1.5-10 m off is translated by the core offset; further off (or still failing): dropped
+CLIP_MIN_M2 = 10.0  # overhang on a neighbour's footprint above this is clipped from the level
+CLIP_MAX_SHARE = 0.15  # clipping more of a level than this fails the building
+FP_POINTS = {"7B": (-34.925303238526915, 138.59102018304523), "HH": (-34.92276836116742, 138.59198665352045),  # lat, lon (user)
+             "HC": (-34.92233538563005, 138.58950630939833), "CC": (-34.92600254213908, 138.59145705417728),
+             "ER": (-34.92215416713355, 138.5916211579012), "SA": (-34.921210, 138.589690)}
+FIT_MIN = {"N": 0.75}  # fit level share inside its footprint (+2 m), default 0.85 (N: 2026-12-14, render decides)
+
+
+def entrance_levels(m):
+    ls = {str(n["level"]) for n in m["graph"]["nodes"] if n.get("entrance") and IM.whole(n["level"])}
+    lv = sorted({str(f["properties"]["level"]) for f in m["rooms"]["features"] if IM.whole(f["properties"]["level"])}, key=int)
+    return ls or set(lv[:1])
+
+
+def drop_level(m, lv):
+    """Remove a level: its rooms, walls, graph nodes and the edges touching them; lifts / stairs then pass it without a stop
+    (fix_connectors links the levels either side)."""
+    for key in ("rooms", "walls"):
+        m[key]["features"] = [f for f in m[key]["features"] if str(f["properties"]["level"]) != lv]
+    gone = {n["i"] for n in m["graph"]["nodes"] if str(n["level"]) == lv}
+    m["graph"]["nodes"] = [n for n in m["graph"]["nodes"] if n["i"] not in gone]
+    m["graph"]["edges"] = [e for e in m["graph"]["edges"] if e["a"] not in gone and e["b"] not in gone]
+    m["index"]["levels"] = [l for l in m["index"]["levels"] if str(l["level"]) != lv]
+
+
+def align_levels(m, fit_lv, fp, log):
+    """Rule 2 (2026-12-14): a level < 85 % inside the footprint (+2 m) whose stair / lift cores are 1.5-10 m from the fit level's is
+    translated by the core offset (rigid, no rotation) and rechecked; a level still failing, > 10 m off or without cores is dropped
+    (not the entrance level: then the building fails). Returns (info, failures)."""
+    fpb, info, fails = fp.buffer(2.0), {}, []
+    ent = entrance_levels(m)
+    fc = model_cores(m).get(fit_lv, [])
+    for lv, o in sorted(outlines(m).items(), key=lambda x: int(x[0])):
+        if lv == fit_lv:
+            continue
+        share = o.intersection(fpb).area / o.area
+
+        def offs():
+            pr = []
+            for k, p in model_cores(m).get(lv, []):
+                c = [q for k2, q in fc if k2 == k]
+                if c:
+                    q = min(c, key=p.distance)
+                    pr.append((p.distance(q), q.x - p.x, q.y - p.y))
+            return sorted(pr)
+        pr = offs()
+        d = pr[0][0] if pr else None
+        if share >= 0.85 or (d is not None and d <= CORE_TOL_M):
+            info[lv] = {"share": round(share, 2), "core_m": None if d is None else round(d, 2), "kept": True}
+            continue
+        moved = None
+        if d is not None and d <= ALIGN_MAX_M:
+            near = [x for x in pr if x[0] <= ALIGN_MAX_M]
+            dx, dy = float(np.median([x[1] for x in near])), float(np.median([x[2] for x in near]))
+            transform_model(m, lambda x, y, dx=dx, dy=dy: (x + dx, y + dy), level=lv)
+            o2 = outlines(m).get(lv, o)
+            share2 = o2.intersection(fpb).area / o2.area
+            pr2 = offs()
+            d2 = pr2[0][0] if pr2 else 99.0
+            moved = (round((dx * dx + dy * dy) ** 0.5, 2), round(share2, 2), round(d2, 2))
+            if share2 >= 0.85 or d2 <= CORE_TOL_M:
+                log.add(lv, "", "floor_registration", f"level translated {moved[0]} m by its stair / lift core offset to the fit level L{fit_lv} "
+                        f"(cores now {d2:.1f} m apart, {share2:.0%} inside)", "low", o2.boundary)
+                info[lv] = {"share": round(share2, 2), "core_m": round(d2, 2), "moved_m": moved[0], "kept": True}
+                continue
+        if lv in ent:
+            fails.append(f"entrance level L{lv} {share:.0%} inside, cores {'none' if d is None else f'{d:.1f} m'} off: cannot be dropped")
+            info[lv] = {"share": round(share, 2), "core_m": d, "moved": moved, "kept": False}
+            continue
+        drop_level(m, lv)
+        log.add(lv, "", "floor_registration", f"level dropped: {share:.0%} inside, cores {'none' if d is None else f'{d:.1f} m'} from the fit level's"
+                + (f"; translated {moved[0]} m it was still off ({moved[1]:.0%} inside, cores {moved[2]} m)" if moved else "")
+                + "; lifts / stairs pass it without a stop", "low", o.boundary)
+        info[lv] = {"share": round(share, 2), "core_m": None if d is None else round(d, 2), "moved": moved, "kept": False, "dropped": True}
+    return info, fails
+
+
+def clip_overhang(m, code, log):
+    """Rule 1 (2026-12-14): a level's overhang on a published neighbour's footprint (> 10 m2, outside the own footprint) is clipped:
+    rooms cut, slivers < 2 m2 dropped, wall lines inside removed, the cut edge drawn as a wall (low). Fails when a level loses
+    > 15 % of its room area or a labelled tier-1 room loses > 50 %. Returns ({level: clip region}, info, failures)."""
+    fp = m["_fp"]
+    oth = other_footprints(fp, code)
+    if not oth:
+        return {}, {}, []
+    O = shapely.union_all([q for _, q in oth]).difference(fp)
+    regions, info, fails = {}, {}, []
+    for lv, o in outlines(m).items():
+        R = o.intersection(O)
+        if R.area <= CLIP_MIN_M2:
+            continue
+        R = R.buffer(0.01)
+        feats = [f for f in m["rooms"]["features"] if str(f["properties"]["level"]) == lv]
+        before = sum(g7(f["geometry"]).area for f in feats)
+        keep, lost, big = [], 0.0, []
+        union0 = shapely.union_all([g7(f["geometry"]) for f in feats])
+        for f in m["rooms"]["features"]:
+            if str(f["properties"]["level"]) != lv:
+                keep.append(f)
+                continue
+            g = g7(f["geometry"])
+            if not g.intersects(R):
+                keep.append(f)
+                continue
+            h = IM.polys_of(g.difference(R))
+            h = shapely.union_all([q for q in shapely.get_parts(h) if q.area >= 2.0]) if not h.is_empty else h
+            p = f["properties"]
+            if p.get("room_id") and p.get("name") and IM.room_class(p["name"], p["room_id"])[1] == 1 and (g.area - (h.area if not h.is_empty else 0)) > 0.5 * g.area:
+                big.append(p["room_id"])
+            lost += g.area - (0 if h.is_empty else h.area)
+            if not h.is_empty and h.area >= 2.0:
+                keep.append({**f, "geometry": gj(h)})
+        share = lost / before if before else 0
+        info[lv] = {"clipped_m2": round(lost, 1), "share": round(share, 3), "by": [k for k, q in oth if q.intersects(R)]}
+        if share > CLIP_MAX_SHARE or big:
+            fails.append(f"L{lv} overhang clip would remove {share:.0%} of the level" + (f", tier-1 rooms > 50 %: {big}" if big else ""))
+            continue
+        m["rooms"]["features"] = keep
+        for f in m["walls"]["features"]:  # wall lines inside the clipped area go
+            if str(f["properties"]["level"]) == lv:
+                g = g7(f["geometry"]).difference(R)
+                ls = [q for q in shapely.get_parts(shapely.get_parts(g)) if q.geom_type == "LineString" and not q.is_empty]
+                f["geometry"] = gj(shapely.MultiLineString(ls)) if ls else {"type": "MultiLineString", "coordinates": []}
+        cut = R.boundary.intersection(union0.buffer(-0.05))  # the cut edge inside the floor: a wall
+        ls = [q for q in shapely.get_parts(shapely.get_parts(cut)) if q.geom_type == "LineString" and q.length >= 0.3]
+        if ls:
+            m["walls"]["features"].append({"type": "Feature", "properties": {"level": lv, "inferred": True}, "geometry": gj(shapely.MultiLineString(ls))})
+        regions[lv] = R
+        log.add(lv, "", "overhang_clipped", f"{lost:.1f} m2 ({share:.0%} of the level) overhanging {', '.join(info[lv]['by'])} clipped; cut edge drawn as a wall",
+                "low", R)
+    return regions, info, fails
 
 
 def register(m, ref, log, outl):
@@ -1007,10 +1158,18 @@ def run(code, publish=False, out=None):
     if fit["accepted"]:
         outl = outlines(m)
         reg = register(m, fit["level"], log, outl)
+        align, pre_fail = align_levels(m, str(fit["level"]), m["_fp"], log)  # rule 2: translate / drop misaligned levels
+        clipped, clip_info, clip_fail = clip_overhang(m, code, log)  # rule 1: overhang on neighbours clipped
+        pre_fail += clip_fail
         cores0 = model_cores(m)  # the model's own stair / lift cores after registration (before any invented shaft)
         IM.fit_png(m, code, fit["footprint"], ROOT / "gis" / "plans" / f"{code}_fit.png")
         W = work(m)
         labels = label_points(m, code, W)
+        for lv, R in clipped.items():  # labels in a clipped overhang go with it
+            gone = [x for x in labels.get(lv, []) if R.contains(x[2])]
+            labels[lv] = [x for x in labels.get(lv, []) if not R.contains(x[2])]
+            for x in gone:
+                log.add(lv, x[0], "overhang_clipped", "label in the clipped overhang: room not kept", "low", x[2])
         fix_labels(W, labels, log)
         fix_overlaps(W, labels, log)
         walls = wall_buffers(m)
@@ -1098,11 +1257,12 @@ def run(code, publish=False, out=None):
         # footprint rule (2026-12-14): the fit level >= 85 % inside the footprint (+2 m); another level passes when it is >= 85 % inside
         # or its stair / lift cores lie within 1.5 m of the fit level's; overhang may not cover another building's footprint by > 10 m2
         fit_lv, fc = str(fit["level"]), cores0.get(str(fit["level"]), [])
-        core_m, fpf = {}, []
+        core_m, fpf = {}, list(pre_fail)
+        fmin = FIT_MIN.get(code, 0.85)
         for lv, sh in shares.items():
             if lv == fit_lv:
-                if sh < 0.85:
-                    fpf.append(f"fit level L{lv} {sh:.0%} inside (< 85 %)")
+                if sh < fmin:
+                    fpf.append(f"fit level L{lv} {sh:.0%} inside (< {fmin:.0%})")
                 continue
             d = sorted(min((p.distance(q) for k2, q in fc if k2 == k), default=99.0) for k, p in cores0.get(lv, []))
             core_m[lv] = round(d[0], 2) if d else None
@@ -1117,7 +1277,8 @@ def run(code, publish=False, out=None):
             hang[lv] = round(oh.intersection(shapely.union_all([q for _, q in oth])).area, 1) if oth else 0.0
         fpf += [f"L{lv} overhang covers another building's footprint by {a} m2 (> 10; {hang_by[lv]})" for lv, a in hang.items() if a > 10]
         res["footprint"] = fpf
-        info_fp = {"shares": shares, "core_m": core_m, "overhang_m2": hang, "crossings": n_x}
+        info_fp = {"shares": shares, "core_m": core_m, "overhang_m2": hang, "crossings": n_x, "align": align, "clip": clip_info,
+                   "levels": sorted(outl_now, key=int)}
         print("footprint rule:", info_fp)
         ls = [l.get("length_m") or 0 for l in g.get("entrance_links", [])]
         res["entrances"] = [] if ls and min(ls) <= 15 else [f"no entrance within 15 m of a walk edge ({sorted(ls)[:3]})"]
