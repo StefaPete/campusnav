@@ -133,7 +133,7 @@ def convert(code, name, model, outdoor=None):
     (standard or step-free) than the unregularised build is reverted, as is one where an entrance / connector stop finds no room
     or that has fewer entrances / connector ends."""
     base = _convert(code, name, model, outdoor)
-    if not REGULARISE:
+    if not REGULARISE or model.get("plan"):  # a plan build's rooms are the plan's partition; its walls are their boundaries
         return base
     import regularise
     reg = {"skip": set()}
@@ -608,7 +608,7 @@ def load_plan(code):
                "rooms": sum(1 for f in feats if f["properties"]["level"] == str(lv))} for lv, z in sorted(zs.items())]
     index = {"building": code, "name": name, "uid": f"CITY_WEST_{code}", "ground_rl_m": 0.0, "storey_height_m": 3.8,
              "levels": levels, "entrances": ents, "source": "plan build (build_building.py)"}
-    return {"graph": {"building": code, "crs": "EPSG:4326", "nodes": nodes, "edges": edges}, "rooms": {"type": "FeatureCollection", "features": feats},
+    return {"plan": True, "graph": {"building": code, "crs": "EPSG:4326", "nodes": nodes, "edges": edges}, "rooms": {"type": "FeatureCollection", "features": feats},
             "walls": {"type": "FeatureCollection", "features": wf}, "index": index, "qa": {}, "summary": {"code": code, "name": name, "source": "plan build"}}
 
 
