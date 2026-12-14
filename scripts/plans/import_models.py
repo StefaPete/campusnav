@@ -223,6 +223,7 @@ def convert(code, name, model, outdoor=None):
                 node = G.node(p, lv)
                 anchors[(lv, rid)].append((node, p))
                 stop_node[k] = (node, lv)
+                stats["door_pts"].append((lv, p.x, p.y))  # a connector stop: its crossing is the stair / lift passage
             ends.append(stop_node[k])
         if len(ends) == 2 and ends[0][1] != ends[1][1]:
             fl = abs(ends[1][1] - ends[0][1])
@@ -268,7 +269,8 @@ def convert(code, name, model, outdoor=None):
                                            "name": "" if r["tier"] == 2 else r["name"],
                                            "category": ("storage" if r["category"] == "storage" else "services") if r["tier"] == 2 else r["category"],
                                            "tier": r["tier"], **({"inferred": True} if r["inferred"] else {})},
-         "geometry": shapely.geometry.mapping(shapely.set_precision(r["geometry"], 10 ** -ROUND))} for r in rooms]}
+         "geometry": shapely.geometry.mapping(shapely.set_precision(r["geometry"] if r["geometry"].is_valid
+                                                                    else polys_of(shapely.make_valid(r["geometry"])), 10 ** -ROUND))} for r in rooms]}
     wf = []  # model walls are lines: a thin polygon (WALL_W_M) per level, as the plan walls
     for lv in zs:
         ls = [shape(f["geometry"]) for f in mw["features"] if f["properties"]["level"] == str(lv)]

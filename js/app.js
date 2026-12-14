@@ -488,13 +488,26 @@ function applyLevel() {
 
 function usedLevels() { return new Set(state.result?.found ? state.result.levels : []); }
 
+// 2026-12-14: many floors (City West L14-L0): the rail shows as many buttons as fit in the map area above the mobile
+// sheet (46vh) / in the window, leaving room for the 3D and contour buttons below it, and scrolls for the rest
+function railVisible(n) {
+  const mobile = window.matchMedia('(max-width: 700px)').matches, btn = mobile ? 41 : 45;
+  const room = window.innerHeight * (mobile ? 0.54 : 1) - (mobile ? 10 : 12) - 2 * (btn + 6) - 12;
+  return Math.max(3, Math.min(n, Math.floor(room / btn)));
+}
+
 function renderRail() {
-  const used = usedLevels();
-  document.documentElement.style.setProperty('--rail-extra', String(Math.max(0, campusLevels().length - 3)));
+  const used = usedLevels(), vis = railVisible(campusLevels().length);
+  document.documentElement.style.setProperty('--rail-extra', String(vis - 3));
+  // more floors than fit: half a button shows at the end (a cue that the rail scrolls)
+  document.documentElement.style.setProperty('--rail-vis', String(campusLevels().length > vis ? vis - 0.5 : vis));
   $('rail').innerHTML = campusLevels().map((l) => `<button type="button" data-level="${l}" aria-pressed="${l === state.level}"
     class="${l === state.level ? 'active' : ''} ${used.has(l) ? 'used' : ''}"
     title="Level ${l}${used.has(l) ? ' (on route)' : ''}">L${l}</button>`).join('');
+  const rail = $('rail'), act = rail.querySelector('.active'); // the selected floor stays in view (scrolling rail)
+  if (act) rail.scrollTop = Math.max(0, act.offsetTop - (rail.clientHeight - act.offsetHeight) / 2);
 }
+window.addEventListener('resize', () => renderRail());
 $('rail').addEventListener('click', (e) => {
   const b = e.target.closest('button');
   if (b) setLevel(Number(b.dataset.level));

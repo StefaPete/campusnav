@@ -950,6 +950,33 @@ try {
       const r = document.getElementById('rail').getBoundingClientRect(), t = document.getElementById('tilt').getBoundingClientRect();
       return document.querySelectorAll('#rail button').length === 15 && t.top >= r.bottom + 4; })()`),
       await ev(`JSON.stringify([document.getElementById('rail').getBoundingClientRect().bottom, document.getElementById('tilt').getBoundingClientRect().top])`));
+    // 2026-12-14: the 15-floor rail fits the map area (desktop 1280 x 800, phone 375 x 667: above the 46vh sheet); it scrolls
+    // when not all floors fit, the active floor stays in view, a floor scrolled into view can be selected
+    const railFit = () => ev(`(() => { const rail = document.getElementById('rail'), r = rail.getBoundingClientRect();
+      const lim = innerWidth <= 700 ? innerHeight * 0.54 : innerHeight;
+      const bs = [...document.querySelectorAll('.tilt')].filter((b) => !b.hidden && b.offsetParent).map((b) => b.getBoundingClientRect().bottom);
+      const act = rail.querySelector('.active')?.getBoundingClientRect();
+      return { n: rail.querySelectorAll('button').length, bottom: Math.round(Math.max(r.bottom, ...bs)), lim: Math.round(lim),
+        scrolls: rail.scrollHeight > rail.clientHeight + 1, fits: rail.scrollHeight <= rail.clientHeight + 1,
+        actIn: !!act && act.top >= r.top - 1 && act.bottom <= r.bottom + 1 }; })()`);
+    const railPick = () => ev(`(() => { const rail = document.getElementById('rail'), b = rail.querySelector('button:last-child');
+      rail.scrollTop = rail.scrollHeight; b.click(); return [b.dataset.level, campusnav.state.level]; })()`);
+    const lvl0 = await ev('campusnav.state.level');
+    for (const [vw, vh, mob] of [[1280, 800, false], [375, 667, true]]) {
+      await send('Emulation.setDeviceMetricsOverride', { width: vw, height: vh, deviceScaleFactor: 1, mobile: mob });
+      await sleep(600);
+      const f = await railFit();
+      const pick = await railPick(); await sleep(300);
+      const f2 = await railFit();
+      check(`floor rail ${vw} x ${vh}: 15 floors, rail + 3D / contour buttons inside the map area, all floors visible or the rail scrolls; `
+        + 'active floor in view; the bottom floor selectable after scrolling',
+        f.n === 15 && f.bottom <= f.lim && (f.fits || f.scrolls) && f.actIn && String(pick[1]) === pick[0] && f2.actIn,
+        JSON.stringify({ f, pick, f2 }));
+    }
+    await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await sleep(400);
+    await ev(`void document.querySelector('#rail button[data-level="${lvl0}"]')?.click()`);
+    await sleep(300);
     await ev(`void document.querySelector('#rail button[data-level="2"]')?.click()`);
     // room search (City West only) and floor change
     await ev(`(() => { const q = document.getElementById('q'); q.value = 'K4-19'; q.dispatchEvent(new Event('input')); })()`);
