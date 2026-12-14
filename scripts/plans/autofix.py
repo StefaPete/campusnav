@@ -843,6 +843,10 @@ def run(code, publish=False, out=None):
         for x in routes:
             for key, l0, pts, a_, b_ in x.get("xpts", []):
                 print(f"crossing {x['room']} {key} L{l0} at {pts} on edge {a_}-{b_} ({g['nodes'][a_][:2]} -> {g['nodes'][b_][:2]})")
+        fp = footprints()
+        fp = fp[fp.label == fit["footprint"]].geometry.iloc[0].buffer(2.0)  # render rule, automated: every level on its own block
+        off = {lv: round(o.intersection(fp).area / o.area, 2) for lv, o in outlines(m).items() if o.intersection(fp).area < 0.85 * o.area}
+        res["footprint"] = [f"level outlines < 85 % inside the footprint (+2 m): {off} (share inside)"] if off else []
         ls = [l.get("length_m") or 0 for l in g.get("entrance_links", [])]
         res["entrances"] = [] if ls and min(ls) <= 15 else [f"no entrance within 15 m of a walk edge ({sorted(ls)[:3]})"]
     else:
