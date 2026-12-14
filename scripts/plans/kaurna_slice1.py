@@ -156,6 +156,9 @@ def configure(cfg):
              OUT=Path(cfg["out"]), ENTRY_ACCESS={k: tuple(v) for k, v in (cfg.get("entry_access") or {}).items()},
              OPEN_STAIRS=set(cfg.get("open_stairs", [])), TARGET_EXCEPTIONS=dict(cfg.get("exceptions") or {}),
              FACADE_BUF=float(cfg.get("facade_buf", 0.8)), MIN_STEPS=int(cfg.get("min_steps", 4)), ID_RE=re.compile(rf"^{re.escape(code)}\d+-[0-9A-Z]+$"), ROLE="build")
+    if cfg.get("dem"):  # site outside the local DEM: a terrain GeoTIFF in EPSG:7854 (terrain_tiles.py), flagged in the report
+        g["DEM"] = ROOT / cfg["dem"]
+    g["INFER_ENTRANCES"] = bool(cfg.get("infer_entrances"))
     if cfg.get("footprint"):  # a building outside the AU footprint file (e.g. an OSM way): gpkg, layer buildings, bldg_no
         g["FOOTPRINT"] = Path(cfg["footprint"])
     if cfg.get("wall_widths"):
@@ -1596,6 +1599,25 @@ def build(lv, backgrounds=False):
                 dedup.append({"geometry": pt, "kind": "door" if dz else "entry", "rooms": [r["room_id"]], "room": k,
                               "facade_m": None if dz else round(max(g.length for g in segs), 1), "rule": "named entrance room"})
     ext = dedup
+    if not ext and INFER_ENTRANCES:  # no external door found: max 3 approximate entrances on the footprint outline nearest
+        # the walk network (doors within 1.5 m of it first, else outline points every 2 m), 8 m apart, in the nearest named room
+        fp_edge = footprint_ref().exterior
+        og = json.loads(OUTDOOR.read_text(encoding="utf-8"))
+        tm = Transformer.from_crs(4326, 7854, always_xy=True)
+        walk = shapely.union_all([LineString(np.c_[tm.transform(*np.array([q[:2] for q in ge]).T)]) for ge in og["geom"] if ge])
+        cands = [c.interpolate(0.5, normalized=True) for c in (to_mga[G](dd["closure"]) for dd in lv[G]["doors"]) if c.distance(fp_edge) < 1.5]
+        if not cands:
+            cands = [fp_edge.interpolate(k * 2.0) for k in range(int(fp_edge.length / 2))]
+        cands.sort(key=lambda q: walk.distance(q))
+        named = [k for k, r in enumerate(rooms2) if r["name"] and r["tier"] == 1]
+        for q in cands:
+            if len(ext) == 3:
+                break
+            if all(q.distance(o["geometry"]) >= 8.0 for o in ext):
+                k = min(named, key=lambda i: rooms2[i]["geometry_mga"].distance(q))
+                ext.append({"geometry": q, "kind": "door", "rooms": [rooms2[k]["room_id"]], "room": k, "facade_m": None,
+                            "rule": f"approximate (inferred: {walk.distance(q):.1f} m from the walk network)"})
+        print(f"  inferred {len(ext)} approximate entrances")
     lv[G]["ext_rooms"] = {e["room"] for e in ext}
     # heights: DEM at the external doors; spread along the footprint outline
     dem = rasterio.open(DEM)
@@ -1789,7 +1811,7 @@ def build(lv, backgrounds=False):
         links.append({"node": e["node"], "kind": e["access"], "step_free": e["access"] != "steps" and not e.get("sf_excluded"), "rooms": e["rooms"],
                       "z_dem": e["z"], "dz_to_l02_m": round(e["z"] - node_z[e["node"]], 2),
                       "walk_lon": round(lon, 7), "walk_lat": round(lat, 7), "length_m": round(dist, 2),
-                      "flag": dist > LINK_FLAG_M})
+                      "flag": dist > LINK_FLAG_M, **({"approximate": True} if str(e.get("rule", "")).startswith("approximate") else {})})
     # outdoor spaces vs the City West walk network (proposal input, not joined)
     outdoor_rows = []
     for L, d in lv.items():

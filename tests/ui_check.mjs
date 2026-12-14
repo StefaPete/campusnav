@@ -825,6 +825,16 @@ try {
     check('Kaurna: City West has its indoor building merged into the walking network, floors L4-L2; campus starts at its lowest floor (L1)',
       k.indoor === 'K' && k.node0 > 0 && k.rooms > 100 && k.levels === '4,3,2' && k.level === 1 && k.marked === 1, JSON.stringify(k));
     check('Kaurna: no demo note on the page (removed everywhere); room hints', k.noteGone && /tap a room/.test(k.to), k.to);
+    // 2026-12-14: Sports Science Hub (S, L2) found by its name and by its alias (OSM name)
+    const sHits = [];
+    for (const q of ['Sports Science Hub', 'South Australian Sports Institute']) {
+      await ev(`(() => { document.getElementById('q').value = ${JSON.stringify(q)}; document.getElementById('q').dispatchEvent(new Event('input')); })()`);
+      await sleep(200);
+      sHits.push(await ev(`document.querySelectorAll('#results li').length`));
+    }
+    check('City West search: "Sports Science Hub" and its alias "South Australian Sports Institute" find the building; S indoor marked',
+      sHits.every((n) => n > 0) && await ev(`campusnav.state.bldgData.features.some((x) => x.properties.has_indoor === 'S')`), JSON.stringify(sHits));
+    await ev(`(() => { document.getElementById('q').value = ''; document.getElementById('q').dispatchEvent(new Event('input')); })()`);
     // building popup and Enter building
     await ev(`(() => { const f = campusnav.state.bldgData.features.find((x) => x.properties.has_indoor === 'K');
       const b = campusnav.state.buildings.find((x) => x.props === f.properties); document.getElementById('q').value = b.code || b.name;
