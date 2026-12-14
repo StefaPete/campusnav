@@ -124,8 +124,58 @@ def gate(qa, entrances):
     return out
 
 
+REGULARISE = True  # regularise.py in the web export: rooms -> wall-bounded faces (batch 2, 2026-12-14)
+
+
 def convert(code, name, model, outdoor=None):
-    """(graph, rooms geojson, walls geojson, index entry) in the app's shape from the model's parsed JSON."""
+    """(graph, rooms geojson, walls geojson, index entry) in the app's shape from the model's parsed JSON; rooms regularised
+    (regularise.py) unless REGULARISE is off. (c) reachability unchanged: a level whose rebuilt graph reaches fewer tier-1 rooms
+    (standard or step-free) than the unregularised build is reverted, as is one where an entrance / connector stop finds no room
+    or that has fewer entrances / connector ends."""
+    base = _convert(code, name, model, outdoor)
+    if not REGULARISE:
+        return base
+    import regularise
+    reg = {"skip": set()}
+    out = _convert(code, name, model, outdoor, reg)
+    # 1. an entrance / connector stop that finds no room on a regularised level (it would be dropped): that level is reverted
+    #    first (a lost entrance makes every level unreachable); 2. then (c): a level reaching fewer tier-1 rooms is reverted
+    un = {lv: f"unanchored stops {base[4]['unanchored'].get(lv, 0)} -> {n}" for lv, n in out[4]["unanchored"].items()
+          if n > base[4]["unanchored"].get(lv, 0)}
+    if un:
+        print(f"regularise {code}: levels reverted: {un}")
+        reg["skip"] = set(un)
+        out = _convert(code, name, model, outdoor, reg)
+    rc0 = reach_check(base[0], base[1], base[4]["steps_entrances"])
+    rc1 = reach_check(out[0], out[1], out[4]["steps_entrances"])
+    worse = {lv for lv, v in rc1.items() if lv in rc0 and lv not in reg["skip"] and (v[1] > rc0[lv][1] or v[2] > rc0[lv][2])}
+    if worse:
+        print(f"regularise {code}: levels reverted: { {lv: f'(c) {rc0[lv][1:3]} -> {rc1[lv][1:3]} ({sorted(set(rc1[lv][3]) - set(rc0[lv][3]))[:8]})' for lv in worse} }")
+
+    def anchors(g):  # entrances and connector edge ends per level
+        c = {}
+        for n in g["entrances"]:
+            c[("e", g["nodes"][n][2])] = c.get(("e", g["nodes"][n][2]), 0) + 1
+        for a, b, _, _, k in g["edges"]:
+            if k.split("_")[0] in ("stair", "lift"):
+                for n in (a, b):
+                    c[("c", g["nodes"][n][2])] = c.get(("c", g["nodes"][n][2]), 0) + 1
+        return c
+    for _ in range(3):
+        if worse:
+            reg["skip"] = set(reg["skip"]) | worse
+            out = _convert(code, name, model, outdoor, reg)
+        a0, a1 = anchors(base[0]), anchors(out[0])  # backstop: still fewer entrances / connector ends on a level -> revert it
+        worse = {key[1] for key, n in a0.items() if a1.get(key, 0) < n} - set(reg["skip"])
+        if worse:
+            print(f"regularise {code}: levels reverted (fewer entrances / connector ends): {sorted(worse)}")
+        if not worse:
+            break
+    out[4]["regularise"] = reg["summary"]
+    return out
+
+
+def _convert(code, name, model, outdoor=None, reg=None):
     mg, mr, mw, mi = model["graph"], model["rooms"], model["walls"], model["index"]
     zs = {int(l["level"]): l["z_base"] for l in mi["levels"] if whole(l["level"])}
     to7854 = Transformer.from_crs(4326, 7854, always_xy=True)
@@ -146,7 +196,7 @@ def convert(code, name, model, outdoor=None):
         if p["category"] in ("lift", "stair"):
             cat, tier = p["category"], 1
         rooms.append({"room_id": rid, "level": lv, "name": nm, "category": cat, "tier": tier, "geometry": shape(f["geometry"]),
-                      "inferred": bool(p.get("inferred"))})
+                      "inferred": bool(p.get("inferred")), "printed": p.get("printed_area_m2")})
     by_lv = {lv: [r for r in rooms if r["level"] == lv] for lv in zs}
     hidden = {r["room_id"] for r in rooms if r["tier"] == 2}
     # The models' edges are not used. Rooms, doors, entrances, connector stops and levels are kept; the edges are built as the
@@ -161,6 +211,15 @@ def convert(code, name, model, outdoor=None):
         if whole(f["properties"]["level"]):
             wb.setdefault(int(f["properties"]["level"]), []).append(shapely.transform(shape(f["geometry"]), lambda c: np.c_[to7854.transform(c[:, 0], c[:, 1])]))
     wl = {lv: shapely.union_all(v) for lv, v in wb.items()}
+    if reg is not None:  # regularise.py: label / door / opening nodes per level, EPSG:7854
+        import regularise
+        rn = {}
+        for n in mg["nodes"]:
+            if whole(n["level"]) and n["kind"] in ("door", "opening", "room"):
+                p = shapely.Point(*to7854.transform(n["lon"], n["lat"]))
+                rn.setdefault(int(n["level"]), []).append((n["kind"], p, n.get("link"), (n.get("room") or "").split(":", 1)[-1]))
+        reg["summary"] = regularise.apply(code, rooms, wl, rn, lambda g: shapely.transform(g, lambda c: np.c_[to4326.transform(c[:, 0], c[:, 1])]),
+                                          {"door": DOOR_TOL_M, "opening": OPENING_TOL_M}, reg["skip"])
     wb = {lv: v.buffer(WALL_OBSTACLE_M) for lv, v in wl.items()}
     for r in rooms:
         r["gw"] = polys_of(r["g7"].simplify(SIMPLIFY_M).difference(wb[r["level"]]) if r["level"] in wb else r["g7"].simplify(SIMPLIFY_M))
@@ -180,7 +239,7 @@ def convert(code, name, model, outdoor=None):
             return rid
         return (sides(lv, p, 2.0) or [None])[0]
 
-    stats = {"doors": 0, "portals": 0, "closets": 0, "external": 0, "openings": 0, "door_pts": [], "steps_entrances": set()}
+    stats = {"doors": 0, "portals": 0, "closets": 0, "external": 0, "openings": 0, "door_pts": [], "steps_entrances": set(), "unanchored": {}}
     ent, ent_room, stop_node = [], {}, {}
     for n in (x for x in mg["nodes"] if whole(x["level"])):
         lv, p = int(n["level"]), pt7(n)
@@ -201,6 +260,7 @@ def convert(code, name, model, outdoor=None):
         elif n["entrance"]:
             rid = in_room(n, lv, p)
             if rid is None:
+                stats["unanchored"][lv] = stats["unanchored"].get(lv, 0) + 1
                 continue
             node = G.node(p, lv)
             anchors[(lv, rid)].append((node, p))
@@ -221,6 +281,7 @@ def convert(code, name, model, outdoor=None):
                 lv, p = int(n["level"]), pt7(n)
                 rid = in_room(n, lv, p)
                 if rid is None:
+                    stats["unanchored"][lv] = stats["unanchored"].get(lv, 0) + 1
                     break
                 node = G.node(p, lv)
                 anchors[(lv, rid)].append((node, p))

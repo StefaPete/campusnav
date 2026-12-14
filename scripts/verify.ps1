@@ -51,14 +51,14 @@ if ($hasNode) {
     $out = node --test 2>&1 | Out-String
     $nodeOk = ($LASTEXITCODE -eq 0)
     $pass = Get-LastLine $out '^\S+ pass \d+'; $fail = Get-LastLine $out '^\S+ fail \d+'
-    $pyBad = @()  # Python plan tests (synthetic, no plan data): room_partition, import_models
+    $pyBad = @()  # Python plan tests (synthetic, no plan data): room_partition, import_models, regularise
     if ($hasPython) {
-        foreach ($t in 'test_room_partition', 'test_import_models') {
+        foreach ($t in 'test_room_partition', 'test_import_models', 'test_regularise') {
             & $Python -I "scripts/plans/tests/$t.py" *> $null
             if ($LASTEXITCODE -ne 0) { $pyBad += $t }
         }
     }
-    Add-Result 'node --test' $(if ($nodeOk -and -not $pyBad) { 'passed' } else { 'failed' }) "$($pass -replace '^\S+ ','') $($fail -replace '^\S+ ','')$(if ($hasPython) { '; python plan tests ' + $(if ($pyBad) { 'failed: ' + ($pyBad -join ', ') } else { '2/2' }) })"
+    Add-Result 'node --test' $(if ($nodeOk -and -not $pyBad) { 'passed' } else { 'failed' }) "$($pass -replace '^\S+ ','') $($fail -replace '^\S+ ','')$(if ($hasPython) { '; python plan tests ' + $(if ($pyBad) { 'failed: ' + ($pyBad -join ', ') } else { '3/3' }) })"
 
     # 5. UI check against a local static server (scripts/serve.py: Range requests for PMTiles)
     if ($hasPython) {
