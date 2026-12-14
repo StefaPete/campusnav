@@ -102,6 +102,9 @@ bad = {"a_location": {"ok": 8, "of": 11}, "b_doors": {"joined": 10, "total": 20,
 r = im.gate({"1": ok, "2": bad, "2M": bad}, 3)
 check("gate: single exceptions per level pass; failures listed; mezzanine ignored", r["1"] == [] and len(r["2"]) == 3 and "2M" not in r, str(r))
 check("gate: no entrance fails the building", im.gate({"1": ok}, 0)["all"] == ["no entrance in the model"])
+check("drafting note as a space's name (LINEOFBUILDINGABOVE.) is no name; real names kept",
+      all(im.NOTE_NAME.match(s) for s in ("LINEOFBUILDINGABOVE.", "Line of building above")) and not any(
+          im.NOTE_NAME.match(s) for s in ("VOICE OVER", "LINEN STORE", "LOBBY")))
 
 print(f"import_models tests: {'all passed' if not FAILS else f'{len(FAILS)} failed'}")
 sys.exit(1 if FAILS else 0)

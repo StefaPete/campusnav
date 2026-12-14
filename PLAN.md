@@ -1534,3 +1534,10 @@ floor strip switch that building's floor; a building the route only passes throu
 keeps the buildings entered. Deep links ?enter=JS:L4,DB:L6 (the URL follows; old ?level= links enter the link's room's building at
 that floor, else ignored). Room labels only for entered buildings; in 3D each label sits at its floor's height in the stack (screen
 offset; markers have no altitude). Mawson Lakes opens with P entered (its start view).
+Y rebuild (2026-12-15): its command (Y --fit --partial --fp AU:Y --infer) failed the route check (no route to Y0-U01) because commit
+54169c8 classifies an unnumbered space by its name, and Y's L0 space carries the drafting note "LINEOFBUILDINGABOVE." (an overhang
+line), which made it a tier-1 "other" room on the empty L0. import_models.py NOTE_NAME: "LINE OF BUILDING / ROOF / SLAB / CANOPY /
+BALCONY ABOVE / OVER" is no name (the space stays circulation, as in the live Y); test in test_import_models.py. The re-export passes
+the gate and is published with regularisation: levels, rooms (235), entrances (15) unchanged, union shift 0.01 m; 70 regularised /
+159 kept; Y1-41E (cloak) reached through its own door (3 inferred doors instead of 4) and searchable (178 -> 179). EH0-U01 and
+EM1-U02 carry the same note as live "other" rooms; a re-export of EH / EM drops it.

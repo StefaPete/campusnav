@@ -124,6 +124,9 @@ def gate(qa, entrances):
     return out
 
 
+# drafting notes the models carry as a space's name (2026-12-15: Y0 / EH0 / EM1 "LINEOFBUILDINGABOVE.", an overhang line): no name,
+# so the space stays circulation as before 54169c8 classified unnumbered spaces by their name
+NOTE_NAME = re.compile(r"^\s*LINE\s*OF\s*(BUILDING|ROOF|SLAB|CANOPY|BALCONY)\s*(ABOVE|OVER)\W*$", re.I)
 # the app's display name and search aliases where the model's name is not the one people use (2026-12-15); the code stays
 NAMES = {"AU": {"name": "101 Currie", "alias": ["101 Currie Street", "AU"]}}
 REGULARISE = True  # regularise.py in the web export: rooms -> wall-bounded faces (batch 2, 2026-12-14)
@@ -189,6 +192,8 @@ def _convert(code, name, model, outdoor=None, reg=None):
             continue
         lv = int(p["level"])
         rid, nm = p.get("room_id"), p.get("name") or ""
+        if NOTE_NAME.match(nm):  # a drafting note in the room's label ("LINE OF BUILDING ABOVE"), not its name
+            nm = ""
         if rid:
             cat, tier = room_class(nm, rid)
         else:  # unnamed space = circulation (a void is a tier-2 block); a name without an id is classified by the name
