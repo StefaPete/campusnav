@@ -83,6 +83,7 @@ PDF_DIR = ROOT / "data" / "floorplans" / "CW FLOORPLAN PDFS"
 SHEETS = {2: "A718PL02.pdf", 3: "A718PL03.pdf", 4: "A718PL04.pdf"}
 PT_PER_M = 72 / 25.4 * 1000 / 200  # 1:200 on A3 (scale bar)
 FOOTPRINT = ROOT / "gis" / "footprints" / "CITY_WEST_buildings_mga.gpkg"
+CITY_BUILDINGS = FOOTPRINT  # indoor_only: entrance links cross no other building of the campus footprints
 BLDG_NO, OSM_ID = "K", "way/187023342"
 OUTDOOR = ROOT / "data" / "campus" / "CITY_WEST" / "outdoor_graph.json"
 DEM = ROOT / "gis" / "footprints" / "_work" / "app" / "dem.vrt"
@@ -165,6 +166,10 @@ def configure(cfg):
     # walk to below the lift core and an invented lift to it (kind lift_approx), all approximate; the sheet's own external doors dropped
     g["FIT_MODE"] = cfg.get("fit", "rigid")
     g["INVENTED"] = cfg.get("invented_access") or None
+    g["INDOOR_ONLY"] = bool(cfg.get("indoor_only"))  # yards / decks / play areas on the sheet: the indoor part only
+    g["OUTDOOR_ROOMS"] = set(cfg.get("outdoor_rooms") or [])
+    g["DROP_DETACHED"] = cfg.get("detached_blocks") == "drop"
+    g["DECK_PATH"] = cfg.get("deck_path") or None
     if cfg.get("footprint"):  # a building outside the AU footprint file (e.g. an OSM way): gpkg, layer buildings, bldg_no
         g["FOOTPRINT"] = Path(cfg["footprint"])
     if cfg.get("wall_widths"):
@@ -1323,6 +1328,54 @@ def process_level(level, paths, texts, split_lines=(), door_pts=(), extra_floor=
         for rm in rooms:
             if not rm["name"] and any(rm["geometry"].intersection(h).area > 0.5 * rm["geometry"].area for h in stairs):
                 rm["category"] = "steps"
+    if ROLE == "build" and INDOOR_ONLY:  # indoor part only: yards / decks / play areas / verandahs / outdoor spaces, and
+        # unnamed faces not mostly bounded by named indoor rooms (unroofed: trees, sandpits, deck steps), are outdoor; the
+        # outline becomes the indoor part (walls, external doors and the fit follow it)
+        for rm in rooms:
+            if rm["name"] and OUTDOOR_RE.search(rm["name"].upper()) or rm["room_id"] in OUTDOOR_ROOMS:
+                rm["category"] = "outdoor"
+        trimmed = []  # thin bands (< 2 x INDOOR_THIN_M wide) of an indoor face: the gap between deck boards and a wall (deck)
+        for rm in rooms:
+            g0 = rm["geometry"]
+            if rm["category"] == "outdoor":
+                continue
+            g1 = g0.buffer(-INDOOR_THIN_M, join_style="mitre").buffer(INDOOR_THIN_M, join_style="mitre").intersection(g0)
+            if g0.area - g1.area < 1.0 or g1.is_empty:
+                continue
+            at = Point(*rm["label_xy"]) if rm.get("label_xy") is not None else None
+            g1 = max(shapely.get_parts(g1), key=lambda p: (at is not None and p.buffer(0.3).contains(at), p.area))
+            trimmed.append(f"{rm['room_id']} -{g0.area - g1.area:.1f} m2")
+            rm["geometry"], rm["area_m2"] = g1, round(g1.area, 1)
+        if trimmed:
+            po = [q for q in po if rooms[q["a"]]["geometry"].distance(q["geometry"]) < 0.6
+                  and rooms[q["b"]]["geometry"].distance(q["geometry"]) < 0.6]
+            print(f"  L{level:02d} indoor only: thin bands along the decks trimmed: {', '.join(trimmed)}")
+        named_in = shapely.union_all([r["geometry"] for r in rooms if r["name"] and r["category"] != "outdoor"]).buffer(0.4)
+        n_out = 0
+        for rm in rooms:
+            ring = rm["geometry"].exterior
+            if not rm["name"] and rm["category"] != "outdoor" and ring.intersection(named_in).length < INDOOR_EDGE_MIN * ring.length:
+                rm["category"], n_out = "outdoor", n_out + 1
+        ind = shapely.union_all([r["geometry"].buffer(0.4, join_style="mitre") for r in rooms if r["category"] != "outdoor"])
+        out_pts = [r["geometry"].representative_point() for r in rooms if r["category"] == "outdoor"]
+        parts = [shapely.Polygon(p.exterior, [h for h in p.interiors if any(shapely.Polygon(h).contains(q) for q in out_pts)])
+                 for p in shapely.get_parts(ind.buffer(-0.1, join_style="mitre"))]  # holes: only those holding an outdoor space
+        named_pts = [r["geometry"].representative_point() for r in rooms if r["name"] and r["category"] != "outdoor"]
+        parts = [p for p in parts if any(p.contains(q) for q in named_pts)]  # a part without a named indoor room: outdoor
+        if DROP_DETACHED and len(parts) > 1:  # config detached_blocks: drop: blocks standing apart in the yard (reached only
+            # across it) are separate buildings: the largest indoor part only; the others' rooms are not exported
+            keep_p = max(parts, key=lambda p: p.area)
+            det = sorted(r["room_id"] for r in rooms if r["name"] and r["category"] != "outdoor"
+                         and not keep_p.contains(r["geometry"].representative_point()))
+            print(f"  L{level:02d} detached blocks dropped ({sum(p.area for p in parts if p is not keep_p):.0f} m2): {', '.join(det)}")
+            DETACHED[level] = det
+            parts = [keep_p]
+        outline = shapely.union_all(parts)
+        for rm in rooms:
+            if rm["category"] != "outdoor" and not outline.contains(rm["geometry"].representative_point()):
+                rm["category"], n_out = "outdoor", n_out + 1
+        print(f"  L{level:02d} indoor only: {sum(r['category'] == 'outdoor' for r in rooms)} outdoor spaces ({n_out} unnamed), "
+              f"indoor part {outline.area:.0f} m2 in {len(shapely.get_parts(outline))} parts")
     for rm in rooms:  # app category and tier (room_partition.room_class); unnamed rooms by their kind
         if rm["name"]:
             rm["app_category"], rm["tier"] = room_class(rm["name"], rm["room_id"])
@@ -1332,7 +1385,11 @@ def process_level(level, paths, texts, split_lines=(), door_pts=(), extra_floor=
     if ROLE == "build":  # closed spaces < POCKET_M2 with no room shape of their own (cupboard / riser box)
         free = polys(outline.difference(shapely.union_all([r["geometry"] for r in rooms] + [wall_ink])))
         pockets = [q for q in shapely.get_parts(free) if 0.05 <= q.area < POCKET_M2] if free is not None and not free.is_empty else []
-    topo = topology_qa(rooms, [dd["closure"] for dd in doors],  # a door inside one toilet / shower / change block: cubicle
+    g_all = [r["geometry"] for r in rooms]
+    def indoor_door(ch):  # indoor_only: a door with an indoor room on at least one side (no yard gates / deck doors)
+        return any(s is not None and rooms[s]["category"] != "outdoor" for s in door_sides(ch, g_all))
+    topo = topology_qa(rooms, [dd["closure"] for dd in doors if not (ROLE == "build" and INDOOR_ONLY) or indoor_door(dd["closure"])],
+                       # a door inside one toilet / shower / change block: cubicle
                        cubicle=lambda r: bool(r["name"]) and (r.get("app_category") == "toilet" or "CHANGE" in r["name"].upper()),
                        closet=lambda ch: any(q.distance(ch) < 0.3 for q in pockets))
     linked = collections.Counter(x for q in po for x in (q["a"], q["b"]))
@@ -1355,6 +1412,17 @@ def footprint_ref():
 
 
 CONTAIN_MIN, CONTAIN_BUF = 0.95, 2.0  # partial sheets: share of the drawn plan inside the footprint buffered by this (m)
+INDOOR_ONLY = False  # config indoor_only (2026-12-15): outdoor spaces of the sheet removed before the fit, not exported
+OUTDOOR_RE = re.compile(r"YARD|DECK|PLAY|VERANDAH|OUTDOOR|COURTYARD")  # indoor_only: named spaces that are outdoor
+INDOOR_EDGE_MIN = 0.5  # indoor_only: an unnamed face is indoor when this share of its boundary runs along named indoor rooms
+INDOOR_LINK_MAX_M = 60.0  # indoor_only: a wing without a direct door: its door nearest the walk network, link up to this
+INDOOR_THIN_M = 0.3  # indoor_only: bands of an indoor face narrower than twice this are trimmed (deck edge gaps)
+STREET_DOOR_M = 8.0  # indoor_only: an external door whose clear link (crossing no indoor part) is this short is a street door
+DROP_DETACHED = False  # indoor_only + config detached_blocks: drop: only the largest indoor part (others stand apart in the yard)
+DETACHED = {}  # level -> room ids of dropped detached blocks (report)
+DECK_PATH = None  # indoor_only + config deck_path {from: [rooms], to: [rooms], offset_m, note}: approximate path along a covered deck
+DECK_LOG = {}  # the deck path as built (report, fixes log)
+OUTDOOR_ROOMS = set()  # indoor_only: room ids read as outdoor from the sheet (config outdoor_rooms, e.g. an external entry stair)
 NORTH_DEG = None  # the sheet's north arrow, deg counter-clockwise from sheet up (build_building: read from the sheets / config)
 NORTH_TOL = 15.0  # deg; the fit rotation stays within -NORTH_DEG +- this
 
@@ -1450,8 +1518,9 @@ def contain_fit(plan, ref):
 def level_fit(lv, ref):
     """(fit-level -> MGA anchor, residuals): rigid outline fit, or containment of the drawn plan (FIT_MODE containment)."""
     if FIT_MODE == "containment":
-        a3, res = contain_fit(drawn_extent(lv[FIT_LEVEL]), ref)
-        return a3, {**res, "note": f"containment (partial sheet): {res['inside']:.1%} of the drawn plan inside the footprint "
+        a3, res = contain_fit(lv[FIT_LEVEL]["outline"] if INDOOR_ONLY else drawn_extent(lv[FIT_LEVEL]), ref)
+        return a3, {**res, "note": f"containment ({'indoor part' if INDOOR_ONLY else 'partial sheet'}): {res['inside']:.1%} of the "
+                                   f"{'indoor part' if INDOOR_ONLY else 'drawn plan'} inside the footprint "
                                    f"+ {CONTAIN_BUF:g} m (>= {CONTAIN_MIN:.0%}), {res['edge_within_1m']:.1%} of its outline within 1 m of the footprint edge"
                                    + ("" if NORTH_DEG is None else f"; north arrow {NORTH_DEG:+.0f} deg, rotation {a3['rotation_deg']:.1f} deg")}
     a3 = fit(lv[FIT_LEVEL]["outline"], ref, rot_window=None if NORTH_DEG is None else (-NORTH_DEG, NORTH_TOL))
@@ -1656,7 +1725,9 @@ def build(lv, backgrounds=False):
     for k, r in enumerate(rooms2):
         if r["name"].upper() != "ENTRY" and not (ROLE == "build" and re.search(r"\bENTRY\b", r["name"].upper())):
             continue
-        on = r["geometry"].exterior.intersection(ol.exterior.buffer(FACADE_BUF))
+        if INDOOR_ONLY and r["category"] == "outdoor":  # an outdoor entry landing: the doors onto it are the entrances
+            continue
+        on = r["geometry"].exterior.intersection(ol.boundary.buffer(FACADE_BUF))
         segs = [s for s in shapely.get_parts(shapely.line_merge(on) if on.geom_type == "MultiLineString" else on)
                 if s.length > 0]
         if segs:
@@ -1690,7 +1761,7 @@ def build(lv, backgrounds=False):
                 dedup_pt = q["geometry_mga"].centroid
                 if all(dedup_pt.distance(o["geometry"]) > 1.0 for o in dedup):
                     dedup.append({"geometry": dedup_pt, "kind": "door", "rooms": [rooms2[k]["room_id"]], "room": k,
-                                  "facade_m": None})
+                                  "facade_m": None, "portal": q["kind"]})
     if ROLE == "build":  # ENTRY / AIRLOCK / FOYER / ENTRANCE / LOBBY rooms whose outer wall lies within ENTRY_FP_M of
         # the fitted footprint edge: an entrance at their external door, else at the middle of that wall
         fp_edge = footprint_ref().exterior
@@ -1712,6 +1783,57 @@ def build(lv, backgrounds=False):
                 dedup.append({"geometry": pt, "kind": "door" if dz else "entry", "rooms": [r["room_id"]], "room": k,
                               "facade_m": None if dz else round(max(g.length for g in segs), 1), "rule": "named entrance room"})
     ext = dedup
+    deck_doors = []  # indoor_only: external doors that are no entrances (onto a deck / yard; deck_path joins some of them)
+    if INDOOR_ONLY and ext:  # indoor part only: entrances = its external doors whose straight link to the nearest walk edge
+        # crosses no outdoor space of the sheet (yard / deck) and no indoor part; a part (wing) without one: its door with the
+        # shortest link crossing no indoor part (<= INDOOR_LINK_MAX_M), approximate
+        og = json.loads(OUTDOOR.read_text(encoding="utf-8"))
+        tm = Transformer.from_crs(4326, 7854, always_xy=True)
+        walk_l = [LineString(np.c_[tm.transform(*np.array([q[:2] for q in ge]).T)])
+                  for ge, ed in zip(og["geom"], og["edges"]) if ge and ed[4] == "walk"]
+        wt_l = shapely.STRtree(np.asarray(walk_l, dtype=object))
+        yard = shapely.union_all([r["geometry_mga"] for r in rooms2 if r["category"] == "outdoor"] + [shapely.Polygon()])
+        ind_m = to_mga[G](ol)
+        ext = [e for e in ext if rooms2[e["room"]]["category"] != "outdoor"  # a door of an outdoor landing / yard: none
+               and e.get("portal") != "opening"]  # an opening onto an outdoor space (partition gap): no drawn door
+        bl = gpd.read_file(CITY_BUILDINGS).to_crs(7854)
+        others = shapely.union_all([shapely.make_valid(b) for b in bl.geometry if b.distance(ref) < 2 * INDOOR_LINK_MAX_M
+                                    and not b.intersects(ref)] + [shapely.Polygon()])  # links cross no other building
+        wpts = shapely.points(np.vstack([shapely.get_coordinates(shapely.segmentize(wl, 1.0)) for wl in walk_l]))
+        for e in ext:  # clear link: to the nearest walk point the straight line reaches without crossing the indoor part
+            p = e["geometry"]
+            dist = shapely.distance(wpts, p)
+            seg, x_min = None, np.inf
+            for j in np.argsort(dist):
+                if dist[j] > INDOOR_LINK_MAX_M:
+                    break
+                s = LineString([p, wpts[j]])
+                x_in = s.difference(p.buffer(1.0)).intersection(ind_m).length
+                x_min = min(x_min, x_in)
+                if x_in < 0.5 and not s.intersects(others):
+                    seg = s
+                    break
+            e["_link"] = seg
+            e["_yard"] = 0.0 if seg is None else seg.difference(p.buffer(1.0)).intersection(yard).length
+            print(f"    external door {e['rooms'][0]} ({p.x:.1f}, {p.y:.1f}): " + (f"no clear link (min {x_min:.1f} m across the indoor part)" if seg is None else
+                  f"clear link {seg.length:.1f} m (straight to the nearest walk edge {dist.min():.1f} m), outdoor spaces {e['_yard']:.1f} m"))
+        keep = [e for e in ext if e["_link"] is not None and e["_link"].length <= STREET_DOOR_M]
+        for part in shapely.get_parts(ind_m):
+            if any(part.distance(e["geometry"]) < 1.0 for e in keep):
+                continue
+            cand = [e for e in ext if part.distance(e["geometry"]) < 1.0 and e["_link"] is not None]
+            if cand:
+                e = min(cand, key=lambda e: e["_link"].length)
+                e["rule"] = (f"approximate (indoor part without a street door: its door nearest the walk network, "
+                             f"{e['_link'].length:.1f} m, {e['_yard']:.0f} m across the sheet's outdoor spaces)")
+                keep.append(e)
+        for e in keep:
+            e["walk_pt"] = Point(e["_link"].coords[-1])
+        print(f"  indoor only: {len(keep)} of {len(ext)} external doors are entrances ("
+              + ", ".join(f"{e['rooms'][0]} {e['_link'].length:.1f} m{' approximate' if 'rule' in e and str(e['rule']).startswith('approximate') else ''}"
+                          for e in keep) + f"; street door = clear link <= {STREET_DOOR_M:g} m)")
+        deck_doors = [{k: v for k, v in e.items() if not k.startswith("_")} for e in ext if not any(e is x for x in keep)]
+        ext = [{k: v for k, v in e.items() if not k.startswith("_")} for e in keep]
     if not ext and INFER_ENTRANCES:  # no external door found: max 3 approximate entrances on the footprint outline nearest
         # the walk network (doors within 1.5 m of it first, else outline points every 2 m), 8 m apart, in the nearest named room
         fp_edge = footprint_ref().exterior
@@ -1810,6 +1932,39 @@ def build(lv, backgrounds=False):
         entrances.append(n)
         door_rows.append({"level": 2, "kind": "entrance", "room_a": ",".join(e["rooms"]), "room_b": "",
                           "geometry": e["geometry"]})
+    if INDOOR_ONLY and DECK_PATH:  # config deck_path (2026-12-15, approved): rooms whose only way in is a covered deck: one
+        # approximate path along it, offset_m outside the indoor outline, joining the deck doors (external doors that are no
+        # entrances) of the listed rooms; edges walk_approx (route step "(approximate)"); no deck rooms / walls / labels exported
+        off = float(DECK_PATH.get("offset_m", 1.0))
+        want = list(DECK_PATH["from"]) + list(DECK_PATH["to"])
+        dd_ = [e for e in deck_doors if e["rooms"][0] in want]
+        part = max(shapely.get_parts(to_mga[G](ol)), key=lambda p: p.area)
+        ring = LineString(part.buffer(off, join_style="mitre").exterior.coords)
+        RL = ring.length
+        s = sorted(ring.project(e["geometry"]) for e in dd_)
+        kg = max(range(len(s)), key=lambda k: (s[(k + 1) % len(s)] - s[k]) % RL)  # the arc holding every door: the ring
+        s0 = s[(kg + 1) % len(s)]                                                  # minus its largest gap between doors
+        a_end = (s[kg] - s0) % RL
+        cum = np.r_[0, np.cumsum([Point(a).distance(Point(b)) for a, b in zip(ring.coords, ring.coords[1:])])][:-1]
+        pos = sorted({round((x - s0) % RL, 3) for x in s} | {round((c - s0) % RL, 3) for c in cum if (c - s0) % RL < a_end})
+        pts = [ring.interpolate((s0 + a) % RL) for a in pos]
+        ns = [g.node(p, G) for p in pts]
+        for a, b, pa, pb in zip(ns, ns[1:], pts, pts[1:]):
+            g.edge(a, b, pa.distance(pb) / WALK_SPEED, "walk_approx")
+        for e in dd_:
+            j = pos.index(round((ring.project(e["geometry"]) - s0) % RL, 3))
+            n_d = g.node(e["geometry"], G)
+            anchors[(G, e["room"])].append((n_d, e["geometry"]))
+            g.edge(n_d, ns[j], e["geometry"].distance(pts[j]) / WALK_SPEED, "walk_approx")
+        arc = LineString(pts)
+        DECK_LOG.update(geometry=arc, length_m=round(arc.length, 1), doors=[e["rooms"][0] for e in dd_],
+                        in_fp=round(arc.intersection(ref.buffer(0.5)).length / arc.length, 3), offset_m=off,
+                        note=DECK_PATH.get("note", "covered deck"))
+        print(f"  deck path ({DECK_LOG['note']}): {DECK_LOG['length_m']} m, {off:g} m outside the indoor outline, joins "
+              f"{len(dd_)} deck doors ({', '.join(DECK_LOG['doors'])}); {DECK_LOG['in_fp']:.0%} within the footprint + 0.5 m")
+        missing = [r for r in want if r not in DECK_LOG["doors"]]
+        if missing:
+            print(f"  deck path: no deck door found for {', '.join(missing)}")
     # connectors: lifts by name, stairs matched level to level by position (< 3 m, registered frame)
     stops = {}
     for L in sorted(lv):
@@ -1947,8 +2102,7 @@ def build(lv, backgrounds=False):
     wt = shapely.STRtree(np.asarray(walk, dtype=object))
     back = Transformer.from_crs(7854, 4326, always_xy=True)
     for e in ext:
-        j = wt.nearest(e["geometry"])
-        q = nearest_points(walk[j], e["geometry"])[0]
+        q = e.get("walk_pt") or nearest_points(walk[wt.nearest(e["geometry"])], e["geometry"])[0]  # indoor_only: the clear link
         dist = q.distance(e["geometry"])
         lon, lat = back.transform(q.x, q.y)
         links.append({"node": e["node"], "kind": e["access"], "step_free": e["access"] != "steps" and not e.get("sf_excluded"), "rooms": e["rooms"],
@@ -2066,7 +2220,8 @@ def build(lv, backgrounds=False):
                                   "topology_src": "plans", "geometry": r["geometry_mga"]}
                                  for L, d in lv.items() for r in d["rooms"]], crs=7854)
     rooms_df.to_file(gpkg, layer="rooms")
-    walls = gpd.GeoDataFrame([{"level": L, "geometry": to_mga[L](d["wall_ink"])} for L, d in lv.items()], crs=7854)
+    walls = gpd.GeoDataFrame([{"level": L, "geometry": to_mga[L](d["wall_ink"].intersection(d["outline"]) if INDOOR_ONLY else d["wall_ink"])}
+                              for L, d in lv.items()], crs=7854)  # indoor_only: no yard / deck line work
     walls.to_file(gpkg, layer="walls", mode="a")
     gpd.GeoDataFrame(door_rows, crs=7854).to_file(gpkg, layer="doors", mode="a")
     st_rows = [{"level": L, "conn_id": cid, "kind": kind, "geometry": lv[L]["rooms"][i]["geometry_mga"]}
@@ -2093,6 +2248,38 @@ def build(lv, backgrounds=False):
         update_label_csv(lv[L]["rooms"], {f["room_id"]: f["room"] for f in lv[L]["fixtures"]}, L)
     write_report(lv, a3, res, shift, reg, ext, z_ring, z02, z_floor, links, stops, conn_kinds, qa_rows, g, outdoor_rows,
                  overlay, acc)
+    if INDOOR_ONLY:
+        write_fixes(res, ref)
+
+
+def write_fixes(res, ref):
+    """indoor_only builds: the plan-build fixes in the autofix log format (gis/plans/fixlist/<code>_fixes.csv / .gpkg,
+    confidence high / medium / low; > 10 % low: approximate indoor map in the app index)."""
+    rows = [{"level": str(FIT_LEVEL), "room_id": "", "issue": "georeference", "fix": res.get("note", ""), "confidence": "medium",
+             "geometry": ref.centroid}]
+    rows += [{"level": str(lvl), "room_id": ",".join(ids), "issue": "detached",
+              "fix": "detached block not exported (stands apart in the yard, reached only across it)", "confidence": "medium",
+              "geometry": None} for lvl, ids in DETACHED.items() if ids]
+    if DECK_LOG:
+        rows.append({"level": str(GROUND), "room_id": ",".join(DECK_LOG["doors"]), "issue": "unreachable",
+                     "fix": f"approximate path along the {DECK_LOG['note']} ({DECK_LOG['length_m']} m, walk_approx, "
+                            f"{DECK_LOG['offset_m']:g} m outside the indoor outline) joining the deck doors", "confidence": "low",
+                     "geometry": DECK_LOG["geometry"]})
+    fx = ROOT / "gis" / "plans" / "fixlist"
+    fx.mkdir(parents=True, exist_ok=True)
+    cols = ["code", "level", "room_id", "issue", "fix", "confidence"]
+    rows = [{"code": CODE, **r} for r in rows]
+    gdf = gpd.GeoDataFrame(rows, geometry="geometry", crs=7854).to_crs(4326)
+    (fx / f"{CODE}_fixes.gpkg").unlink(missing_ok=True)
+    gdf[cols + ["geometry"]].to_file(fx / f"{CODE}_fixes.gpkg", layer="fixes", driver="GPKG")
+    with open(fx / f"{CODE}_fixes.csv", "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=cols + ["lon", "lat"])
+        w.writeheader()
+        for r, gm in zip(rows, gdf.geometry):
+            q = gm.representative_point() if gm is not None and not gm.is_empty else None
+            w.writerow({**{k: r[k] for k in cols}, "lon": None if q is None else round(q.x, 7), "lat": None if q is None else round(q.y, 7)})
+    low = round(100 * sum(r["confidence"] == "low" for r in rows) / len(rows), 1)
+    print(f"  fixes: {len(rows)} -> {fx / (CODE + '_fixes.csv')}; low {low} %" + (" -> approximate indoor map" if low > 10 else ""))
 
 
 def read_access():
@@ -2156,7 +2343,7 @@ def targets_qa(lv, stops, centres, comp, comp_sf, ent_c, ent_sf, overlaps):
         for rid in ext_lab - set(TARGET_EXCEPTIONS):
             TARGET_EXCEPTIONS[rid] = "label outside the building outline or in its external wall band (external)"
         if ROLE == "build":  # a ramp touching the outline with no door / opening to any room: external ramp
-            ring = d["outline"].exterior
+            ring = d["outline"].boundary
             for k, r in enumerate(rooms):
                 if "RAMP" in (r["name"] or "").upper() and not d["linked"].get(k) and r["geometry"].distance(ring) < 2 * EXT_BAND_M \
                         and r["room_id"] not in TARGET_EXCEPTIONS:
@@ -2301,6 +2488,14 @@ def write_report(lv, a3, res, shift, reg, ext, z_ring, z02, z_floor, links, stop
     for o in outdoor_rows:
         L.append(f"| L{o['level']:02d} | {o['room_id']} | {o['name']} | {o['area_m2']} | {o['walk_inside_m']} | "
                  f"{o['walk_dist_m']} | {', '.join(o['opens_to']) or 'none'} |")
+    if INDOOR_ONLY:
+        L += ["", f"Indoor part only (config indoor_only): fit = {res.get('note', '')}"]
+        L += [f"- detached blocks not exported (stand apart in the yard, reached only across it): L{lvl:02d} {', '.join(ids)}"
+              for lvl, ids in DETACHED.items() if ids]
+        if DECK_LOG:
+            L.append(f"- deck path (approximate, walk_approx, low confidence): along the {DECK_LOG['note']}, {DECK_LOG['length_m']} m, "
+                     f"{DECK_LOG['offset_m']:g} m outside the indoor outline, joins the deck doors of {', '.join(DECK_LOG['doors'])}; "
+                     f"{DECK_LOG['in_fp']:.0%} within the footprint + 0.5 m; no deck rooms / walls / labels exported")
     L += ["", f"## Edits ({EDITS.name if EDITS.exists() else 'none'})"]
     for lvl, d in lv.items():
         L.append(f"- L{lvl:02d}: split lines used {d['n_split_lines']}; door points: "

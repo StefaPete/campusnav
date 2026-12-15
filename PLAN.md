@@ -1577,3 +1577,21 @@ building's nodes at a level it publishes no floor for as outdoors and words that
 (approximate)" / "Take the lift down and leave SAHMRI (approximate)". Targets: (a) 40/40, (b) 100 % of 64, (c) 150/150,
 (d) 95.2 % / 0.
 Feedback without login (2026-12-15): in-app form (problem / suggestion, description, optional public email; campus, view, floor, route, version added) with Cloudflare Turnstile (sitekey 0x4AAAAAAGu02BjZLow6LsqT, action campusnav_feedback, hostname stefapete.github.io only; script loaded on first open; local runs render Cloudflare's test sitekey) posting to the Worker https://campusnav-feedback.speters-tum.workers.dev/feedback (source worker/ in StefaPete/campusnav-feedback, deployed from there; siteverify with action + hostname check, KV rate limit 5 per IP per hour, files a public issue). Secrets TURNSTILE_SECRET (widget secret rotated after it was shared in a chat, written via stdin, siteverify dummy test invalid-input-response) and GITHUB_TOKEN (fine-grained, Issues read / write, typed by the user) bound with wrangler secret put; none in either repo. Worker tests 8/8 (mocked); ui_check mocks Turnstile and the endpoint.
+CC Child Care Centre (2026-12-15): plan build (build_building.py CC, sheet A730PL01 from CW_PDF_drawing_list.xlsx, not the
+preprocessed json). Scale 1:200 (config; printed areas agree: airlock 0 %, office -1.4 %, laundry -1.5 %), north arrow 0 deg,
+fit rotation 5.0 deg (Waymouth St bearing; edge match flat within +-2 deg). kaurna_slice1.py `indoor_only` (config; only CC):
+spaces named YARD / DECK / PLAY / VERANDAH / OUTDOOR / COURTYARD, config `outdoor_rooms` (CC1-90 FRONT ENTRY, the external entry
+steps) and unnamed faces with < 50 % of their boundary along named indoor rooms are outdoor, removed before the fit and not
+exported (no rooms, walls, labels or routing; walls clipped to the indoor outline); bands < 0.6 m wide along the decks trimmed
+from indoor faces; the outline keeps holes that hold outdoor spaces; `detached_blocks: drop` keeps the largest indoor part (the
+north activity block CC1-16..23 stands apart in the play yard, OSM way/1410286245, reached only across the yard: not exported);
+containment fit of the indoor part in OSM way/287048552 (the footprint at the user's CC point): 99.4 % inside + 2 m (95.4 % inside),
+51.9 % of its edge within 1 m. Entrances: external doors (no openings) whose straight link to a walk edge crosses no indoor part
+and no other building, <= 8 m: CC1-01 FOYER front door (6.3 m; step-free via the switchback ramp CC1-E03, config entry_access).
+Gate (b) counts doors with an indoor room on at least one side. Labels: 7 leader ends replaced by their text positions, CC1-09 /
+08A / 08B added. The activity wing (CC1-30..39) opens only onto the covered southern deck: config `deck_path` (approved): one
+approximate path 1 m outside the indoor outline along the deck, 49.2 m, joining the deck doors of CC1-01 / 32 / 34 / 36 / 38,
+edges walk_approx, 100 % within the footprint; logged low in gis/plans/fixlist/CC_fixes (3 fixes, 33 % low: index.json
+approximate: true, popup "Approximate indoor map"). app.js: a walk step over a walk_approx edge ends "(approximate)" (also the
+SA ground walk). Targets: (a) 36/36, (b) 100 % of 28, (c) 27/27 standard + step-free (CC1-11 MULTIPURPOSE, opening only onto
+the northern deck, listed as the single miss), (d) 98.2 % / 0. SA / DP rebuilt with the new code: identical graphs.

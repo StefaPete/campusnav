@@ -958,6 +958,7 @@ function buildSteps(r) {
       last.m += m;
       last.z1 = cs[cs.length - 1][3];
       last.steps ||= p.kind === 'steps';
+      last.approx ||= /_approx$/.test(p.kind); // an invented walk (walk_approx: deck path, ground walk)
       continue;
     }
     // a ride on in the same lift / stair: consecutive connector edges of one kind whose stops lie within 1.5 m (or the same
@@ -998,7 +999,7 @@ function buildSteps(r) {
       const target = !next ? placeLabel(state.to) : enterBy ? enterBy.name : next.type === 'conn' ? `the ${connName(next.via)}`
         : next.type === 'door' ? (run.type === 'out' ? `the ${next.bname} entrance` : 'the exit') : next.type === 'ramp' ? 'the ramp' : '';
       steps.push({ text: `Walk about ${roundTo5(run.m)} m${run.type === 'out' ? ' outside' : ''}${run.steps ? ' (with steps)' : ''}`
-        + `${target ? ` to ${target}` : ''}`, level: run.level, bldg: run.type === 'out' ? '' : run.bldg, metres: run.m });
+        + `${target ? ` to ${target}` : ''}${run.approx ? ' (approximate)' : ''}`, level: run.level, bldg: run.type === 'out' ? '' : run.bldg, metres: run.m });
     }
   });
   if (!runs.length || runs[runs.length - 1].type === 'conn' || runs[runs.length - 1].type === 'door') {
