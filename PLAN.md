@@ -1740,3 +1740,13 @@ its 0.8 m passages and its doors, the room its doors; else its pre-v2 shape wher
 IDs from names (id_from_name()): a generated <code><level>-Unn whose name holds a room id of that level ("MALE HB12-64A") takes
 it and the name without it unless the id is taken; it keeps its pool (circulation) role; protection treats the published U id
 as the same room. Logged per room (size: ... carved / grown / restored / too big: no wall corner fits / too small ...).
+Round 8 results (published batches A-C: ebeb294 EM Y, a586883 PH WL BH EH, be7b61f RR LS BE; live_check 79/79 each): flagged
+rooms (> 40 % vs pre-v2 or < 3 m2) / share of rooms with a printed area within x0.67-1.5 of it, before -> after: EM 26 -> 21,
+79 -> 83 %; Y 24 -> 20, 36 -> 39 %; PH 17 -> 20, 49 -> 53 %; WL 16 -> 10, 89 -> 91 %; BH 17 -> 16, 42 -> 44 %; EH 4 -> 3,
+84 -> 88 %; RR 4 -> 4, 85 -> 92 %; LS 3 -> 1, 33 -> 67 %; BE 7 -> 7, 73 -> 73 %. Audit over all v2 buildings 234 -> 218 flagged.
+Not published: AU (gate passes, share 71 -> 67 %; without the size pass 70 %), CS (gate passes, 80 -> 76 %; without it 78 %):
+rooms such as AU2-12 / 13 / 14 are oversized before the correction (no wall corner fits) because autofix's inferred doors, which
+depend on the previous pass's shapes, differ between builds (the 7B feedback loop); HB (L10 / L11 rooms not reachable: HB10-48,
+HB10-90, HB11-49, HB11-53, HB11-29; also without the size pass) and DB (route check: wall crossings in DB5-11, DB7-06; also
+without it): today's code against their older builds, not the size pass. ids from names apply to HB only (L10-L14, held).
+Many too-big rooms stay unchanged because no wall corner fits (e.g. RR2-07, Y1-54A, WL2-10).
