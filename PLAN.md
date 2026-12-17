@@ -1690,3 +1690,17 @@ walls, graph nodes / edges, entrances, search, labels, outline; connectors to th
 1 m, unmatched ones reported). PINNED_LEVELS = {"AU": {0: "fec6baf"}}: re-exports take AU L0 from that commit's published files
 (git show). Tests (test_import_models): protect (same floor -> replaced; a lost named room or 25 % less floor -> kept) and
 splice (L0 from the source, the lift re-linked within 1 m; a stop 8 m away reported, not linked).
+Round 5 (2026-12-17): (1) AU1-35 not changed: it lies on a detached strip ~1 m wide, ~6 m east of the main L1 floor (with
+AU1-U08 / U09 / U11 / U26 / U28 / U34, all unreachable); the nearest reachable space is 1.77 m away, so rule 8 (a door to a
+reachable neighbour sharing an edge, <= 0.6 m) does not apply; a link would invent a 1.8 m passage. (2) 7B review
+(gis/plans/7B/7B_review.png, local): the batch-1 and round-2 regularisers give the same shapes as round 3 on today's input, so
+the change comes from the converted input, not the round-2 / 3 rules: B1-01 / B1-02 / B1-04 / B1-10 labels now share one 59 m2
+face (open area: model polygons squared, B1-04 12.2 m2 takes its model extent over the U08 strip); B1-10's model label lies in
+that face, so it keeps its autofix-carved 3 x 3 m polygon in the yard (live gave that square to circulation U05); B1-05 is
+squared in its 29 m2 open face (2.4 m2). Not published. (3) ER L1: the west strip (11 m2 services, 0.38 m wide) is removed by the
+band rule (two parallel wall lines: a cavity / duct, wall). Floor lost besides it came from apply() keeping one polygon per
+room (ER1-10 in two parts lost 3.8 m2) and the lost-floor step skipping pieces < 0.5 m2: regularise now keeps the part holding
+the label and returns the other parts to the lost-floor step, and pieces 0.1-0.5 m2 join the neighbour with the longest open
+edge. ER v2 (measured without the protection splice): L0 98.1 %, L1 95.2 %, L2 100 % (old shapes) of the published floor net of
+walls, gate passes; with the round-4 protection L1 loses 9.8 % of the published floor (the west strip counts as published floor)
+and keeps its published shapes, and that mixed ER fails the route check (ER2-04 no route): ER not published.

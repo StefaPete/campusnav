@@ -64,7 +64,8 @@ HOLE_M2 = 20.0  # outline holes smaller than this are gaps between the model roo
 CIRC_SIMPLIFY_M = 0.05
 BAND_MIN_M, BAND_MAX_M = 0.08, 0.6  # round 3: parallel wall lines this far apart are one wall band (a double-line wall)
 BAND_OVERLAP = 0.7  # ... when they overlap along >= this share of the shorter line
-CIRC_JOIN_M = 0.5  # circulation pieces sharing this much edge (across a closure / sill) are one space
+CIRC_JOIN_M = 0.5
+LOST_MIN_M2 = 0.1  # floor in no room: pieces from this size are kept (< MIN_FACE_M2 join a neighbour)  # circulation pieces sharing this much edge (across a closure / sill) are one space
 U_ID = re.compile(r"-U\d+$")
 
 
@@ -749,11 +750,31 @@ def level(lv, rooms, wl, nodes, theta, origin, code):
         done = shapely.union_all([done, g])
     # no lost floor (round 3): floor inside the outline in no room and not wall (wall lines, bands, wall bodies) becomes circulation,
     # joined to the circulation it shares the longest open edge with (not along a wall line), else its own unnamed space
+    # a room in several parts keeps the part holding its label (else the largest): apply() publishes one polygon per room, so
+    # the other parts would vanish (ER1-10 lost 3.8 m2); they go back to the floor below (round 5)
+    for rid, (g, act, d, nr) in list(after.items()):
+        ps = parts(g) if g is not None else []
+        if len(ps) > 1:
+            h = (holding(g, lab[rid]) if rid in lab else None) or max(ps, key=lambda q: q.area)
+            after[rid] = (h, act, d, nr)
+            done = done.difference(shapely.union_all([q for q in ps if not q.equals(h)]).buffer(0.01))
     wallz = shapely.union_all(bodies + [B, W.buffer(0.02)])
     lost = outline.difference(done.buffer(0.02)).difference(wallz)
     wline = W.buffer(0.05)
     for q in sorted(parts(lost), key=lambda q: -q.area):
-        if q.area < MIN_FACE_M2 or width(q) < 0.1:
+        if q.area < LOST_MIN_M2 or width(q) < 0.1:
+            continue
+        if q.area < MIN_FACE_M2:  # a sliver: joins the neighbour (any room) with the longest open shared edge
+            nb = {k: q.boundary.intersection(v[0].buffer(0.06)).difference(wline).length for k, v in after.items()
+                  if v[0] is not None and v[0].distance(q) < 0.06}
+            k = max(nb, key=nb.get, default=None)
+            if k is not None and nb[k] >= 0.2:
+                g, act, d, nr = after[k]
+                others = shapely.union_all([v[0] for k2, v in after.items() if k2 != k and v[0] is not None])
+                u = polys(shapely.union_all([g, q.buffer(0.03)]).buffer(-0.03).intersection(outline).difference(others))
+                if len(parts(u)) == 1:
+                    after[k] = (u, act, d, nr)
+                    done = shapely.union_all([done, q])
             continue
         circ_ids = [k for k, v in after.items() if v[1] == "circulation" and v[0] is not None and v[0].distance(q) < 0.06]
         sh = {k: q.boundary.intersection(after[k][0].buffer(0.06)).difference(wline).length for k in circ_ids}
