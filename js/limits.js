@@ -15,18 +15,24 @@ export function merc(lon, lat) {
   return [(lon + 180) / 360, 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)];
 }
 
-// Phase 2g: the visible map area excludes the desktop side panel (css --panel-w 360 px + 12 px margin) and the
-// mobile bottom sheet at its default height (max-height 46vh, viewports <= 700 px wide). Same constants in
-// scripts/app/build_app_data.py (visible_area).
+// Phase 2g: the visible map area excludes the desktop side panel (css --panel-w 360 px + 12 px margin), the
+// mobile bottom sheet at its default height (1/3, viewports <= 600 px wide; 2026-12-17) and the landscape-phone side
+// panel (33 % of the width, height <= 500 px, 601-1000 px wide). Same constants in scripts/app/build_app_data.py
+// (visible_area).
 export const PANEL_PX = 372;
-export const MOBILE_MAX_W = 700;
-export const SHEET_FRAC = 0.46;
+export const MOBILE_MAX_W = 600;
+export const SHEET_FRAC = 1 / 3;
+export const SIDE_MAX_H = 500;
+export const SIDE_MAX_W = 1000;
+export const SIDE_FRAC = 0.33;
 export const MIN_ZOOM_EXTRA = 2.0;  // default of campuses.json min_zoom_extra_levels (config.yaml)
 export const START_MARGIN = 0.25;   // a campus opens at its fit zoom minus this (some room around it)
 
 /** Visible map area [w, h] (px) of a w x h viewport: without the side panel (desktop) or the sheet (mobile). */
 export function visibleArea(w, h) {
-  return w <= MOBILE_MAX_W ? [w, h * (1 - SHEET_FRAC)] : [Math.max(1, w - PANEL_PX), h];
+  if (w <= MOBILE_MAX_W) return [w, h * (1 - SHEET_FRAC)];
+  if (h <= SIDE_MAX_H && w <= SIDE_MAX_W) return [w * (1 - SIDE_FRAC), h];
+  return [Math.max(1, w - PANEL_PX), h];
 }
 
 /** Zoom at which a campus outline bbox [w, s, e, n] just fits the visible area of a w x h px viewport. */

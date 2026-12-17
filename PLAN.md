@@ -1630,3 +1630,18 @@ unreachable after --infer), HB (L13 < 70 %, L12 circulation pieces unreachable),
 builds (K DP L LB JS S SA CC) are not regenerated (their rooms are the plan's wall faces; convert cannot rebuild their ramps,
 zones, invented access or the CC deck path); measured against their walls + v2 closures: K 94 / 87 / 83 -> 96 / 91 / 86 %, DP
 94 / 92 -> 96 / 96 %, L 93 -> 96 %, LB 94 / 95 -> 96 / 99 %.
+Mobile bottom sheet (2026-12-17; width <= 600 px; desktop unchanged): the fixed 50 % panel is a bottom sheet with a drag handle
+and three snap heights: min (handle + one-line From -> To / route summary, 72 px + safe area), default (1/3 of the screen) and
+max (85 %, a map strip stays above). Pointer drag on the sheet header with velocity snap (> 0.4 px/ms goes to the next snap, else
+the nearest); header buttons "Map" (maximise map -> min) and "Menu" (maximise menu -> max); a tap on the handle toggles min <->
+default. Content scrolls inside the sheet (overscroll-behavior: contain); the page never scrolls. A rendered route sets default
+(map >= 50 %) and is fitted to the visible map (padding = sheet height + controls), refitted after each sheet change; the steps
+list scrolls in the sheet. Focus in From / To / search -> max, a choice -> default; the keyboard inset (visualViewport) lifts
+the sheet so inputs stay visible. map.resize() after each change; zoom / 3D / feedback controls and the floor rail sit above the
+sheet (hidden at max), popups above the sheet. Landscape phones (height <= 500 px, width 601-1000 px): a left side panel (33 % of
+the width; min = header only, max 60 %), same buttons. The last sheet height is kept for the session (sessionStorage). Choose on
+map -> min. limits.js / build_app_data.py: the visible-area model has the side-panel case (map 67 % of the width; data not
+regenerated, the limits only get wider). ui_check at 360 x 640, 375 x 667, 390 x 844 and 667 x 375: default map share >= 66 %,
+route -> map >= 50 % with >= 3 steps scrolling in the sheet and the route inside the visible map, Map / Menu buttons, handle
+toggle, flick and slow-drag snaps, focus -> max with the input visible, choice -> default, controls not covered, page not
+scrolled, session memory; 1280 x 800 panel unchanged.

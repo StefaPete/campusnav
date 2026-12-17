@@ -142,13 +142,18 @@ const state = { level: 1, from: null, to: null, selected: null, stepFree: false,
 let urlReady = false; // initFromUrl done: syncUrl may write the URL
 const metres = ([x0, y0], [x1, y1]) => Math.hypot((x1 - x0) * graph.kx, (y1 - y0) * graph.ky);
 const outdoorOn = () => !!outdoorJson; // point routing on the selected campus
-const isMobile = () => matchMedia('(max-width: 700px)').matches;
+// layout (2026-12-17): 'sheet' (<= 600 px wide: bottom sheet), 'side' (landscape phone, height <= 500 px: left panel), 'desk'
+const MQ_SHEET = matchMedia('(max-width: 600px)'), MQ_SIDE = matchMedia('(max-height: 500px) and (min-width: 601px) and (max-width: 1000px)');
+const layout = () => (MQ_SHEET.matches ? 'sheet' : MQ_SIDE.matches ? 'side' : 'desk');
+const isMobile = () => layout() !== 'desk';
+const sheet = { snap: 'default', h: 0, w: 0, kb: 0, fit: null, t: 0 }; // mobile sheet state (setSheet)
 // map padding beside the panel / sheet for fitBounds. MapLibre adds the map's current padding (cur) to it,
 // so clamp the sum to leave >= 80 px of the canvas free (a tall sheet with the profile would otherwise
 // make fitBounds fail on phones)
 const padding = (cur = { top: 0, right: 0, bottom: 0, left: 0 }) => {
-  const p = isMobile()
-    ? { top: 60, right: 70, left: 20, bottom: $('panel').offsetHeight + 20 }
+  const L = layout(), pr = $('panel').getBoundingClientRect();
+  const p = L === 'sheet' ? { top: 60, right: 70, left: 20, bottom: (sheet.h || pr.height) + sheet.kb + 20 } // the visible map above the sheet
+    : L === 'side' ? (sheet.snap === 'min' ? { top: pr.height + 20, right: 70, left: 20, bottom: 20 } : { top: 20, right: 70, bottom: 20, left: sheet.w + 20 })
     : { top: 60, right: 80, bottom: 60, left: $('panel').offsetWidth + 40 };
   const el = $('map'), h = (el.clientHeight || innerHeight) - cur.top - cur.bottom,
     w = (el.clientWidth || innerWidth) - cur.left - cur.right;
@@ -778,11 +783,11 @@ function pick(i) {
   $('q').value = '';
   renderResults();
   $('q').blur();
-  if (isMobile()) $('panel').classList.remove('open');
+  if (isMobile()) setSheet('default');
   if (room.kind === 'building') selectBuilding(room); else selectRoom(room);
 }
 $('q').addEventListener('input', renderResults);
-$('q').addEventListener('focus', () => { if (isMobile()) $('panel').classList.add('open'); });
+$('q').addEventListener('focus', () => { if (isMobile()) setSheet('max'); }); // typing (keyboard open): sheet to max
 $('q').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') pick(0);
   if (e.key === 'Escape') { $('q').value = ''; renderResults(); }
@@ -930,6 +935,8 @@ function drawRoute(r) {
   renderRouteProfile(prof);
   const b = new maplibregl.LngLatBounds();
   r.coords.forEach(([x, y]) => b.extend([x, y]));
+  sheet.fit = b; // refit to the visible map when the sheet height changes
+  if (isMobile()) setSheet('default', { fit: false }); // route: map >= 50 % (default sheet 1/3); the steps scroll in the sheet
   map.fitBounds(b, { padding: padding(map.getPadding()), maxZoom: 20, duration: 600 });
 }
 
@@ -1055,7 +1062,7 @@ function startChoose(which) {
   map.setLayoutProperty('walk-net', 'visibility', 'visible');
   for (const k of ['from', 'to']) $(`${k}-pick`).setAttribute('aria-pressed', k === which);
   showMessage(`${isMobile() ? 'Tap' : 'Click'} the map to set the ${which === 'from' ? 'start' : 'destination'} (paths in green; Esc cancels).`);
-  if (isMobile()) $('panel').classList.remove('open');
+  if (isMobile()) setSheet('min');
 }
 function endChoose() {
   if (!state.choosing) return;
@@ -1355,9 +1362,90 @@ document.addEventListener('click', (e) => {
   if (e.target.closest('a.about-link')) { e.preventDefault(); $('about').showModal(); }
 });
 $('about-close').onclick = () => $('about').close();
-const toggleSheet = () => $('panel').classList.toggle('open');
-$('handle').onclick = toggleSheet;
+// ---------- mobile sheet (2026-12-17) ----------
+// 'sheet': height snaps min (handle + one-line summary, ~72 px + safe area) / default (1/3 of the visible screen) / max (85 %);
+// drag with velocity snap, "Map" (-> min) / "Menu" (-> max) buttons, tapping the handle toggles min <-> default. 'side'
+// (landscape phones): left panel 33 % (map >= 66 %; max 60 %), min = a header card. The user's last choice is kept for the session; the
+// keyboard inset (visualViewport) lifts the sheet; map.resize() and a refit of the route after every change.
+function safeBottom() { const v = parseFloat(getComputedStyle($('panel')).paddingBottom) - 12; return Number.isFinite(v) ? Math.max(0, v) : 0; }
+function vview() { const v = window.visualViewport; return v ? { h: v.height, kb: Math.max(0, Math.round(innerHeight - v.height - v.offsetTop)) } : { h: innerHeight, kb: 0 }; }
+const sheetHeights = (h) => ({ min: Math.round(72 + safeBottom()), default: Math.round(h / 3), max: Math.round(h * 0.85) });
+function setSheet(snap, { user = false, px = null, fit = true } = {}) {
+  const p = $('panel'), L = layout(), root = document.documentElement.style;
+  if (L === 'desk') { p.classList.remove('min', 'max'); root.removeProperty('--sheet-h'); root.removeProperty('--kb'); sheet.h = 0; sheet.kb = 0; return; }
+  if (snap) sheet.snap = snap;
+  if (user && snap) sessionStorage.setItem('campusnav.sheet', snap);
+  const { h, kb } = vview();
+  sheet.kb = L === 'sheet' ? kb : 0;
+  p.classList.toggle('min', sheet.snap === 'min' && px == null);
+  p.classList.toggle('max', sheet.snap === 'max' && px == null);
+  if (L === 'sheet') sheet.h = px ?? sheetHeights(h)[sheet.snap];
+  else sheet.w = Math.round(innerWidth * (sheet.snap === 'max' ? 0.6 : 0.33));
+  root.setProperty('--sheet-h', `${sheet.h}px`);
+  root.setProperty('--kb', `${sheet.kb}px`);
+  if (px != null) return; // dragging
+  clearTimeout(sheet.t);
+  sheet.t = setTimeout(() => { // after the CSS transition
+    map.resize();
+    if (fit && sheet.fit && !$('route').hidden) map.fitBounds(sheet.fit, { padding: padding(map.getPadding()), maxZoom: 20, duration: 300 });
+  }, 230);
+}
+const SNAPS = ['min', 'default', 'max'];
+$('sheet-min').onclick = () => setSheet('min', { user: true });
+$('sheet-max').onclick = () => setSheet('max', { user: true });
+const toggleSheet = () => setSheet(sheet.snap === 'min' ? 'default' : 'min', { user: true });
+$('handle').onclick = () => { if (sheet.dragged) { sheet.dragged = false; return; } toggleSheet(); }; // a tap, not the end of a drag
 $('handle').onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleSheet(); } };
+$('sheethead').addEventListener('pointerdown', (e) => {
+  if (layout() !== 'sheet' || e.target.closest('button')) return;
+  const p = $('panel'), y0 = e.clientY, h0 = sheet.h, hs = sheetHeights(vview().h), pts = [[e.timeStamp, e.clientY]];
+  let moved = false;
+  $('sheethead').setPointerCapture(e.pointerId);
+  p.classList.add('dragging');
+  const move = (ev) => {
+    if (Math.abs(ev.clientY - y0) > 6) moved = true;
+    pts.push([ev.timeStamp, ev.clientY]);
+    if (pts.length > 6) pts.shift();
+    if (moved) setSheet(null, { px: Math.max(hs.min, Math.min(hs.max, h0 - (ev.clientY - y0))) });
+  };
+  const up = (ev) => {
+    $('sheethead').removeEventListener('pointermove', move);
+    $('sheethead').removeEventListener('pointerup', up);
+    $('sheethead').removeEventListener('pointercancel', up);
+    p.classList.remove('dragging');
+    if (!moved) return; // a tap: the handle's click toggles
+    sheet.dragged = true;
+    setTimeout(() => { sheet.dragged = false; }, 400);
+    const [t0, ya] = pts[0], [t1, yb] = pts[pts.length - 1], v = t1 > t0 ? (yb - ya) / (t1 - t0) : 0; // px / ms, + = down
+    const cur = sheet.h;
+    let snap = SNAPS.reduce((a, k) => (Math.abs(hs[k] - cur) < Math.abs(hs[a] - cur) ? k : a), 'default');
+    if (Math.abs(v) > 0.4) { // a flick: the next snap in its direction
+      const order = SNAPS.filter((k) => (v < 0 ? hs[k] > cur + 1 : hs[k] < cur - 1));
+      if (order.length) snap = v < 0 ? order[0] : order[order.length - 1];
+    }
+    setSheet(snap, { user: true });
+  };
+  $('sheethead').addEventListener('pointermove', move);
+  $('sheethead').addEventListener('pointerup', up);
+  $('sheethead').addEventListener('pointercancel', up);
+});
+// one-line summary in the sheet header: the route, else From -> To
+const sheetSum = () => {
+  const val = (id) => ($(id).classList.contains('muted') ? '' : $(id).textContent.trim()); // muted: the empty-state hint
+  const f = val('from-label'), t = val('to-label');
+  const v = !$('route').hidden && $('summary').textContent ? $('summary').textContent
+    : f || t ? `${f || 'Start?'} → ${t || 'Destination?'}` : 'Search a room or building';
+  if ($('sheet-sum').textContent !== v) $('sheet-sum').textContent = v;
+};
+const sumObs = new MutationObserver(sheetSum);
+for (const id of ['from-label', 'to-label', 'summary']) sumObs.observe($(id), { subtree: true, childList: true, characterData: true, attributes: true });
+sumObs.observe($('route'), { attributes: true, attributeFilter: ['hidden'] });
+sheetSum();
+const relayout = () => setSheet(sheet.snap, { fit: true });
+for (const mq of [MQ_SHEET, MQ_SIDE]) mq.addEventListener('change', relayout);
+addEventListener('resize', relayout);
+window.visualViewport?.addEventListener('resize', relayout);
+setSheet(sessionStorage.getItem('campusnav.sheet') || 'default');
 $('legend').innerHTML = LEGEND.map(([name, cat]) => `<li><i style="background:${CATEGORY_COLOURS[cat]}"></i>${name}</li>`).join('');
 
 // ---------- feedback (2026-12-14): in-app form -> Cloudflare Turnstile -> Worker -> GitHub issue (no account needed) ----------

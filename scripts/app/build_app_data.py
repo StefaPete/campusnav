@@ -114,12 +114,18 @@ def unmerc(x, y):
     return x * 360 - 180, math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * y))))
 
 
-PANEL_PX, MOBILE_MAX_W, SHEET_FRAC = 372, 700, 0.46  # = js/limits.js (side panel / bottom sheet)
+PANEL_PX, MOBILE_MAX_W, SHEET_FRAC = 372, 600, 1 / 3  # = js/limits.js (side panel / bottom sheet; 2026-12-17 mobile sheet)
+SIDE_MAX_H, SIDE_MAX_W, SIDE_FRAC = 500, 1000, 0.33  # landscape phones: left panel
 
 
 def visible_area(w, h):
-    """visible map area (px): without the desktop side panel or the mobile bottom sheet at its default height."""
-    return (w, h * (1 - SHEET_FRAC)) if w <= MOBILE_MAX_W else (max(1, w - PANEL_PX), h)
+    """visible map area (px): without the desktop side panel, the mobile bottom sheet at its default height or the
+    landscape-phone side panel."""
+    if w <= MOBILE_MAX_W:
+        return (w, h * (1 - SHEET_FRAC))
+    if h <= SIDE_MAX_H and w <= SIDE_MAX_W:
+        return (w * (1 - SIDE_FRAC), h)
+    return (max(1, w - PANEL_PX), h)
 
 
 def min_zoom_for(bbox, w, h, extra, tile=512):

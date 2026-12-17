@@ -26,9 +26,10 @@ test('clamp: inside unchanged; each edge and each corner clamped onto the box', 
 // ---------- min zoom ----------
 test('fit zoom from the visible map area (without side panel / bottom sheet), PLAN Phase 2g table', () => {
   assert.deepEqual(visibleArea(1920, 1080), [1548, 1080], 'desktop: minus the 372 px side panel');
-  assert.deepEqual(visibleArea(390, 844).map(Math.round), [390, 456], 'mobile: minus the sheet (46 %)');
+  assert.deepEqual(visibleArea(390, 844).map(Math.round), [390, 563], 'mobile: minus the sheet (1/3, 2026-12-17)');
+  assert.deepEqual(visibleArea(667, 375).map(Math.round), [447, 375], 'landscape phone: minus the side panel (33 %)');
   const table = { CITY_EAST: [17.15, 16.73, 16.30, 15.23], CITY_WEST: [17.34, 16.93, 16.50, 15.28],
-    MAWSON_LAKES: [16.82, 16.40, 15.97, 15.16], MAGILL: [17.39, 16.97, 16.54, 15.73],
+    MAWSON_LAKES: [16.82, 16.40, 15.97, 15.46], MAGILL: [17.39, 16.97, 16.54, 15.99], // 390 x 844: sheet 1/3 (2026-12-17)
     WAITE: [16.94, 16.52, 16.09, 14.98], ROSEWORTHY: [16.31, 15.89, 15.12, 13.90] };
   for (const [id, zs] of Object.entries(table)) {
     [[2560, 1440], [1920, 1080], [1280, 800], [390, 844]].forEach(([w, h], i) => {

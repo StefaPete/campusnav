@@ -125,7 +125,7 @@ header .sub { color: var(--muted); font-size: 13px; }
 #results li.bldg b { min-width: 2.2em; }
 
 /* expanded attribution: wrap within the map area right of the panel (its first item is the Data & attribution link) */
-@media (min-width: 701px) {
+@media (min-width: 601px) {
   .maplibregl-ctrl-bottom-right .maplibregl-ctrl-attrib.maplibregl-compact-show { max-width: calc(100vw - var(--panel-w) - 80px); }
 }
 
@@ -158,24 +158,47 @@ header .sub { color: var(--muted); font-size: 13px; }
 #fb-send { background: #1f6feb; border-color: #1f6feb; color: #fff; }
 #fb-send:disabled { opacity: .6; }
 
-/* Mobile: panel becomes a bottom sheet */
-@media (max-width: 700px) {
-  #panel {
-    top: auto; left: 0; right: 0; bottom: 0; width: auto; border-radius: 14px 14px 0 0;
-    min-height: 46vh; max-height: 46vh; padding: 6px 14px calc(12px + env(safe-area-inset-bottom)); gap: 8px;
-    transition: max-height .2s ease;
-  }
-  #panel.open { max-height: 82vh; }
-  .handle { display: block; width: 44px; height: 5px; border-radius: 3px; background: #c9c7c2;
-    margin: 4px auto 2px; flex: none; padding: 0; position: relative; }
-  .handle::before { content: ""; position: absolute; inset: -12px -40px; }
+/* Mobile (2026-12-17): bottom sheet <= 600 px wide (snap heights min / default / max, drag, two buttons); landscape phones
+   (height <= 500 px): left side panel. --sheet-h / --kb are set by js/app.js (sheet height, keyboard inset). */
+.sheethead { display: none; }
+@media (max-width: 600px), (max-height: 500px) and (max-width: 1000px) {
   header { display: none; }
-  .mapctl { top: 10px; right: 10px; }
+  #panel { overscroll-behavior: contain; gap: 8px; }
+  .sheethead { display: block; position: sticky; top: 0; z-index: 1; background: var(--panel); margin: 0 -14px; padding: 0 14px 4px;
+    touch-action: none; user-select: none; }
+  .shrow { display: flex; align-items: center; gap: 6px; min-height: 44px; }
+  .sheetsum { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 14px; }
+  .shbtn { border: 1px solid var(--line); background: #fff; border-radius: 8px; min-height: 40px; padding: 0 10px; font-size: 13px; }
+  #panel.min { overflow: hidden; }
+  .mapctl { top: calc(10px + env(safe-area-inset-top)); right: 10px; }
   .tilt { width: 44px; height: 44px; }
   .frow select { height: 44px; min-width: 56px; }
   .frow .fstep, .frow .fx { width: 44px; }
   .frow .fcode { min-width: 30px; }
-  .maplibregl-ctrl-bottom-right { bottom: 46vh; }
+  .maplibregl-popup { z-index: 3; }
+}
+@media (max-width: 600px) {
+  #panel {
+    top: auto; left: 0; right: 0; bottom: var(--kb, 0px); width: auto; height: var(--sheet-h, 33vh); max-height: none;
+    border-radius: 14px 14px 0 0; padding: 0 14px calc(12px + env(safe-area-inset-bottom)); transition: height .2s ease;
+  }
+  #panel.dragging { transition: none; }
+  .handle { display: block; width: 44px; height: 5px; border-radius: 3px; background: #c9c7c2;
+    margin: 6px auto 2px; flex: none; padding: 0; position: relative; cursor: grab; }
+  .handle::before { content: ""; position: absolute; inset: -12px -40px; }
+  .maplibregl-ctrl-bottom-right { bottom: calc(var(--sheet-h, 33vh) + var(--kb, 0px)); }
+  /* menu maximised: only a map strip stays; the zoom / attribution controls and the floor rail step aside */
+  body:has(#panel.max) .maplibregl-ctrl-bottom-right, body:has(#panel.max) #floorsel { display: none; }
+}
+@media (max-height: 500px) and (min-width: 601px) and (max-width: 1000px) {
+  #panel { top: 0; left: 0; bottom: 0; width: 33vw; border-radius: 0 14px 14px 0; padding: 0 14px 8px;
+    padding-left: max(14px, env(safe-area-inset-left)); transition: width .2s ease, height .2s ease; }
+  #panel.max { width: 60vw; }
+  #panel.min { bottom: auto; height: calc(56px + env(safe-area-inset-top)); }
+  .sheethead { padding-top: env(safe-area-inset-top); }
+  .end { flex-wrap: wrap; row-gap: 2px; }
+  .end .val { flex: 1 1 60%; min-width: 0; overflow-wrap: anywhere; }
+  .end .pick { margin-left: auto; }
 }
 
 /* Phase 2f: choose on map, point menu, elevation profile */

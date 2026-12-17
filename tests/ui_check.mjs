@@ -595,7 +595,7 @@ try {
     for (const [vw, vh] of [[1920, 1080], [1280, 800], [390, 844]]) {
       await send('Emulation.setDeviceMetricsOverride', { width: vw, height: vh, deviceScaleFactor: 1, mobile: vw <= 700 });
       await open('?campus=CITY_EAST');
-      const [aw, ah] = visibleArea(vw, vh), left = vw <= 700 ? 0 : vw - aw;
+      const [aw, ah] = visibleArea(vw, vh), left = vw <= 600 ? 0 : vw - aw;
       const corners = (await ev(`(() => { const m = campusnav.map, b = ${JSON.stringify(ce.aoi_bbox)};
         return [[b[0], b[1]], [b[0], b[3]], [b[2], b[1]], [b[2], b[3]]].map((p) => { const q = m.project(p); return [q.x, q.y]; }); })()`));
       const inside = (m) => corners.every(([x, y]) => x >= left + m && x <= left + aw - m && y >= m && y <= ah - m);
@@ -1334,6 +1334,88 @@ try {
     && !campusnav.state.to && campusnav.graph.outdoor.node0 > 0 && !!campusnav.graph.rooms['L1-P1-10']
     && /tap a room/.test(document.getElementById('to-label').textContent)`));
 
+  // ---------- mobile sheet (2026-12-17): bottom sheet <= 600 px, side panel on landscape phones ----------
+  {
+    const R = (sel) => `(() => { const e = document.querySelector('${sel}'); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height, r: r.right, b: r.bottom }; })()`;
+    const hit = (a, b) => a && b && a.w > 0 && b.w > 0 && a.x < b.r && b.x < a.r && a.y < b.b && b.y < a.b;
+    const settle = () => sleep(450);
+    const tap = async (sel) => { const r = await ev(R(sel)); const x = r.x + r.w / 2, y = r.y + r.h / 2;
+      await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+      await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await settle(); };
+    const drag = async (dy, ms) => { const r = await ev(R('#handle')); const x = r.x + r.w / 2, y0 = r.y + 2, n = 8;
+      await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y: y0 }] });
+      for (let i = 1; i <= n; i++) { await sleep(ms / n); await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y0 + dy * i / n }] }); }
+      await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await settle(); };
+    for (const [vw, vh] of [[360, 640], [375, 667], [390, 844], [667, 375]]) {
+      const side = vw > vh, tag = `${vw}x${vh}`;
+      await send('Emulation.setDeviceMetricsOverride', { width: vw, height: vh, deviceScaleFactor: 2, mobile: true });
+      await send('Emulation.setTouchEmulationEnabled', { enabled: true });
+      await ev(`(() => { try { sessionStorage.clear(); } catch { /* about:blank */ } })()`);
+      await open('?from=P1-70');
+      await settle();
+      const share = () => ev(`(() => { const r = document.getElementById('panel').getBoundingClientRect();
+        return ${side} ? 1 - r.width / innerWidth : 1 - r.height / innerHeight; })()`);
+      const s0 = await share();
+      check(`mobile ${tag}: default map share >= 66 %`, s0 >= 0.66, s0.toFixed(3));
+      const covered = async () => { const p = await ev(R('#panel'));
+        const cs = await Promise.all(['#tilt', '.maplibregl-ctrl-bottom-right .maplibregl-ctrl-group', '#floorsel:not([hidden])', '.maplibregl-ctrl-attrib'].map((s) => ev(R(s))));
+        return cs.filter((c) => hit(c, p)).length; };
+      check(`mobile ${tag}: map controls clear of the sheet`, await covered() === 0);
+      check(`mobile ${tag}: page never scrolls, no horizontal overflow`, await ev(`document.scrollingElement.scrollTop === 0 && document.documentElement.scrollWidth <= innerWidth`));
+      await shot(`sheet_${tag}_default`);
+      await tap('#sheet-max');
+      const mx = await ev(`(() => { const r = document.getElementById('panel').getBoundingClientRect(); return ${side} ? r.width / innerWidth : r.height / innerHeight; })()`);
+      check(`mobile ${tag}: "Menu" maximises the sheet`, side ? Math.abs(mx - 0.6) < 0.03 : Math.abs(mx - 0.85) < 0.03 && (await ev(R('#panel'))).y > 0, mx.toFixed(3));
+      await shot(`sheet_${tag}_max`);
+      await tap('#sheet-min');
+      const mn = await ev(R('#panel'));
+      check(`mobile ${tag}: "Map" minimises the sheet (map almost full screen)`, side ? mn.h <= 90 : mn.h <= 110 && mn.h >= 60, `${mn.w}x${mn.h}`);
+      await shot(`sheet_${tag}_min`);
+      if (!side) {
+        await tap('#handle');
+        check(`mobile ${tag}: tapping the handle toggles min -> default`, Math.abs(await share() - 2 / 3) < 0.02);
+        await drag(220, 120); // a quick flick down -> min
+        check(`mobile ${tag}: flick down snaps to min`, (await ev(R('#panel'))).h <= 110);
+        await drag(-(vh * 0.3), 900); // a slow drag up by 30 % -> the nearest snap (default)
+        const d = await share();
+        check(`mobile ${tag}: slow drag snaps to the nearest height`, Math.abs(d - 2 / 3) < 0.02, d.toFixed(3));
+      } else await tap('#sheet-max').then(() => tap('#sheet-min')).then(() => tap('#sheet-max'));
+      await ev(`document.getElementById('q').focus()`);
+      await settle();
+      const fx = await ev(`(() => { const r = document.getElementById('panel').getBoundingClientRect(), q = document.getElementById('q').getBoundingClientRect();
+        return { max: ${side} ? r.width / innerWidth : r.height / innerHeight, qIn: q.top >= r.top && q.bottom <= Math.min(r.bottom, (visualViewport?.height ?? innerHeight)) }; })()`);
+      check(`mobile ${tag}: search focus -> sheet at max, input visible`, (side ? fx.max > 0.55 : fx.max > 0.8) && fx.qIn, JSON.stringify(fx));
+      await ev(`(() => { const q = document.getElementById('q'); q.value = 'P2-28'; q.dispatchEvent(new Event('input')); })()`);
+      await sleep(300);
+      await pressEnter();
+      await settle();
+      check(`mobile ${tag}: after a choice the sheet goes back to default`, await ev(`!document.getElementById('panel').classList.contains('max')`) && Math.abs(await share() - (side ? 0.66 : 2 / 3)) < 0.02);
+      await open('?from=P1-70&to=P2-28');
+      await sleep(900); await idle();
+      const rt = await ev(`(() => { const p = document.getElementById('panel'), r = p.getBoundingClientRect(), m = campusnav.map;
+        const src = m.getSource('route'), ls = src?.serialize?.().data ?? src?._data, cs = [];
+        const walk = (g) => { if (!g) return; if (g.type === 'FeatureCollection') g.features.forEach((f) => walk(f.geometry ?? f)); else if (g.type === 'Feature') walk(g.geometry);
+          else if (g.type === 'LineString') cs.push(...g.coordinates); else if (g.type === 'MultiLineString') g.coordinates.forEach((c) => cs.push(...c)); };
+        walk(ls);
+        const pts = cs.map((c) => m.project(c));
+        const vis = pts.filter((q) => ${side} ? q.x > r.right && q.x < innerWidth && q.y > 0 && q.y < innerHeight : q.y > 0 && q.y < r.top && q.x > 0 && q.x < innerWidth).length;
+        return { share: ${side} ? 1 - r.width / innerWidth : 1 - r.height / innerHeight, steps: document.querySelectorAll('#steps li').length,
+          scroll: p.scrollHeight > p.clientHeight, pts: pts.length, vis }; })()`);
+      check(`mobile ${tag}: route -> map >= 50 %, steps scroll in the sheet, route in the visible map`, rt.share >= 0.5 && rt.steps >= 3 && rt.scroll && rt.pts > 0 && rt.vis >= rt.pts * 0.95, JSON.stringify(rt));
+      await shot(`sheet_${tag}_route`);
+      await tap('#sheet-max');
+      await open('?from=P1-70');
+      await settle();
+      check(`mobile ${tag}: the last sheet choice is kept for the session`, await ev(`document.getElementById('panel').classList.contains('max')`));
+      await ev(`sessionStorage.clear()`);
+    }
+    await send('Emulation.setTouchEmulationEnabled', { enabled: false });
+    await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+    await open('');
+    check('desktop 1280x800: side panel unchanged (left 12, width 360), no sheet header', await ev(`(() => { const r = document.getElementById('panel').getBoundingClientRect();
+      return r.left === 12 && r.top === 12 && r.width === 360 && getComputedStyle(document.getElementById('sheethead')).display === 'none'; })()`));
+  }
+
   // ---------- mobile 390 x 844 ----------
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   await send('Emulation.setTouchEmulationEnabled', { enabled: true });
@@ -1343,10 +1425,6 @@ try {
   check('bottom sheet: full width, at bottom, <= half height', await ev(`(() => { const r = document.getElementById('panel').getBoundingClientRect();
     return r.width === innerWidth && Math.abs(r.bottom - innerHeight) < 2 && r.height <= innerHeight * 0.5; })()`));
   check('no horizontal overflow at 390 px', await ev(`document.documentElement.scrollWidth <= 390`));
-  await ev(`document.getElementById('handle').click()`);
-  await sleep(400);
-  check('sheet handle expands the sheet', await ev(`(() => { const p = document.getElementById('panel');
-    return p.classList.contains('open') && parseFloat(getComputedStyle(p).maxHeight) > innerHeight * 0.5; })()`));
   await open('?from=P1-70&to=P2-28');
   check('mobile route with steps; floor rail above sheet', await ev(`(() => { const r = document.getElementById('floorsel').getBoundingClientRect(),
     p = document.getElementById('panel').getBoundingClientRect();
