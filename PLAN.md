@@ -1595,3 +1595,30 @@ edges walk_approx, 100 % within the footprint; logged low in gis/plans/fixlist/C
 approximate: true, popup "Approximate indoor map"). app.js: a walk step over a walk_approx edge ends "(approximate)" (also the
 SA ground walk). Targets: (a) 36/36, (b) 100 % of 28, (c) 27/27 standard + step-free (CC1-11 MULTIPURPOSE, opening only onto
 the northern deck, listed as the single miss), (d) 98.2 % / 0. SA / DP rebuilt with the new code: identical graphs.
+Room regularisation v2 (2026-12-17), scripts/plans/regularise.py, replaces v1 in import_models.convert (every level of every model
+building; no level reverts). Walls are authoritative; printed / model areas are reported only. (1) Wall network closed: collinear
+gaps <= 1.5 m joined, wall components snapped <= 0.5 m, door / opening nodes closed by sills (both rays <= 1.2 m along an axis;
+face boundaries only, never walls or obstacles), every dangling end and wall-body end cap extended straight along its own
+direction <= 8 m (or to a wall within 2 m in a +-30 deg cone) until it meets a wall, the outline or an accepted closure; closure
+lines overshoot 0.01 m so they node. (2) Faces = polygonize(walls + closures + outline); wall bodies (<= 0.4 m wide, >= 50 % on
+walls) dropped; faces < 0.5 m2 or < 0.4 m wide merged into the neighbour with the longest shared edge. (3) One label in a face:
+the room is the face. Several labels: split by straight axis lines at the largest gap between labels (parts >= 2 m2). Open areas
+(a face > 3 x its rooms' area, or several labels in a face >= 25 % model circulation, e.g. an open hall; or no valid split): model
+polygons squared to the axes, snapped to walls within 0.5 m, clipped to the face; a split part > 3 x its room likewise. Stair /
+lift shafts count as open from 1.5 x and are squared to the whole face with priority (RR2-U06 no longer grows into the corridor).
+Unlabelled pieces: covered >= 60 % by an adjacent room's model polygon -> that room; corridor-like (mean width < 2.5 m and
+elongation >= 3, >= 3 doors, or >= 50 % on model circulation) -> circulation (the unnamed space it overlaps most; further parts
+new U ids); else a new room <id>_(n) after the labelled room with the longest shared edge: category unassigned, tier 2
+(through x10), inferred, label on the map (index `labels`, italic), not in search; in the rooms file a generic block (no id /
+name: the tier-2 publication rule and its safety check unchanged; ui_check's tier rule accepts the unassigned colour). Final shapes made disjoint in priority order
+(faces / splits, squared, kept, circulation, new). (4) Topology rebuilt from the new rooms by convert (doors join the faces they
+lie between); (c) failures get inferred doors (rule 8: autofix fix_doors, import_models --infer) on the regularised shapes, to a
+reachable neighbour. (5) QA per level: share of room boundary within 0.3 m of a wall / closure line (target 85 %), the level
+fails < 70 % (gate); (a) labels the model polygon held, (d) overlap > 0.05 m2 or coverage < 95 % (wall bodies count as wall).
+(6) Log gis/plans/fixlist/<code>_regularise.gpkg / .csv (closure lines; rooms face / split / squared / kept / circulation / new /
+merged). Robustness: output shapes made valid (largest polygon), level outlines from a snapped union, the routing shape made
+valid after simplification. Tests: test_regularise (+ new <id>_(n) room); test_import_models runs with REGULARISE off (its
+fixtures have one wall line). app.js: CATEGORY_COLOURS / legend `unassigned`, unassigned labels italic.
+Batch 1 (v2): EH (L0 87 -> 92 %, L1 61 -> 74 %, L2 97 -> 99 %; 2 new _(n) rooms), RR (L2 73 -> 80 %, L5 76 -> 88 %; 1), LS (L2
+70 -> 82 %), EM (L1-L6 67-97 -> 80-100 %), 7B (L1 90 -> 93 %); gates pass. EH0-U01 is circulation in the current autofix output
+(was other). 7B: B1-10 (carved at its label by autofix, model label 5 m away) now takes the wall-bounded face holding the label.

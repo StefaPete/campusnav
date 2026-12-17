@@ -133,51 +133,45 @@ REGULARISE = True  # regularise.py in the web export: rooms -> wall-bounded face
 
 
 def convert(code, name, model, outdoor=None):
-    """(graph, rooms geojson, walls geojson, index entry) in the app's shape from the model's parsed JSON; rooms regularised
-    (regularise.py) unless REGULARISE is off. (c) reachability unchanged: a level whose rebuilt graph reaches fewer tier-1 rooms
-    (standard or step-free) than the unregularised build is reverted, as is one where an entrance / connector stop finds no room
-    or that has fewer entrances / connector ends."""
-    base = _convert(code, name, model, outdoor)
-    if not REGULARISE or model.get("plan"):  # a plan build's rooms are the plan's partition; its walls are their boundaries
-        return base
-    import regularise
+    """(graph, rooms geojson, walls geojson, index entry, stats) in the app's shape from the model's parsed JSON; rooms regularised
+    (regularise.py v2, 2026-12-17: walls authoritative, every level, plan builds too) unless REGULARISE is off. No level is
+    reverted: unreachable rooms get inferred doors (autofix rule 8 / --infer) on the regularised shapes; stats["regularise"]
+    holds the per-level QA."""
+    if not REGULARISE:
+        return _convert(code, name, model, outdoor)
     reg = {"skip": set()}
     out = _convert(code, name, model, outdoor, reg)
-    # 1. an entrance / connector stop that finds no room on a regularised level (it would be dropped): that level is reverted
-    #    first (a lost entrance makes every level unreachable); 2. then (c): a level reaching fewer tier-1 rooms is reverted
-    un = {lv: f"unanchored stops {base[4]['unanchored'].get(lv, 0)} -> {n}" for lv, n in out[4]["unanchored"].items()
-          if n > base[4]["unanchored"].get(lv, 0)}
-    if un:
-        print(f"regularise {code}: levels reverted: {un}")
-        reg["skip"] = set(un)
-        out = _convert(code, name, model, outdoor, reg)
-    rc0 = reach_check(base[0], base[1], base[4]["steps_entrances"])
-    rc1 = reach_check(out[0], out[1], out[4]["steps_entrances"])
-    worse = {lv for lv, v in rc1.items() if lv in rc0 and lv not in reg["skip"] and (v[1] > rc0[lv][1] or v[2] > rc0[lv][2])}
-    if worse:
-        print(f"regularise {code}: levels reverted: { {lv: f'(c) {rc0[lv][1:3]} -> {rc1[lv][1:3]} ({sorted(set(rc1[lv][3]) - set(rc0[lv][3]))[:8]})' for lv in worse} }")
-
-    def anchors(g):  # entrances and connector edge ends per level
-        c = {}
-        for n in g["entrances"]:
-            c[("e", g["nodes"][n][2])] = c.get(("e", g["nodes"][n][2]), 0) + 1
-        for a, b, _, _, k in g["edges"]:
-            if k.split("_")[0] in ("stair", "lift"):
-                for n in (a, b):
-                    c[("c", g["nodes"][n][2])] = c.get(("c", g["nodes"][n][2]), 0) + 1
-        return c
-    for _ in range(3):
-        if worse:
-            reg["skip"] = set(reg["skip"]) | worse
-            out = _convert(code, name, model, outdoor, reg)
-        a0, a1 = anchors(base[0]), anchors(out[0])  # backstop: still fewer entrances / connector ends on a level -> revert it
-        worse = {key[1] for key, n in a0.items() if a1.get(key, 0) < n} - set(reg["skip"])
-        if worse:
-            print(f"regularise {code}: levels reverted (fewer entrances / connector ends): {sorted(worse)}")
-        if not worse:
-            break
     out[4]["regularise"] = reg["summary"]
     return out
+
+
+def reg_failures(st):
+    """{level: [failures]} from the regularise QA: boundary on walls < QA_FAIL, (a) > 1 label outside its regularised room,
+    (d) overlap > 0.05 m2 or coverage < 95 %."""
+    import regularise
+    out = {}
+    for lv, q in (st.get("regularise") or {}).get("levels", {}).items():
+        if "share_after" not in q:
+            continue
+        f = []
+        if q["share_after"] < regularise.QA_FAIL:
+            f.append(f"regularise: room boundary on walls {q['share_after']:.0%} (< {regularise.QA_FAIL:.0%})")
+        if len(q["labels_outside"]) > 1:
+            f.append(f"(a) regularised: {len(q['labels_outside'])} labels outside their room ({', '.join(q['labels_outside'][:5])})")
+        if q["overlap_m2"] > 0.05 or q["coverage_pct"] < 95:
+            f.append(f"(d) regularised: overlap {q['overlap_m2']} m2, coverage {q['coverage_pct']} %")
+        out[str(lv)] = f
+    return out
+
+
+def reg_lines(st):
+    """Report lines: the regularise QA per level."""
+    lv = (st.get("regularise") or {}).get("levels", {})
+    return ["Regularisation v2 (walls authoritative; boundary-on-wall share before -> after, target >= 85 %, fail < 70 %):"] + [
+        f"- L{k}: {q['share_before']:.0%} -> {q['share_after']:.0%}{' FAIL' if q['fail'] else ''}; faces {q['faces']}, split {q['split']}, "
+        f"squared {q['squared']}, kept old {q['kept']}, new _(n) rooms {q['new']}; closures {q['closures']}, sills {q['sills']}; "
+        f"labels outside {len(q['labels_outside'])}, overlap {q['overlap_m2']} m2, coverage {q['coverage_pct']} %"
+        for k, q in sorted(lv.items()) if "share_after" in q]
 
 
 def _convert(code, name, model, outdoor=None, reg=None):
@@ -227,9 +221,12 @@ def _convert(code, name, model, outdoor=None, reg=None):
                 rn.setdefault(int(n["level"]), []).append((n["kind"], p, n.get("link"), (n.get("room") or "").split(":", 1)[-1]))
         reg["summary"] = regularise.apply(code, rooms, wl, rn, lambda g: shapely.transform(g, lambda c: np.c_[to4326.transform(c[:, 0], c[:, 1])]),
                                           {"door": DOOR_TOL_M, "opening": OPENING_TOL_M}, reg["skip"])
+        by_lv = {lv: [r for r in rooms if r["level"] == lv] for lv in zs}  # new rooms (_(n), circulation pieces) included
+        hidden = {r["room_id"] for r in rooms if r["tier"] == 2}
     wb = {lv: v.buffer(WALL_OBSTACLE_M) for lv, v in wl.items()}
     for r in rooms:
-        r["gw"] = polys_of(r["g7"].simplify(SIMPLIFY_M).difference(wb[r["level"]]) if r["level"] in wb else r["g7"].simplify(SIMPLIFY_M))
+        sg = shapely.make_valid(r["g7"].simplify(SIMPLIFY_M))  # a regularised face can be pinched at a vertex
+        r["gw"] = polys_of(sg.difference(wb[r["level"]]) if r["level"] in wb else sg)
         if r["gw"].is_empty:
             r["gw"] = r["g7"]
     G = Graph()
@@ -246,7 +243,8 @@ def _convert(code, name, model, outdoor=None, reg=None):
             return rid
         return (sides(lv, p, 2.0) or [None])[0]
 
-    stats = {"doors": 0, "portals": 0, "closets": 0, "external": 0, "openings": 0, "door_pts": [], "steps_entrances": set(), "unanchored": {}}
+    stats = {"doors": 0, "portals": 0, "closets": 0, "external": 0, "openings": 0, "door_pts": [], "steps_entrances": set(), "unanchored": {},
+             "g7": {(r["level"], r["room_id"]): r["g7"] for r in rooms}}
     ent, ent_room, stop_node = [], {}, {}
     for n in (x for x in mg["nodes"] if whole(x["level"])):
         lv, p = int(n["level"]), pt7(n)
@@ -334,10 +332,11 @@ def _convert(code, name, model, outdoor=None, reg=None):
                                             "walk_lon": round(lon, ROUND), "walk_lat": round(lat, ROUND),
                                             "length_m": round(q.distance(p), 2), "flag": bool(q.distance(p) > LINK_FLAG_M),
                                             **({"approximate": True} if n in approx else {})})
+    gen = lambda r: r["tier"] == 2  # tier 2: generic blocks (an unassigned _(n) room too: its id is only the index's map label)
     rj = {"type": "FeatureCollection", "features": [
-        {"type": "Feature", "properties": {"room_id": "" if r["tier"] == 2 else r["room_id"], "level": r["level"],
-                                           "name": "" if r["tier"] == 2 else r["name"],
-                                           "category": ("storage" if r["category"] == "storage" else "services") if r["tier"] == 2 else r["category"],
+        {"type": "Feature", "properties": {"room_id": "" if gen(r) else r["room_id"], "level": r["level"],
+                                           "name": "" if gen(r) else r["name"],
+                                           "category": r["category"] if not gen(r) or r["category"] in ("storage", "unassigned") else "services",
                                            "tier": r["tier"], **({"inferred": True} if r["inferred"] else {})},
          "geometry": shapely.geometry.mapping(shapely.set_precision(r["geometry"] if r["geometry"].is_valid
                                                                     else polys_of(shapely.make_valid(r["geometry"])), 10 ** -ROUND))} for r in rooms]}
@@ -364,15 +363,19 @@ def _convert(code, name, model, outdoor=None, reg=None):
                "lon": round(r["geometry"].representative_point().x, ROUND), "lat": round(r["geometry"].representative_point().y, ROUND),
                "bldg": code, "tier": 1} for r in rooms
               if r["tier"] == 1 and r["name"] and graph["rooms"].get(r["room_id"]) in reach]
-    allb = shapely.union_all([r["geometry"] for r in rooms]).bounds
+    allb = tuple(shapely.total_bounds([r["geometry"] for r in rooms]))
     name = NAMES.get(code, {}).get("name", name)
     entry = {"id": f"CITY_WEST_{code}", "code": code, "name": name, "topology_src": "models",
              **({"alias": NAMES[code]["alias"]} if NAMES.get(code, {}).get("alias") else {}),
              "bounds": [[round(allb[0], ROUND), round(allb[1], ROUND)], [round(allb[2], ROUND), round(allb[3], ROUND)]],
              "levels": [{"level": l, "name": f"L{l}", "z_floor_m_ahd": z,
-                         "outline": shapely.geometry.mapping(shapely.set_precision(shapely.union_all(
-                             [r["geometry"] for r in by_lv[l]]).buffer(1e-6).buffer(-1e-6), 10 ** -ROUND))} for l, z in sorted(zs.items())],
+                         "outline": shapely.geometry.mapping(shapely.set_precision(shapely.union_all(  # snapped union: robust to near-coincident rings
+                             [r["geometry"] if r["geometry"].is_valid else shapely.make_valid(r["geometry"]) for r in by_lv[l]], grid_size=1e-9).buffer(1e-6).buffer(-1e-6), 10 ** -ROUND))} for l, z in sorted(zs.items())],
              "graph": f"{code}_graph.json", "rooms": f"{code}_rooms.geojson", "walls": f"{code}_walls.geojson", "search": search}
+    unas = [r for r in rooms if r["category"] == "unassigned"]  # regularise v2: unassigned _(n) rooms are labelled on the map, not searched
+    if unas:
+        entry["labels"] = [{"id": r["room_id"], "number": r["room_id"], "level": r["level"], "lon": round(r["geometry"].representative_point().x, ROUND),
+                            "lat": round(r["geometry"].representative_point().y, ROUND)} for r in unas]
     return graph, rj, wj, entry, stats
 
 
@@ -728,7 +731,22 @@ def fit_model(m, code, only=None, scale=1.0, tol=0.25, radius=150.0, partial=Fal
             "inside": res.get("inside"), "edge_within_1m": res.get("edge"), "rotation_deg": a["rotation_deg"], "shift_m": round((a["dx"] ** 2 + a["dy"] ** 2) ** 0.5, 2), "level": lv}
 
 
-def infer_doors(m, rc, graph_rooms):
+def reach_rooms(graph):
+    """Room ids with a graph edge reachable from an entrance (any edge kind)."""
+    adj = {}
+    for a, b, *_ in graph["edges"]:
+        adj.setdefault(a, []).append(b)
+        adj.setdefault(b, []).append(a)
+    seen, todo = set(graph["entrances"]), list(graph["entrances"])
+    while todo:
+        for y in adj.get(todo.pop(), []):
+            if y not in seen:
+                seen.add(y)
+                todo.append(y)
+    return {graph["edge_rooms"][i] for i, e in enumerate(graph["edges"]) if e[0] in seen}
+
+
+def infer_doors(m, rc, graph_rooms, reg=None, reach=None):
     """Inferred doors for tier-1 rooms that (c) finds unreachable (standard): a door node at the midpoint of the longest shared
     edge with circulation (else with the largest tier-1 neighbour that is reachable), added to the model's nodes with
     inferred = True. Returns the list of added doors {room_id, level, to, lon, lat}."""
@@ -743,6 +761,8 @@ def infer_doors(m, rc, graph_rooms):
         if g.geom_type != "Polygon":
             g = max((q for q in shapely.get_parts(g) if q.geom_type == "Polygon"), key=lambda q: q.area)
         feats[(int(pr["level"]), pr["room_id"])] = (pr, g)
+    if reg:  # regularise v2: the published (regularised) shapes {(level, room_id): (category, g7)}; merged spaces are gone
+        feats = {k: ({"category": c, "room_id": k[1], "level": k[0]}, g) for k, (c, g) in reg.items()}
     added, nxt = [], max(n["i"] for n in m["graph"]["nodes"]) + 1
     for lv, (_, _, _, ids) in rc.items():
         bad = {i for i in ids if "(step-free)" not in i}
@@ -752,7 +772,7 @@ def infer_doors(m, rc, graph_rooms):
             pr, g = feats[(int(lv), rid)]
             best = {}
             for (l2, r2), (p2, g2) in feats.items():
-                if l2 != int(lv) or r2 == rid or r2 in bad or r2 not in graph_rooms:
+                if l2 != int(lv) or r2 == rid or r2 in bad or (r2 not in reach if reach is not None else r2 not in graph_rooms):
                     continue
                 sh = g.boundary.intersection(g2.buffer(0.6))
                 if sh.is_empty or sh.length < 0.6:
@@ -1035,7 +1055,9 @@ def main():
     if args.infer:
         for _ in range(3):
             rc0 = reach_check(g, r, st["steps_entrances"])
-            new = infer_doors(m, rc0, g["rooms"])
+            cats = {f["properties"]["room_id"]: f["properties"]["category"] for f in r["features"]}
+            new = infer_doors(m, rc0, g["rooms"], {k: (cats.get(k[1], ""), v) for k, v in st.get("g7", {}).items()},
+                              reach_rooms(g) if st.get("g7") else None)
             if not new:
                 break
             inferred += new
@@ -1051,6 +1073,8 @@ def main():
     bad += [f"{x['room']} {k}: no route" for x in routes for k in ("std", "sf") if not x[k][0] and (k == "std" or g["entrances"])]
     if bad:
         res["routes"] = ["route check: " + "; ".join(bad)]
+    for lv, f in reg_failures(st).items():  # regularise v2 QA on the published rooms
+        res.setdefault(lv, []).extend(f)
     rc = reach_check(g, r, st["steps_entrances"])  # (c) on the rebuilt graph: one exception per level
     for lv, (n_, ms, mf, ids) in rc.items():
         if max(ms, mf) > 1 and str(lv) in res:
@@ -1089,6 +1113,7 @@ def main():
              f"{x['room']} L{x['level']} std {x['std'][1]} m/{x['std'][2]}, step-free {x['sf'][1]} m/{x['sf'][2]}" for x in routes), "",
          "(c) on the rebuilt graph (tier-1 named rooms; not reachable standard / step-free): " + "; ".join(
              f"L{lv} {v[0]} rooms {v[1]}/{v[2]}" for lv, v in sorted(rc.items())), "",
+         *reg_lines(st), "",
          "| level | result |", "|---|---|"]
     L += [f"| {k} | {'; '.join(v) if v else 'pass'} |" for k, v in res.items()]
     L += ["", f"Gate: {'PASS' if not failed else 'FAIL (' + str(len(failed)) + ' levels / items): not published'}"]

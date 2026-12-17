@@ -1,24 +1,31 @@
-"""Room regularisation for the web export (import_models.convert), every level of a building, EPSG:7854.
+"""Room regularisation v2 for the web export (import_models.convert), every level of a building, EPSG:7854 (2026-12-17).
+Walls are authoritative; printed / model areas are reported only.
 
-a. dominant axes per building (length-weighted wall segment angles, mod 90)
-b. close the wall network: dangling wall ends extended <= EXTEND_M to the next line; collinear gaps <= JOIN_M joined unless a
-   door / opening node lies at the gap (then the gap is a door sill: a face boundary only, logged as door_sill, never a wall)
-c. polygonise walls + closures + sills + the level outline into faces
-d. a labelled room takes the face holding its label, unioned with adjacent faces it covers >= COVER; no usable face: its own
-   polygon simplified by SQUARE_M (the jaggedness), every edge run squared to the axes and snapped to a parallel wall line within
-   SNAP_M (kept only at IoU >= SQUARE_IOU with the model polygon; else only edges within SQUARE_M are squared)
-e. accepted only if: label inside, area 0.67-1.5 x the printed area (else the model area), no overlap (two regularised rooms: the
-   smaller is clipped when the overlap is <= TRIM_M2 and <= TRIM_SHARE, else rejected; a kept room overlapped that little is
-   trimmed, its jagged edge over the wall), the doors / openings join the same rooms; (c) reachability, entrances and connectors
-   unchanged are checked by import_models.convert per level (a level that loses any is reverted)
-f. circulation = outline - rooms - walls, shared among the level's circulation spaces
-Closure / sill lines and the walls themselves are not changed in the published walls and are not graph obstacles; the graph is
-rebuilt from the regularised rooms by convert. Log: gis/plans/fixlist/<code>_regularise.gpkg / .csv.
+1. close the wall network (dominant axes per building, length-weighted wall angles mod 90): collinear gaps <= JOIN_M joined;
+   dangling wall ends snapped to a wall / closure / the level outline within SNAP_END_M; the rest extended straight along their
+   own direction up to EXTEND_M until they meet a wall, a closure or the outline (a ray that meets nothing is dropped: no stub in
+   open space). A closure with a door / opening node within DOOR_AT_M is a door sill. Closures and sills shape the faces only:
+   never drawn, never graph obstacles (the published walls are unchanged).
+2. polygonise walls + closures + level outline into faces; wall bodies (narrow faces bounded mostly by wall lines) are walls;
+   faces < MIN_FACE_M2 or narrower than MIN_FACE_W merge into the neighbour with the longest shared edge.
+3. faces -> rooms: one label in a face: that room is the whole face; several labels: the face is split by straight lines along
+   the axes between the labels (each part >= SPLIT_MIN_M2); a face OPEN_FACTOR x larger than its labelled rooms (an open area
+   without walls): the room keeps its model polygon squared to the axes and snapped to walls within SNAP_M, clipped to the face.
+   Unlabelled faces / leftovers: covered >= COVER by an adjacent labelled room's model polygon and touching its face: that room;
+   corridor-like (equivalent width < CORRIDOR_W and elongated, or >= CORRIDOR_DOORS doors, or >= half on the model's unnamed
+   circulation): circulation (the unnamed space it overlaps most); else a new room <id>_(n) after the labelled room it shares the
+   longest edge with: category "unassigned", tier 2 (routing cost x10, labelled on the map, not in search), inferred.
+   A labelled room without a face keeps its model polygon (minus the faces of other labelled rooms): "kept".
+4. QA per level: share of room boundary length within ON_WALL_M of a wall / closure / outline line, before and after (target
+   >= QA_TARGET, a level < QA_FAIL fails the gate); labels outside, overlap, coverage; new _(n) rooms; rooms kept.
+Log: gis/plans/fixlist/<code>_regularise.gpkg / .csv (rooms: face / split / squared / kept / circulation / new / merged; lines:
+join / snap / extend / door_sill).
 """
 from __future__ import annotations
 
 import csv
 import math
+import re
 from pathlib import Path
 
 import numpy as np
@@ -28,23 +35,33 @@ from shapely import affinity
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "gis" / "plans" / "fixlist"
-EXTEND_M = 4.0
 JOIN_M = 1.5
-DOOR_AT_M = 0.6  # a door / opening node this close to a gap makes it a door opening
+SNAP_END_M = 0.5
+EXTEND_M = 8.0
+CONE_M, CONE_DEG = 2.0, 30.0  # a free wall end also closes to the nearest wall point this close within this angle of its direction
+DOOR_AT_M = 0.6  # a door / opening node this close to a closure makes it a door sill
+DOOR_HALF_M = 1.2  # a door sill: the walls on both sides of the door node within this
+MIN_FACE_M2 = 0.5
+MIN_FACE_W = 0.4
+SPLIT_MIN_M2 = 2.0
+OPEN_FACTOR = 3.0
+CORES = ("stair", "lift")
+OPEN_CIRC = 0.25  # a face holding several labels and >= this share of model circulation is an open area
 COVER = 0.60
+CORRIDOR_W = 2.5
+CORRIDOR_ELONG = 3.0
+CORRIDOR_DOORS = 3
+POOL_SHARE = 0.5
 SNAP_M = 0.5
 SQUARE_M = 0.3
 SQUARE_IOU = 0.80  # a fully squared room must keep this IoU with its model polygon (else only edges within SQUARE_M are squared)
-AREA_RANGE = (0.67, 1.5)
 AXIS_DEG = 3.0  # segments within this of an axis are axis-parallel
 COLLINEAR_M = 0.05
-WALL_BODY_W = 0.5  # raw wall faces narrower than this are wall bodies
-OVERLAP_M2 = 0.05
-TRIM_M2 = 1.0  # a kept room may lose this much (and TRIM_SHARE of its area) where a regularised neighbour overlaps it
-TRIM_SHARE = 0.05
-CIRC_SIMPLIFY_M = 0.05  # recomputed circulation is simplified by this (file size; the model outlines are staircases)
+ON_WALL_M = 0.3
+QA_TARGET, QA_FAIL = 0.85, 0.70
 HOLE_M2 = 20.0  # outline holes smaller than this are gaps between the model rooms (filled); larger ones are courtyards
-CIRC = ("circulation",)
+CIRC_SIMPLIFY_M = 0.05
+U_ID = re.compile(r"-U\d+$")
 
 
 def axes(lines):
@@ -74,75 +91,6 @@ def segments(lines):
 
 def width(p):
     return 2 * p.area / p.length if p.length else 0.0
-
-
-def closures(segs, outline, doors):
-    """(lines, log): collinear gap joins / door sills, then dangling-end extensions, in the axis frame."""
-    res = []
-    dtree = shapely.STRtree(doors) if doors else None
-
-    def at_door(ln):
-        return dtree is not None and len(dtree.query(ln, predicate="dwithin", distance=DOOR_AT_M)) > 0
-
-    for ax in (0, 1):  # 0: horizontal (y const), 1: vertical (x const)
-        rows = []
-        for a, b in segs:
-            dx, dy = b[0] - a[0], b[1] - a[1]
-            ang = abs(math.degrees(math.atan2(dy, dx))) % 180
-            ok = min(ang, 180 - ang) <= AXIS_DEG if ax == 0 else abs(ang - 90) <= AXIS_DEG
-            if ok:
-                k, u0, u1 = ((a[1] + b[1]) / 2, a[0], b[0]) if ax == 0 else ((a[0] + b[0]) / 2, a[1], b[1])
-                rows.append((k, min(u0, u1), max(u0, u1)))
-        rows.sort()
-        i = 0
-        while i < len(rows):
-            j = i
-            while j + 1 < len(rows) and rows[j + 1][0] - rows[i][0] <= COLLINEAR_M:
-                j += 1
-            grp = sorted(rows[i:j + 1], key=lambda r: r[1])
-            k = float(np.mean([r[0] for r in grp]))
-            runs = []
-            for _, u0, u1 in grp:
-                if runs and u0 <= runs[-1][1] + 0.02:
-                    runs[-1][1] = max(runs[-1][1], u1)
-                else:
-                    runs.append([u0, u1])
-            for r0, r1 in zip(runs, runs[1:]):
-                gap = r1[0] - r0[1]
-                if 0.05 < gap <= JOIN_M:
-                    p, q = ((r0[1], k), (r1[0], k)) if ax == 0 else ((k, r0[1]), (k, r1[0]))
-                    res.append([shapely.LineString([p, q]), "join"])
-            i = j + 1
-    wall = shapely.union_all([shapely.LineString(s) for s in segs])
-    keep = []
-    for ln, kind in res:  # the gap must be free: only its ends touch the walls
-        inner = shapely.ops.substring(ln, 0.02, ln.length - 0.02) if ln.length > 0.05 else ln
-        if inner.intersects(wall):
-            continue
-        keep.append((ln, "door_sill" if at_door(ln) else "join"))
-    # dangling ends: degree-1 endpoints that touch no other segment
-    allx = shapely.union_all([wall, outline.boundary] + [l for l, _ in keep])
-    lines = [shapely.LineString(s) for s in segs]
-    tree = shapely.STRtree(lines)
-    for i, (a, b) in enumerate(segs):
-        for e, o in ((b, a), (a, b)):
-            pe = shapely.Point(e)
-            near = [j for j in tree.query(pe, predicate="dwithin", distance=0.01) if j != i]
-            if near:
-                continue
-            d = np.subtract(e, o)
-            d = d / np.hypot(*d)
-            ray = shapely.LineString([np.add(e, d * 0.01), np.add(e, d * EXTEND_M)])
-            hit = ray.intersection(allx)
-            if hit.is_empty:
-                continue
-            pts = [q for q in shapely.get_parts(shapely.extract_unique_points(hit))]
-            q = min(pts, key=lambda q: q.distance(pe))
-            ln = shapely.LineString([e, q.coords[0]])
-            if ln.length > 0.02:
-                keep.append((ln, "door_sill" if at_door(ln) else "extend"))
-    return keep
-
 
 def iou(a, b):
     u = a.union(b).area
@@ -259,17 +207,294 @@ def polys(g):
     return shapely.MultiPolygon(ps) if len(ps) > 1 else ps[0] if ps else shapely.Polygon()
 
 
-def sides(geoms, p, tol, link=None):
-    if link:
-        hit = [r for r in link if r in geoms]
-        if hit:
-            return frozenset(hit[:2])
-    s = sorted((g.distance(p), rid) for rid, g in geoms.items() if g.distance(p) <= tol)
-    return frozenset(rid for _, rid in s[:2])
+
+def eq_rect(p):
+    """(length, width) of the rectangle with p's area and perimeter (an L-shaped corridor reads as long and narrow)."""
+    a, h = p.area, p.length / 2
+    d = h * h - 4 * a
+    if d <= 0:
+        s = math.sqrt(max(a, 0.0))
+        return s, s
+    return (h + math.sqrt(d)) / 2, (h - math.sqrt(d)) / 2
 
 
-def level(lv, rooms, wl, nodes, theta, origin, tol):
-    """Regularise one level in place (rooms: dicts with g7). Returns (room log rows, line log rows)."""
+def closures(segs, outline, doors):
+    """[(line, kind)] in the axis frame: collinear gap joins; snaps between separate wall bodies / lines and to the outline within
+    SNAP_END_M; a sill through each door / opening node between the nearest walls on both sides along one axis (each <= DOOR_HALF_M);
+    dangling line ends and free wall-body ends extended along their own direction (<= EXTEND_M) to the first wall / closure /
+    outline (shortest first; a ray meeting nothing is dropped). kind door_sill for a closure within DOOR_AT_M of a door node."""
+    dtree = shapely.STRtree(doors) if doors else None
+
+    def kind_of(ln, k):
+        return "door_sill" if dtree is not None and len(dtree.query(ln, predicate="dwithin", distance=DOOR_AT_M)) else k
+
+    joins = []
+    for ax in (0, 1):  # 0: horizontal (y const), 1: vertical (x const)
+        rows = []
+        for a, b in segs:
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            ang = abs(math.degrees(math.atan2(dy, dx))) % 180
+            ok = min(ang, 180 - ang) <= AXIS_DEG if ax == 0 else abs(ang - 90) <= AXIS_DEG
+            if ok:
+                k, u0, u1 = ((a[1] + b[1]) / 2, a[0], b[0]) if ax == 0 else ((a[0] + b[0]) / 2, a[1], b[1])
+                rows.append((k, min(u0, u1), max(u0, u1)))
+        rows.sort()
+        i = 0
+        while i < len(rows):
+            j = i
+            while j + 1 < len(rows) and rows[j + 1][0] - rows[i][0] <= COLLINEAR_M:
+                j += 1
+            grp = sorted(rows[i:j + 1], key=lambda r: r[1])
+            k = float(np.mean([r[0] for r in grp]))
+            runs = []
+            for _, u0, u1 in grp:
+                if runs and u0 <= runs[-1][1] + 0.02:
+                    runs[-1][1] = max(runs[-1][1], u1)
+                else:
+                    runs.append([u0, u1])
+            for r0, r1 in zip(runs, runs[1:]):
+                gap = r1[0] - r0[1]
+                if 0.05 < gap <= JOIN_M:
+                    p, q = ((r0[1], k), (r1[0], k)) if ax == 0 else ((k, r0[1]), (k, r1[0]))
+                    joins.append(shapely.LineString([p, q]))
+            i = j + 1
+    lines = [shapely.LineString(s) for s in segs]
+    if not lines:
+        return []
+    wall = shapely.union_all(lines)
+    out = []
+    for ln in joins:  # the gap must be free: only its ends touch the walls
+        inner = shapely.ops.substring(ln, 0.02, ln.length - 0.02) if ln.length > 0.05 else ln
+        if not inner.intersects(wall):
+            out.append((ln, kind_of(ln, "join")))
+    tree = shapely.STRtree(lines)
+    # wall components (segments touching each other)
+    par = list(range(len(lines)))
+
+    def find(i):
+        while par[i] != i:
+            par[i] = par[par[i]]
+            i = par[i]
+        return i
+    a_, b_ = tree.query(lines, predicate="dwithin", distance=0.005)
+    for i, j in zip(a_, b_):
+        if i != j:
+            par[find(int(i))] = find(int(j))
+    comp = [find(i) for i in range(len(lines))]
+    ob = outline.boundary
+    # snaps between components within SNAP_END_M (one per pair: the closest segments)
+    best = {}
+    a_, b_ = tree.query(lines, predicate="dwithin", distance=SNAP_END_M)
+    for i, j in zip(a_, b_):
+        i, j = int(i), int(j)
+        if comp[i] >= comp[j]:
+            continue
+        dd = lines[i].distance(lines[j])
+        key = (comp[i], comp[j])
+        if dd > 0.01 and (key not in best or dd < best[key][0]):
+            best[key] = (dd, i, j)
+    for dd, i, j in best.values():
+        p, q = shapely.ops.nearest_points(lines[i], lines[j])
+        ln = shapely.LineString([p, q])
+        if not ln.crosses(wall):
+            out.append((ln, kind_of(ln, "snap")))
+    for c in set(comp):  # a component within SNAP_END_M of the outline (not touching it): snapped to it
+        idx = [i for i in range(len(lines)) if comp[i] == c]
+        dd = min(lines[i].distance(ob) for i in idx)
+        if 0.01 < dd <= SNAP_END_M:
+            i = min(idx, key=lambda i: lines[i].distance(ob))
+            p, q = shapely.ops.nearest_points(lines[i], ob)
+            out.append((shapely.LineString([p, q]), "snap"))
+    # door sills: through each door / opening node, along the axis whose both rays meet a wall within DOOR_HALF_M
+    btree = shapely.STRtree(lines)
+
+    def first_hit(p, d, lim, geoms, gtree):
+        ray = shapely.LineString([p.coords[0], (p.x + d[0] * lim, p.y + d[1] * lim)])
+        hit = None
+        for j in gtree.query(ray, predicate="intersects"):
+            for q in shapely.get_parts(shapely.extract_unique_points(ray.intersection(geoms[int(j)]))):
+                dist = q.distance(p)
+                if hit is None or dist < hit[0]:
+                    hit = (dist, q)
+        return hit
+    for p in doors:
+        opts = []
+        for d in (((1, 0), (-1, 0)), ((0, 1), (0, -1))):
+            h = [first_hit(p, v, DOOR_HALF_M, lines, btree) for v in d]
+            if all(x is not None for x in h):
+                opts.append((h[0][0] + h[1][0], h))
+        if opts:
+            _, h = min(opts, key=lambda t: t[0])
+            ln = shapely.LineString([h[0][1], h[1][1]])
+            if ln.length > 0.05:
+                out.append((ln, "door_sill"))
+    # dangling line ends and free wall-body ends: rays along their own direction
+    ends = []
+    for i, (a, b) in enumerate(segs):
+        for e, o in ((b, a), (a, b)):
+            pe = shapely.Point(e)
+            if any(int(j) != i for j in tree.query(pe, predicate="dwithin", distance=0.01)):
+                continue
+            d = np.subtract(e, o)
+            n = np.hypot(*d)
+            if n > 1e-6:
+                ends.append((e, d / n))
+    faces = [f for f in shapely.get_parts(shapely.polygonize(shapely.get_parts(shapely.node(wall)))) if width(f) <= MIN_FACE_W]
+    for f in faces:  # wall-body end caps: a short edge between two longer, parallel edges; free when no other wall touches it
+        c = np.asarray(f.exterior.simplify(0.01).coords)[:-1]
+        n = len(c)
+        if n < 4:
+            continue
+        for k in range(n):
+            p0, p1 = c[k], c[(k + 1) % n]
+            cap = p1 - p0
+            lc = np.hypot(*cap)
+            if lc < 0.02 or lc > 2 * MIN_FACE_W:
+                continue
+            u0, u1 = p0 - c[k - 1], c[(k + 2) % n] - p1
+            l0, l1 = np.hypot(*u0), np.hypot(*u1)
+            if min(l0, l1) < 0.3 or np.dot(u0, u1) / (l0 * l1) > -0.9 or abs(np.dot(u0, cap)) / (l0 * lc) > 0.2:
+                continue
+            d = u0 / l0  # along the wall, towards the cap
+            m = (p0 + p1) / 2
+            pe = shapely.Point(m + d * 0.03)
+            if f.contains(pe):
+                d = -d
+                pe = shapely.Point(m + d * 0.03)
+            near = [int(j) for j in tree.query(pe, predicate="dwithin", distance=0.02)]
+            if any(not f.buffer(0.01).contains(lines[j]) for j in near):
+                continue  # a junction: another wall continues here
+            ends.append((tuple(m), d))
+    base = [l for l, _ in out] + lines + [ob]
+    gtree = shapely.STRtree(base)
+    rays = []
+    cos_c = math.cos(math.radians(CONE_DEG))
+    for e, d in ends:
+        pe = shapely.Point(e)
+        p3 = shapely.Point(e[0] + d[0] * 0.03, e[1] + d[1] * 0.03)
+        h = first_hit(p3, d, EXTEND_M, base, gtree)
+        if h is not None:
+            h = (h[0] + 0.03, h[1])
+        for j in gtree.query(p3, predicate="dwithin", distance=CONE_M):  # an offset gap: the nearest wall point in the cone
+            g = base[int(j)]
+            cand = [shapely.ops.nearest_points(p3, g)[1]] + [shapely.Point(x) for x in shapely.get_coordinates(g)]
+            for q in cand:
+                v = np.subtract(q.coords[0], e)
+                dist = np.hypot(*v)
+                if 0.05 < dist <= CONE_M and np.dot(v, d) / dist >= cos_c and (h is None or dist < h[0]):
+                    ln = shapely.LineString([e, q.coords[0]])
+                    if not shapely.ops.substring(ln, 0.02, ln.length - 0.02).intersects(wall):
+                        h = (dist, q)
+        if h is not None and h[0] > 0.02:
+            rays.append((h[0], e, h[1]))
+    acc = []
+    for dist, e, q in sorted(rays, key=lambda t: t[0]):
+        ln = shapely.LineString([e, q.coords[0]])
+        for a in acc:
+            if a.intersects(ln):
+                for x in shapely.get_parts(shapely.extract_unique_points(a.intersection(ln))):
+                    if 0.02 < x.distance(shapely.Point(e)) < ln.length:
+                        ln = shapely.LineString([e, x.coords[0]])
+        if ln.length > 0.02:
+            acc.append(ln)
+            out.append((ln, kind_of(ln, "extend")))
+    return out
+
+
+def overshoot(ln, eps=0.01):
+    """A 2-point closure line lengthened by eps at both ends, so noding meets the walls it ends on (float error)."""
+    c = np.asarray(ln.coords)
+    if len(c) != 2:
+        return ln
+    d = c[1] - c[0]
+    n = np.hypot(*d)
+    if n < 1e-9:
+        return ln
+    d = d / n * eps
+    return shapely.LineString([c[0] - d, c[1] + d])
+
+
+def merge_small(faces):
+    """Faces < MIN_FACE_M2 or narrower than MIN_FACE_W join the neighbour with the longest shared edge (union-find)."""
+    n = len(faces)
+    if not n:
+        return []
+    tree = shapely.STRtree(faces)
+    par = list(range(n))
+
+    def find(i):
+        while par[i] != i:
+            par[i] = par[par[i]]
+            i = par[i]
+        return i
+    small = sorted((i for i, f in enumerate(faces) if f.area < MIN_FACE_M2 or width(f) < MIN_FACE_W), key=lambda i: faces[i].area)
+    for i in small:
+        best, bl = None, 0.0
+        for j in tree.query(faces[i], predicate="intersects"):
+            j = int(j)
+            if j == i or find(j) == find(i):
+                continue
+            s = faces[i].boundary.intersection(faces[j].boundary).length
+            if s > bl:
+                best, bl = j, s
+        if best is not None and bl > 0.01:
+            par[find(i)] = find(best)
+    groups = {}
+    for i in range(n):
+        groups.setdefault(find(i), []).append(faces[i])
+    out = []
+    for g in groups.values():
+        u = shapely.union_all(g).buffer(0)
+        u = polys(u)
+        if not u.is_empty and u.area >= MIN_FACE_M2:
+            out.append(u)
+    return out
+
+
+def parts(g):
+    return [p for p in shapely.get_parts(g) if p.geom_type == "Polygon" and p.area > 1e-6]
+
+
+def holding(g, pt):
+    """The part of g holding pt (else the nearest within 0.05 m), or None."""
+    ps = parts(g)
+    if not ps:
+        return None
+    best = min(ps, key=lambda p: p.distance(pt))
+    return best if best.distance(pt) <= 0.05 else None
+
+
+def split(face, items):
+    """{room id: part} splitting face with straight axis-parallel cuts between the labels (recursive, largest gap first; each
+    labelled part >= SPLIT_MIN_M2), or None."""
+    if len(items) == 1:
+        rid, pt = items[0]
+        h = holding(face, pt)
+        return {rid: face} if h is not None and h.area >= SPLIT_MIN_M2 else None
+    x0, y0, x1, y1 = face.bounds
+    spreads = sorted(((max(p.x for _, p in items) - min(p.x for _, p in items), 0),
+                      (max(p.y for _, p in items) - min(p.y for _, p in items), 1)), reverse=True)
+    for spread, ax in spreads:
+        if spread < 0.2:
+            continue
+        key = (lambda t: t[1].x) if ax == 0 else (lambda t: t[1].y)
+        vals = sorted(items, key=key)
+        gaps = sorted(((key(vals[k + 1]) - key(vals[k]), k) for k in range(len(vals) - 1)), reverse=True)[:1]
+        for gap, k in gaps:  # the largest gap only (per axis): linear in the labels
+            if gap < 0.2:
+                break
+            c = (key(vals[k]) + key(vals[k + 1])) / 2
+            A = shapely.box(x0 - 1, y0 - 1, c, y1 + 1) if ax == 0 else shapely.box(x0 - 1, y0 - 1, x1 + 1, c)
+            B = shapely.box(c, y0 - 1, x1 + 1, y1 + 1) if ax == 0 else shapely.box(x0 - 1, c, x1 + 1, y1 + 1)
+            ra, rb = split(polys(face.intersection(A)), vals[:k + 1]), split(polys(face.intersection(B)), vals[k + 1:])
+            if ra and rb:
+                return {**ra, **rb}
+    return None
+
+
+def level(lv, rooms, wl, nodes, theta, origin, code):
+    """Regularise one level (rooms: convert's dicts with g7). Returns (rooms after, room log, line log, qa); rooms after:
+    {room id: (shape, action, detail, new room dict or None)} in EPSG:7854."""
     rot = lambda g: affinity.rotate(g, -theta, origin=origin)
     unrot = lambda g: affinity.rotate(g, theta, origin=origin)
     W = rot(wl)
@@ -277,215 +502,265 @@ def level(lv, rooms, wl, nodes, theta, origin, tol):
     orig = {r["room_id"]: rot(r["g7"]) for r in rooms}
     outline = polys(shapely.union_all(list(orig.values()) + [W.buffer(0.1)]).buffer(0.3).buffer(-0.3))
     outline = polys(shapely.union_all([shapely.Polygon(p.exterior, [h for h in p.interiors if shapely.Polygon(h).area >= HOLE_M2])
-                                       for p in shapely.get_parts(outline)]))  # gaps between the model rooms are inside
-    dn = [(k, rot(p), link) for k, p, link, _ in nodes if k in ("door", "opening")]
+                                       for p in shapely.get_parts(outline)]))
+    dn = [rot(p) for k, p, _, _ in nodes if k in ("door", "opening")]
     lab = {rid: rot(p) for k, p, _, rid in nodes if k == "room" and rid in orig}
-    cl = closures(segs, outline, [p for _, p, _ in dn])
-    raw = [f for f in shapely.get_parts(shapely.polygonize(shapely.get_parts(shapely.node(W))))]
-    bodies = shapely.union_all([f for f in raw if width(f) <= WALL_BODY_W] + [W.buffer(0.05, quad_segs=2)])
-    net = shapely.node(shapely.union_all([W, outline.boundary] + [l for l, _ in cl]))
-    faces = [f for f in shapely.get_parts(shapely.polygonize(shapely.get_parts(net)))
-             if outline.contains(f.representative_point()) and width(f) > WALL_BODY_W]
+    pool = [r["room_id"] for r in rooms if r["category"] == "circulation" and (U_ID.search(r["room_id"]) or not r.get("name"))]
+    labelled = [r for r in rooms if r["room_id"] not in pool]
+    for r in labelled:
+        if r["room_id"] not in lab:
+            lab[r["room_id"]] = orig[r["room_id"]].representative_point()
+    cl = closures(segs, outline, dn)
+    net = shapely.node(shapely.union_all([W, outline.boundary] + [overshoot(l) for l, _ in cl]))
+    raw = [f for f in shapely.get_parts(shapely.polygonize(shapely.get_parts(net))) if outline.contains(f.representative_point())]
+    wb = W.buffer(0.02)
+    bodies = [f for f in raw if width(f) <= MIN_FACE_W and f.boundary.intersection(wb).length >= 0.5 * f.boundary.length]
+    bset = set(id(f) for f in bodies)
+    faces = merge_small([f for f in raw if id(f) not in bset])
     ft = shapely.STRtree(faces) if faces else None
-    rlog, llog = [], [(lv, k, unrot(l)) for l, k in cl]
-    circ = [r for r in rooms if r["category"] in CIRC]
-    cand = [r for r in rooms if r["category"] not in CIRC]
-    prop, how = {}, {}
-    taken = {}
-    for r in cand:
-        rid, o = r["room_id"], orig[r["room_id"]]
-        lp = lab.get(rid) or o.representative_point()
-        lab[rid] = lp
-        hit = [int(i) for i in ft.query(lp, predicate="within")] if ft is not None else []
-        if hit and faces[hit[0]].area < 4 * max(o.area, r.get("printed") or 0, 1.0):
-            got = {hit[0]}
-            grow = True
-            while grow:
-                grow = False
-                cur = shapely.union_all([faces[i] for i in got])
-                for i in ft.query(cur, predicate="intersects"):
-                    i = int(i)
-                    if i in got or faces[i].intersection(cur).length < 0.05:
-                        continue
-                    if o.intersection(faces[i]).area >= COVER * faces[i].area:
-                        got.add(i)
-                        grow = True
-            prop[rid] = shapely.union_all([faces[i] for i in got]).buffer(0)
-            how[rid] = f"face ({len(got)} face{'s' if len(got) > 1 else ''})"
-            for i in got:
-                taken.setdefault(i, []).append(rid)
-    for i, ids in taken.items():  # one face, two labels: neither takes it
-        if len(ids) > 1:
-            for rid in ids:
-                prop.pop(rid, None)
-                how[rid] = f"face shared with {', '.join(x for x in ids if x != rid)}"
+    face_of = {}
+    for r in labelled:
+        p = lab[r["room_id"]]
+        hit = [int(i) for i in ft.query(p, predicate="within")] if ft is not None else []
+        if not hit and ft is not None:
+            hit = [int(i) for i in ft.query(p, predicate="dwithin", distance=0.6)]
+            hit = sorted(hit, key=lambda i: faces[i].distance(p))[:1]
+        if hit:
+            face_of[r["room_id"]] = hit[0]
+    by_face = {}
+    for rid, i in face_of.items():
+        by_face.setdefault(i, []).append(rid)
+    rmap = {r["room_id"]: r for r in rooms}
+    ref = lambda rid: max(orig[rid].area, rmap[rid].get("printed") or 0.0, 1.0) * (0.5 if rmap[rid]["category"] in CORES else 1.0)  # cores: open from 1.5 x
+    pool_all = shapely.union_all([orig[rid] for rid in pool]) if pool else shapely.Polygon()
+    new, how, pieces, kept = {}, {}, [], []
 
-    def check(r, g):
-        rid = r["room_id"]
-        ref = r.get("printed") or orig[rid].area
-        why = []
-        if not g.contains(lab[rid]):
-            why.append("label outside")
-        ratio = g.area / ref if ref else 0
-        if not AREA_RANGE[0] <= ratio <= AREA_RANGE[1]:
-            why.append(f"area {g.area:.1f} m2 = {ratio:.2f} x {'printed' if r.get('printed') else 'model'} {ref:.1f}")
-        return why, ratio
-
-    acc, fails = {}, {}
-    for r in cand:
-        rid = r["room_id"]
-        tries = []
-        if rid in prop:
-            tries.append(("face", prop[rid]))
-        tries.append(("squared", square(orig[rid], segs)))
-        for kind, g in tries:
-            why, _ = check(r, g)
-            if not why:
-                acc[rid] = (kind if kind == "squared" else how[rid], g)
-                break
-            fails.setdefault(rid, []).append(f"{kind}: {'; '.join(why)}")
-    cids = {c["room_id"] for c in circ}
-
-    def resolve():
-        """Reject regularised rooms that overlap another room's final shape; a kept room overlapped a little (its jagged edge
-        over the wall: <= TRIM_M2 and <= TRIM_SHARE, label still inside) is trimmed instead. Returns {kept room: (shape, lost)}."""
-        for _ in range(10):
-            ids_ = sorted(acc, key=lambda k: acc[k][1].area)  # two regularised rooms overlapping: the smaller is clipped a little
-            for rid in ids_:                                  # by the larger, else it is rejected
-                if rid not in acc:
-                    continue
-                g = acc[rid][1]
-                big = [o for o in acc if o != rid and acc[o][1].area >= g.area and g.intersection(acc[o][1]).area > OVERLAP_M2]
-                if not big:
-                    continue
-                cut = shapely.union_all([acc[o][1] for o in big])
-                ov = g.intersection(cut).area
-                g2 = polys(g.difference(cut))
-                r = next(x for x in cand if x["room_id"] == rid)
-                if ov <= min(TRIM_M2, TRIM_SHARE * g.area) and g2.geom_type == "Polygon" and not check(r, g2)[0]:
-                    acc[rid] = (f"{acc[rid][0]}, clipped {ov:.2f} m2 by {', '.join(big)}", g2)
-                else:
-                    acc.pop(rid)
-                    fails.setdefault(rid, []).append(f"overlap with {', '.join(big)} {ov:.2f} m2")
-            trim = {}
-            for rid in (x for x in orig if x not in cids and x not in acc):
-                cut = [acc[a][1] for a in acc if acc[a][1].intersects(orig[rid])]
-                if cut:
-                    k2 = polys(orig[rid].difference(shapely.union_all(cut)))
-                    lost = orig[rid].area - k2.area
-                    if OVERLAP_M2 < lost <= min(TRIM_M2, TRIM_SHARE * orig[rid].area) and k2.contains(lab[rid]):
-                        trim[rid] = (k2, lost)
-            cur = {rid: acc[rid][1] if rid in acc else trim[rid][0] if rid in trim else orig[rid] for rid in orig if rid not in cids}
-            ids_ = list(cur)
-            tr = shapely.STRtree([cur[k] for k in ids_])
-            bad = set()
-            for rid in list(acc):
-                g = acc[rid][1]
-                for j in tr.query(g, predicate="intersects"):
-                    o = ids_[int(j)]
-                    if o != rid and g.intersection(cur[o]).area > OVERLAP_M2:
-                        bad.add(rid)
-                        fails.setdefault(rid, []).append(f"overlap with {o} {g.intersection(cur[o]).area:.2f} m2")
-                        break
-            if not bad:
-                return trim
-            for rid in bad:
-                acc.pop(rid)
-        return trim
-
-    def shape_of(rid, trim):
-        return acc[rid][1] if rid in acc else trim[rid][0] if rid in trim else orig[rid]
-
-    def circulation(trim):
-        rm = shapely.union_all([shape_of(rid, trim) for rid in orig if rid not in cids])
-        free = polys(outline.difference(rm).difference(bodies).buffer(-0.1).buffer(0.1))
-        core = {c["room_id"]: free.intersection(orig[c["room_id"]]) for c in circ}
-        rest = free.difference(shapely.union_all(list(core.values()))) if core else shapely.Polygon()
-        out = {k: [v] for k, v in core.items()}
-        for part in shapely.get_parts(rest):
-            if part.area < 0.2 or not core:
+    def open_area(f, ids, why):
+        rest = f
+        for rid in sorted(ids, key=lambda r: -orig[r].area):
+            g = holding(polys(square(orig[rid], segs).intersection(rest)), lab[rid]) or holding(polys(orig[rid].intersection(rest)), lab[rid])
+            if g is None or g.area < MIN_FACE_M2:
+                kept.append(rid)
                 continue
-            best = max(core, key=lambda k: (part.buffer(0.05).intersection(core[k]).area, -part.distance(core[k])))
-            if part.distance(core[best]) <= 1.0:
-                out[best].append(part)
-        return {k: polys(shapely.union_all(v)) for k, v in out.items()}
+            new[rid], how[rid] = g, ("squared", why)
+            rest = rest.difference(g)
+        pieces.extend(parts(rest))
 
-    for _ in range(5):  # doors join the same rooms (sides by position, as convert links them)
-        trim = resolve()
-        cg = circulation(trim)
-        new = {rid: shape_of(rid, trim) for rid in orig if rid not in cids}
-        new.update({k: (v if not v.is_empty else orig[k]) for k, v in cg.items()})
-        moved = set()
-        for k, p, link in dn:
-            t = tol[k]
-            a, b = sides(orig, p, t, link), sides(new, p, t, link)
-            if a != b:
-                for rid in (a | b):
-                    if rid in acc:
-                        moved.add(rid)
-                        fails.setdefault(rid, []).append(f"{k} at {p.x - origin.x:.1f},{p.y - origin.y:.1f} joins {sorted(b)} not {sorted(a)}")
-        if not moved:
-            break
-        for rid in moved:
-            acc.pop(rid)
-    final = {}
-    for r in rooms:
-        rid = r["room_id"]
-        if r["category"] in CIRC:
-            g = new.get(rid)
-            if g is None or g.is_empty:
-                rlog.append((lv, rid, "kept", "circulation: no free space left (original kept)", orig[rid].area, orig[rid].area, unrot(orig[rid])))
-                continue
-            g = polys(g.simplify(CIRC_SIMPLIFY_M))
-            final[rid] = g
-            rlog.append((lv, rid, "circulation", "outline - rooms - walls", orig[rid].area, g.area, unrot(g)))
-        elif rid in acc:
-            final[rid] = acc[rid][1]
-            rlog.append((lv, rid, "regularised", acc[rid][0], orig[rid].area, acc[rid][1].area, unrot(acc[rid][1])))
+    for i, f in enumerate(faces):
+        ids = by_face.get(i, [])
+        if not ids:
+            pieces.append(f)
+            continue
+        on_circ = f.intersection(pool_all).area if not pool_all.is_empty else 0.0
+        if f.area > OPEN_FACTOR * sum(ref(r) for r in ids) or (len(ids) > 1 and on_circ >= OPEN_CIRC * f.area):
+            # an open area (much larger than its rooms, or several rooms in a face that is largely model circulation, e.g. an
+            # open hall): model polygons squared, clipped to the face; the rest stays circulation
+            open_area(f, ids, f"open area {f.area:.0f} m2: model polygon squared to the axes, snapped to walls")
+            continue
+        if len(ids) == 1:
+            new[ids[0]], how[ids[0]] = f, ("face", "wall-bounded face")
+            continue
+        sp = split(f, [(rid, lab[rid]) for rid in ids])
+        if sp is None:  # no valid split (parts < SPLIT_MIN_M2): treated as an open area, model polygons squared in the face
+            open_area(f, ids, f"face shared with {', '.join(ids)} (no split >= {SPLIT_MIN_M2:g} m2): model polygon squared")
+            continue
+        for rid, g in sp.items():
+            h = holding(g, lab[rid])
+            if h.area > OPEN_FACTOR * ref(rid):  # its part is an open area: the model polygon squared, clipped to the part (a stair /
+                base = f if rmap[rid]["category"] in CORES else h  # lift shaft: to the face; it wins over the split parts)
+                q = holding(polys(square(orig[rid], segs).intersection(base)), lab[rid]) or holding(polys(orig[rid].intersection(base)), lab[rid])
+                if q is not None and q.area >= MIN_FACE_M2:
+                    new[rid], how[rid] = q, ("squared", f"open part of a face split between {', '.join(ids)}: model polygon squared")
+                    pieces += parts(g.difference(q))
+                    if base is f:
+                        pieces[:] = [x for p in pieces for x in parts(p.difference(q))]
+                    continue
+            new[rid], how[rid] = h, ("split", f"face split between {', '.join(ids)}")
+            pieces += [p for p in parts(g) if not p.equals(h)]
+    kept += [r["room_id"] for r in labelled if r["room_id"] not in face_of]
+    taken = shapely.union_all(list(new.values())) if new else shapely.Polygon()
+    for rid in kept:
+        g = polys(orig[rid].difference(taken))
+        h = holding(g, lab[rid]) or (max(parts(g), key=lambda p: p.area) if parts(g) else None)
+        if h is not None:
+            new[rid] = h
+            how[rid] = ("kept", "model polygon kept (no face holds its label alone)" if rid in face_of else "model polygon kept (label in no face)")
+    kept_u = shapely.union_all([new[r] for r in kept if r in new]) if kept else shapely.Polygon()
+    pieces = [p for q in pieces for p in parts(q.difference(kept_u) if not kept_u.is_empty else q) if p.area >= MIN_FACE_M2]
+    # unlabelled faces / leftovers
+    pool_u = {rid: orig[rid] for rid in pool}
+    pool_all = shapely.union_all(list(pool_u.values())) if pool_u else shapely.Polygon()
+    dtree = shapely.STRtree(dn) if dn else None
+    circ, extra, cnt = {}, [], {}
+    for p in sorted(pieces, key=lambda q: -q.area):
+        cov = [(orig[rid].intersection(p).area, rid) for rid in new if rid in orig and how[rid][0] != "kept" and new[rid].distance(p) < 0.05]
+        a, rid = max(cov, default=(0.0, None))
+        if rid is not None and a >= COVER * p.area:
+            new[rid] = polys(shapely.union_all([new[rid], p]).buffer(0))
+            how[rid] = (how[rid][0], how[rid][1] + "; + adjacent face it covered")
+            continue
+        L, w = eq_rect(p)
+        nd = len(dtree.query(p, predicate="dwithin", distance=DOOR_AT_M)) if dtree is not None else 0
+        on_pool = p.intersection(pool_all).area >= POOL_SHARE * p.area if not pool_all.is_empty else False
+        if (w < CORRIDOR_W and L >= CORRIDOR_ELONG * w) or nd >= CORRIDOR_DOORS or on_pool:
+            why = "on the model circulation" if on_pool else f"{nd} doors" if nd >= CORRIDOR_DOORS else f"corridor-like ({w:.1f} x {L:.1f} m)"
+            circ.setdefault("_", []).append((p, why))
+            continue
+        nb = [(p.boundary.intersection(new[r].buffer(0.6)).length, r) for r in new if new[r].distance(p) < 0.6]
+        ln, r0 = max(nb, default=(0.0, None))
+        if r0 is None or ln <= 0.05:
+            circ.setdefault("_", []).append((p, "no labelled neighbour"))
+            continue
+        cnt[r0] = cnt.get(r0, 0) + 1
+        extra.append((f"{r0}_({cnt[r0]})", p, f"unlabelled face after {r0} (longest shared edge {ln:.1f} m)"))
+    # circulation pieces -> the unnamed space they overlap most (else the nearest); one id per connected part
+    cpieces = circ.get("_", [])
+    owner = {}
+    for p, why in cpieces:
+        if pool_u:
+            ov = max(pool_u, key=lambda r: (pool_u[r].intersection(p).area, -pool_u[r].distance(p)))
+            owner.setdefault(ov, []).append((p, why))
         else:
-            why = " | ".join(dict.fromkeys(fails.get(rid, ["no face"])))
-            if rid in trim:
-                final[rid] = trim[rid][0]
-                why = f"trimmed {trim[rid][1]:.2f} m2 under regularised neighbours; {why}"
-            rlog.append((lv, rid, "kept", why, orig[rid].area, final.get(rid, orig[rid]).area, unrot(final.get(rid, orig[rid]))))
+            owner.setdefault(None, []).append((p, why))
+    used = {int(m.group(0)[2:]) for m in (U_ID.search(r["room_id"]) for r in rooms) if m}
+    nxt = max(used, default=0)
+    cshape = {}
+    for rid, ps in owner.items():
+        u = shapely.union_all([p for p, _ in ps]).buffer(0)
+        comps = sorted(parts(u), key=lambda q: -q.area)
+        for k, comp in enumerate(comps):
+            if k == 0 and rid is not None:
+                cshape[rid] = (comp, "circulation: " + ", ".join(sorted({w for p, w in ps if p.intersects(comp)}))[:120])
+            else:
+                nxt += 1
+                cshape[f"{code}{lv}-U{nxt:02d}"] = (comp, "circulation (new unnamed space): " + ", ".join(sorted({w for p, w in ps if p.intersects(comp)}))[:120])
+    after = {}
     for r in rooms:
-        if r["room_id"] in final:
-            g = unrot(final[r["room_id"]])
-            if g.geom_type != "Polygon":
-                g = max(shapely.get_parts(g), key=lambda q: q.area)
-            r["g7"] = g
-            r["regularised"] = True
-    return rlog, llog
+        rid = r["room_id"]
+        if rid in pool:
+            if rid in cshape:
+                after[rid] = (polys(cshape[rid][0].simplify(CIRC_SIMPLIFY_M)), "circulation", cshape[rid][1], None)
+            else:
+                after[rid] = (None, "merged", "unnamed space: its area went to other faces", None)
+        elif rid in new:
+            after[rid] = (new[rid], how[rid][0], how[rid][1], None)
+        else:
+            after[rid] = (orig[rid], "kept", "no face, nothing left after the faces of other rooms: model polygon", None)
+    for rid, (g, d) in cshape.items():
+        if rid not in after:
+            after[rid] = (polys(g.simplify(CIRC_SIMPLIFY_M)), "circulation", d,
+                          {"room_id": rid, "level": lv, "name": "", "category": "circulation", "tier": 1, "inferred": True, "printed": None})
+    for rid, g, d in extra:
+        after[rid] = (g, "new", d, {"room_id": rid, "level": lv, "name": "", "category": "unassigned", "tier": 2, "inferred": True,
+                                     "printed": None})
+    # disjoint: each shape minus the shapes of higher priority (faces / splits, squared, kept, circulation, new rooms); a room
+    # keeps the part holding its label, circulation all parts >= MIN_FACE_M2
+    prio = {"face": 0, "split": 0, "squared": 1, "kept": 2, "circulation": 3, "new": 4}
+    done = shapely.Polygon()
+    core = lambda k: k in rmap and rmap[k]["category"] in CORES and after[k][1] == "squared"  # a squared shaft first
+    for rid in sorted((k for k, v in after.items() if v[0] is not None and not v[0].is_empty), key=lambda k: -1 if core(k) else prio.get(after[k][1], 5)):
+        g, act, d, nr = after[rid]
+        if not done.is_empty and g.intersection(done).area > 1e-4:
+            rest = g.difference(done)
+            if rid in lab:
+                h = holding(rest, lab[rid]) or (max(parts(rest), key=lambda q: q.area) if parts(rest) else None)
+            else:
+                ps = sorted((q for q in parts(rest) if q.area >= MIN_FACE_M2), key=lambda q: -q.area)
+                h = ps[0] if ps else None
+                for q in ps[1:] if act == "circulation" else []:  # a circulation part cut off: its own unnamed space
+                    nxt += 1
+                    nid = f"{code}{lv}-U{nxt:02d}"
+                    after[nid] = (q, "circulation", f"circulation (part of {rid} cut off by a room)",
+                                  {"room_id": nid, "level": lv, "name": "", "category": "circulation", "tier": 1, "inferred": True, "printed": None})
+                    done = shapely.union_all([done, q])
+            if h is not None and not h.is_empty:
+                g = h
+                after[rid] = (g, act, d, nr)
+        done = shapely.union_all([done, g])
+    # QA
+    refl = shapely.union_all([W, outline.boundary] + [l for l, _ in cl])
+    zone = refl.buffer(ON_WALL_M)
+
+    def share(gs):
+        tot = sum(g.boundary.length for g in gs)
+        return round(sum(g.boundary.intersection(zone).length for g in gs) / tot, 3) if tot else 1.0
+    fin = {rid: v[0] for rid, v in after.items() if v[0] is not None and not v[0].is_empty}
+    a_out = [r["room_id"] for r in labelled if r["room_id"] in fin and fin[r["room_id"]].distance(lab[r["room_id"]]) > 0.05
+             and orig[r["room_id"]].distance(lab[r["room_id"]]) <= 0.05]  # labels the model polygon held (some model labels lie outside it)
+    gl = list(fin.values())
+    tr = shapely.STRtree(gl)
+    ov = sum(gl[i].intersection(gl[int(j)]).area for i in range(len(gl)) for j in tr.query(gl[i], predicate="intersects") if int(j) > i)
+    # coverage of the outline by rooms; wall bodies (faces <= MIN_FACE_W between wall lines, e.g. cavities a model room overlapped)
+    # are wall, not missing floor
+    covr = round(100 * shapely.union_all(gl + bodies).buffer(0.15).intersection(outline).area / outline.area, 1) if outline.area else 100.0
+    qa = {"share_before": share(list(orig.values())), "share_after": share(gl), "new": len(extra),
+          "kept": sum(v[1] == "kept" for v in after.values()), "split": sum(v[1] == "split" for v in after.values()),
+          "squared": sum(v[1] == "squared" for v in after.values()), "faces": sum(v[1] == "face" for v in after.values()),
+          "labels_outside": a_out, "overlap_m2": round(ov, 2), "coverage_pct": covr,
+          "closures": sum(k in ("join", "snap", "extend") for _, k in cl), "sills": sum(k == "door_sill" for _, k in cl)}
+    rlog = [(lv, rid, v[1], v[2], orig[rid].area if rid in orig else 0.0, v[0].area if v[0] is not None else 0.0,
+             unrot(v[0] if v[0] is not None else orig[rid])) for rid, v in after.items()]
+    llog = [(lv, k, unrot(l)) for l, k in cl]
+    out = {rid: (unrot(v[0]) if v[0] is not None else None, v[1], v[2], v[3]) for rid, v in after.items()}
+    return out, rlog, llog, qa
 
 
-def apply(code, rooms, wl, nodes, to4326, tol, skip=(), write=True):
-    """Regularise every level of a building in place: rooms (convert's dicts: room_id, level, category, g7, geometry; 'printed'
-    optional), wl {level: wall lines}, nodes [(kind, Point, link, room_id)] per level as {level: [...]}, to4326(geom).
-    skip: levels left as they are. Returns {level: {regularised, kept, circulation, closures, sills}}."""
+def one(g):
+    """g made valid, its largest polygon."""
+    ps = parts(shapely.make_valid(g)) if not g.is_valid else parts(g)
+    return max(ps, key=lambda q: q.area) if ps else g
+
+
+def apply(code, rooms, wl, nodes, to4326, tol=None, skip=(), write=True):
+    """Regularise every level of a building in place: rooms (convert's dicts: room_id, level, category, name, g7, geometry;
+    'printed' optional) are reshaped, new rooms appended (circulation pieces, unassigned <id>_(n)), merged unnamed spaces
+    removed; wl {level: wall lines}; nodes {level: [(kind, Point, link, room_id)]}; to4326(geom). Returns the summary
+    {axis_deg, levels: {level: qa}}."""
+    import os
+    if os.environ.get("REG_DUMP"):  # development: the inputs as convert passes them (pickle, local only)
+        import pickle
+        Path(os.environ["REG_DUMP"]).mkdir(parents=True, exist_ok=True)
+        with open(Path(os.environ["REG_DUMP"]) / f"{code}.pkl", "wb") as fh:
+            pickle.dump({"rooms": [{k: v for k, v in r.items() if k != "geometry"} for r in rooms], "wl": wl, "nodes": nodes,
+                         "tol": tol, "skip": set(skip)}, fh)
     allw = shapely.union_all(list(wl.values())) if wl else shapely.GeometryCollection()
     theta = axes(allw)
     origin = allw.centroid if not allw.is_empty else shapely.Point(0, 0)
     rows, lines, summ = [], [], {}
+    keep, add = [], []
     for lv in sorted({r["level"] for r in rooms}):
         rs = [r for r in rooms if r["level"] == lv]
         if lv in skip or lv not in wl or not rs:
-            summ[lv] = {"skipped": "reachability (c) worse" if lv in skip else "no walls"}
+            summ[lv] = {"skipped": "no walls" if lv not in wl else "skipped"}
+            keep += rs
             continue
-        rl, ll = level(lv, rs, wl[lv], nodes.get(lv, []), theta, origin, tol)
+        res, rl, ll, qa = level(lv, rs, wl[lv], nodes.get(lv, []), theta, origin, code)
         for r in rs:
-            if r.get("regularised"):
-                r["geometry"] = to4326(r["g7"])
+            g, act, _, _ = res[r["room_id"]]
+            if g is None:
+                continue  # merged unnamed space
+            g = one(g)
+            r["g7"], r["geometry"], r["regularised"], r["reg_action"] = g, one(to4326(g)), act != "kept", act
+            keep.append(r)
+        for rid, (g, act, _, nd) in res.items():
+            if nd is not None and g is not None and not g.is_empty:
+                g = one(g)
+                add.append({**nd, "g7": g, "geometry": one(to4326(g)), "regularised": True, "reg_action": act})
         rows += rl
         lines += ll
-        summ[lv] = {"regularised": sum(x[2] == "regularised" for x in rl), "kept": sum(x[2] == "kept" for x in rl),
-                    "circulation": sum(x[2] == "circulation" for x in rl), "closures": sum(x[1] in ("join", "extend") for x in ll),
-                    "sills": sum(x[1] == "door_sill" for x in ll)}
+        qa["fail"] = qa["share_after"] < QA_FAIL
+        summ[lv] = qa
+        print(f"regularise {code} L{lv}: boundary on walls {qa['share_before']:.0%} -> {qa['share_after']:.0%}; faces {qa['faces']}, "
+              f"split {qa['split']}, squared {qa['squared']}, kept {qa['kept']}, new {qa['new']}; closures {qa['closures']}, sills "
+              f"{qa['sills']}; labels outside {len(qa['labels_outside'])}, overlap {qa['overlap_m2']} m2, coverage {qa['coverage_pct']} %"
+              + (" FAIL (< 70 %)" if qa["fail"] else ""))
+    rooms[:] = keep + add
     if write:
-        write_log(code, rows, lines, theta, skip)
+        write_log(code, rows, lines, theta, summ)
     return {"axis_deg": round(theta, 2), "levels": summ}
 
 
-def write_log(code, rows, lines, theta, skip):
+def write_log(code, rows, lines, theta, summ):
     import geopandas as gpd
     OUT.mkdir(parents=True, exist_ok=True)
     gp = OUT / f"{code}_regularise.gpkg"
@@ -502,9 +777,15 @@ def write_log(code, rows, lines, theta, skip):
     with open(OUT / f"{code}_regularise.csv", "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
         w.writerow(["kind", "level", "id", "action", "detail", "area_before", "area_after", "length_m", "x", "y"])
-        w.writerow(["axis", "", "", f"{theta:.2f} deg", f"levels reverted for (c): {sorted(skip)}" if skip else "", "", "", "", "", ""])
+        w.writerow(["axis", "", "", f"{theta:.2f} deg", "", "", "", "", "", ""])
+        for lv, q in summ.items():
+            if "share_after" in q:
+                w.writerow(["qa", lv, "", "FAIL" if q["fail"] else "pass",
+                            f"boundary on walls {q['share_before']:.1%} -> {q['share_after']:.1%}; new {q['new']}; kept {q['kept']}; "
+                            f"split {q['split']}; labels outside {len(q['labels_outside'])}; overlap {q['overlap_m2']}; coverage {q['coverage_pct']}",
+                            "", "", "", "", ""])
         for lv, rid, a, d, a0, a1, g in rows:
-            p = g.representative_point() if not g.is_empty else shapely.Point(0, 0)
+            p = g.representative_point() if g is not None and not g.is_empty else shapely.Point(0, 0)
             w.writerow(["room", lv, rid, a, d, round(a0, 2), round(a1, 2), "", round(p.x, 2), round(p.y, 2)])
         for lv, k, g in lines:
             p = g.interpolate(0.5, normalized=True)

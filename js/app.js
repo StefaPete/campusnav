@@ -28,11 +28,11 @@ const CATEGORY_COLOURS = {
   office: '#a9c8ec', teaching: '#f6c86b', lab: '#cdb8ea', meeting: '#a9d9a0',
   circulation: '#e4e4e2', toilet: '#86d0c9', stair: '#e98b8b', lift: '#e98b8b',
   services: '#e9dfc8', storage: '#e9dfc8', amenity: '#f3dcc8', other: '#efece6',
-  external: '#e3ead9', unnamed: '#efece6',
+  external: '#e3ead9', unnamed: '#efece6', unassigned: '#f1e3e3', // unassigned: an inferred <id>_(n) room (regularise v2)
 };
 const LEGEND = [['Office', 'office'], ['Teaching', 'teaching'], ['Lab', 'lab'], ['Meeting', 'meeting'],
   ['Circulation', 'circulation'], ['Toilet', 'toilet'], ['Stair / lift', 'stair'],
-  ['Services / storage', 'services'], ['Amenity', 'amenity'], ['Other', 'other']];
+  ['Services / storage', 'services'], ['Amenity', 'amenity'], ['Other', 'other'], ['Unassigned (inferred)', 'unassigned']];
 const CONNECTOR_NAMES = { lift: 'lift', stair_west: 'west stairs', stair_east: 'east stairs', stair_central: 'central stairs' };
 const MAX_ACCURACY_M = 50;    // poorer GPS fixes are not used as a start
 const MAX_DISTANCE_M = 2000;  // further away than this: not "near P Building"
@@ -127,6 +127,7 @@ function indoorOf(b, dir) {
   const rs = b.search.map((r) => ({ ...r, bldg: b.code }));
   for (const r of rs) byId.set(r.id, r);
   addLabels(rs);
+  addLabels((b.labels ?? []).map((r) => ({ ...r, bldg: b.code, unassigned: true }))); // inferred <id>_(n) rooms: map label only, not searched
   return { id: b.id, code: b.code, name: b.name, alias: b.alias ?? [], levels: b.levels.map((l) => l.level).sort((x, y) => y - x), bounds: b.bounds,
     approximate: b.approximate === true, rooms: rs, outlines: b.levels, roomsUrl: dataUrl(dir + b.rooms), wallsUrl: dataUrl(dir + b.walls) };
 }
@@ -631,7 +632,7 @@ const labels = [];
 function addLabels(rs) {
   for (const r of rs) {
     const el = document.createElement('div');
-    el.className = 'label';
+    el.className = r.unassigned ? 'label unassigned' : 'label';
     el.textContent = r.number;
     labels.push({ room: r, marker: new maplibregl.Marker({ element: el }).setLngLat([r.lon, r.lat]), shown: false });
   }

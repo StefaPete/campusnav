@@ -9,6 +9,8 @@ from shapely.geometry import box, mapping
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import import_models as im  # noqa: E402
 
+im.REGULARISE = False  # these fixtures test the graph rebuild (one wall line, no faces); regularisation: test_regularise.py
+
 FAILS = []
 
 

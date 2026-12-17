@@ -1167,11 +1167,13 @@ try {
     check('Kaurna: search covers City West only (no P rooms)', await ev(`!document.querySelector('#results li[data-i]')
       || [...document.querySelectorAll('#results li[data-i]')].every((li) => !/^P1-10/.test(li.textContent.trim()))`));
     // publication rule (2026-12-09): tier-2 rooms (staff-only / service) are generic blocks: no room id or name,
-    // drawn in the services / storage colour, not searchable (no search entries, a service name finds nothing)
+    // drawn in the services / storage colour, not searchable (no search entries, a service name finds nothing); exception
+    // (2026-12-17, regularise v2 spec): inferred rooms are generic blocks in the unassigned colour; their <id>_(n) is only the
+    // index's map label (labels), not searchable
     const t2 = await ev(`(async () => { const all = []; for (const b of (await (await fetch('data/campus/CITY_WEST/indoor/index.json')).json()).buildings) {
       const f = (await (await fetch('data/campus/CITY_WEST/indoor/' + b.rooms)).json()).features.filter((x) => x.properties.tier === 2);
       all.push(...f.map((x) => x.properties)); } return { n: all.length,
-      generic: all.every((p) => !p.room_id && !p.name && ['services', 'storage'].includes(p.category)),
+      generic: all.every((p) => !p.room_id && !p.name && ['services', 'storage', 'unassigned'].includes(p.category)),
       searchable: campusnav.state.indoors.flatMap((i) => i.rooms).filter((r) => r.tier === 2).length }; })()`);
     const listed = async (q) => ev(`(async () => { const q = document.getElementById('q'); q.value = ${JSON.stringify(q)};
       q.dispatchEvent(new Event('input')); await new Promise((r) => setTimeout(r, 150));

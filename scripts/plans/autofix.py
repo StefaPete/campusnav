@@ -1141,7 +1141,10 @@ def fix_doors(m, code, g, st, log, tried):
             cat, tier = ("services", 2) if p["category"] == "void" else IM.room_class(nm, rid) if nm else ("circulation", 1)
         if p["category"] in ("lift", "stair"):
             cat, tier = p["category"], 1
-        items.append({"lv": lv, "rid": rid, "cat": cat, "tier": tier, "g": g7(f["geometry"])})
+        gr = st.get("g7", {}).get((lv, rid))  # regularise v2: the published (regularised) shape; a merged unnamed space is gone
+        if st.get("g7") and gr is None:
+            continue
+        items.append({"lv": lv, "rid": rid, "cat": cat, "tier": tier, "g": gr if gr is not None else g7(f["geometry"])})
     adj = {}
     for i, a in enumerate(items):
         for j, b in enumerate(items):
@@ -1318,6 +1321,8 @@ def run(code, publish=False, out=None):
             if d["overlap_m2"] > 0 or d["coverage_pct"] < 95:
                 f.append(f"(d) overlap {d['overlap_m2']} m2, coverage {d['coverage_pct']} %")
             res[lv] = f
+        for lv, f in IM.reg_failures(st).items():  # regularise v2 QA on the published (regularised) rooms
+            res.setdefault(lv, []).extend(f)
         png = ROOT / "gis" / "plans" / f"{code}_route_check.png"
         routes = IM.route_check(code, g, r, m["walls"], png, st)
         cl, n_x = {}, 0  # route wall crossings: each gets an inferred 1.0 m opening in the crossed wall (low), then the check re-runs;
@@ -1416,12 +1421,13 @@ def run(code, publish=False, out=None):
          "Routes: " + "; ".join(f"{x['room']} L{x['level']} std {x['std'][1]} m/{x['std'][2]}, step-free {x['sf'][1]} m/{x['sf'][2]}" for x in routes), "",
          "Metrics (own, after the fixes): " + "; ".join(f"L{lv} a {d['a_out']}/{d['a_of']}, overlap {d['overlap_m2']}, cov {d['coverage_pct']}" for lv, d in met.items()),
          "(c): " + "; ".join(f"L{lv} {v[0]} rooms {v[1]}/{v[2]}" for lv, v in sorted(rc.items())), "",
+         *IM.reg_lines(locals().get("st") or {}), "",
          "| item | result |", "|---|---|"] + [f"| {k} | {'; '.join(v) if v else 'pass'} |" for k, v in res.items()]
     L += ["", f"Gate: {'PASS' if not failed else 'FAIL: not published'}"]
     rep = ROOT / "gis" / "plans" / f"{code}_model_report.md"
     rep.write_text("\n".join(L) + "\n", encoding="utf-8")
     print("\n".join(L))
-    summary = {"code": code, "fixes": dict(issues), "shares": shares, "fp_rule": info_fp, "fit": {k: v for k, v in fit.items() if k != "diag"},
+    summary = {"code": code, "regularise": (locals().get("st") or {}).get("regularise"), "fixes": dict(issues), "shares": shares, "fp_rule": info_fp, "fit": {k: v for k, v in fit.items() if k != "diag"},
                "diag": fit.get("diag"), "conf": dict(conf), "low_pct": low, "iou": fit.get("iou"), "inside": fit.get("inside"),
                "gate": not failed, "failed": failed}
     (OUT / f"{code}_autofix.json").write_text(json.dumps(summary, default=str), encoding="utf-8")

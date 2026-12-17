@@ -110,6 +110,7 @@ header .sub { color: var(--muted); font-size: 13px; }
 .label { font-size: 11px; color: #333; text-shadow: 0 0 2px #fff, 0 0 2px #fff; pointer-events: none;
   white-space: nowrap; }
 .hide-labels .label { display: none; }
+.label.unassigned { color: #8a6f6f; font-style: italic; }
 .card h3 { margin: 0 0 2px; font-size: 15px; }
 .card p { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
 .card .btns { display: flex; gap: 6px; }
