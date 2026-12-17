@@ -134,7 +134,9 @@ NAMES = {"AU": {"name": "101 Currie", "alias": ["101 Currie Street", "AU"]}}
 # levels pinned to a published commit (2026-12-17): AU L0 from fec6baf, the pre-round-2 build with the open hall north of AU0-01,
 # which the current model has no rooms for; every re-export takes these levels from that commit's published files
 # 7B (2026-12-17): every level pinned to the live files (4bb6a54, batch 1) until the question why today's build differs is resolved
-PINNED_LEVELS = {"AU": {0: "fec6baf"}, "7B": {1: "4bb6a54"}}
+# ER (2026-12-17): every level pinned to the live files (8bae9c8); the v2 work on ER is closed (round 6: L1 loses 7.3 % with the
+# exemption, the mixed build fails the route check)
+PINNED_LEVELS = {"AU": {0: "fec6baf"}, "7B": {1: "4bb6a54"}, "ER": {0: "8bae9c8", 1: "8bae9c8", 2: "8bae9c8"}}
 PROTECT_AREA = 0.02
 # a level that would lose a published named room or > 2 % of the published floor keeps its published shapes (round 4); lost
 # published floor inside a wall band, narrower than EXEMPT_W_M, crossed by no published route and holding no named room (share of

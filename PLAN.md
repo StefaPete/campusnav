@@ -1720,3 +1720,11 @@ the unnumbered circulation (U01 / U05, 80 m2 moved) and grows B1-04 8.6 -> 12.1 
 wall bands) shrinks B1-05 6.3 -> 2.4 m2 (closures 59 -> 44, sills 59 -> 29, unreachable fixes 9), as today. Correction to round
 5 (2): the change comes from the round-2 / 3 rules, not the input. 7B L1 is pinned to the live files (PINNED_LEVELS, 4bb6a54); a
 re-export reproduces them exactly (rooms, walls, graph equal).
+
+Round 7 (2026-12-17): (1) ER v2 closed: ER keeps the live files (8bae9c8); all levels pinned (PINNED_LEVELS ER L0-L2), a
+re-export reproduces them exactly (rooms, walls, graph equal; gate passes). (2) Room-size audit (report only,
+gis/plans/fixlist/room_size_audit.csv, local): named rooms of the v2 buildings (PH, AU L1-L3, CS, WL, BH, DB, HB, EH, RR, LS, Y, BE,
+EM) against their area before the building's first v2 commit and the model's printed area; 234 rooms changed by > 40 % or are
+< 3 m2 (113 grew, 78 shrank, 40 only small); of 147 changed rooms with a printed area, 38 moved closer to it. Nothing republished.
+(3) .gitattributes: data/*.geojson, *.js, *.css, *.html eol=lf (the build writes LF; with core.autocrlf the working copy was CRLF,
+so every rebuild left line-ending-only changes); the index was already LF, renormalising changed no file.
