@@ -62,6 +62,8 @@ QA_TARGET, QA_FAIL = 0.85, 0.70
 QA_GAIN = 0.05  # round 2: a level < QA_FAIL still passes when it improved by >= 5 points (never when worse)
 HOLE_M2 = 20.0  # outline holes smaller than this are gaps between the model rooms (filled); larger ones are courtyards
 CIRC_SIMPLIFY_M = 0.05
+BAND_MIN_M, BAND_MAX_M = 0.08, 0.6  # round 3: parallel wall lines this far apart are one wall band (a double-line wall)
+BAND_OVERLAP = 0.7  # ... when they overlap along >= this share of the shorter line
 CIRC_JOIN_M = 0.5  # circulation pieces sharing this much edge (across a closure / sill) are one space
 U_ID = re.compile(r"-U\d+$")
 
@@ -89,6 +91,42 @@ def segments(lines):
             if np.hypot(*(c[i + 1] - c[i])) > 1e-3:
                 out.append((tuple(c[i]), tuple(c[i + 1])))
     return out
+
+
+def bands(segs):
+    """Wall bands (round 3, 2026-12-17): each pair of parallel wall segments (within AXIS_DEG) BAND_MIN_M..BAND_MAX_M apart that
+    overlap along >= BAND_OVERLAP of the shorter one -> the quadrilateral between them over the overlap. The strip between the
+    two lines of a double-line wall is wall: never a face or a room; rooms fill up to the band. Returns their union."""
+    S = [(np.asarray(a, float), np.asarray(b, float)) for a, b in segs]
+    S = [(a, b, np.hypot(*(b - a))) for a, b in S]
+    S = [(a, b, L) for a, b, L in S if L >= 0.1]
+    if len(S) < 2:
+        return shapely.Polygon()
+    tree = shapely.STRtree([shapely.LineString([a, b]) for a, b, _ in S])
+    cosmax = math.cos(math.radians(AXIS_DEG))
+    out = []
+    for i, (a, b, L) in enumerate(S):
+        u = (b - a) / L
+        n = np.array([-u[1], u[0]])
+        for j in tree.query(shapely.LineString([a, b]).buffer(BAND_MAX_M)):
+            j = int(j)
+            if j <= i:
+                continue
+            c, d, M = S[j]
+            v = (d - c) / M
+            if abs(float(u @ v)) < cosmax:
+                continue
+            dc, dd = float((c - a) @ n), float((d - a) @ n)
+            if abs(dc - dd) > 0.05 or not (BAND_MIN_M <= abs((dc + dd) / 2) <= BAND_MAX_M):
+                continue
+            tc, td = sorted((float((c - a) @ u), float((d - a) @ u)))
+            t0, t1 = max(0.0, tc), min(L, td)
+            if t1 - t0 < BAND_OVERLAP * min(L, M):
+                continue
+            off = (dc + dd) / 2
+            p0, p1 = a + t0 * u, a + t1 * u
+            out.append(shapely.Polygon([p0, p1, p1 + off * n, p0 + off * n]))
+    return shapely.union_all(out).buffer(0.005) if out else shapely.Polygon()
 
 
 def width(p):
@@ -516,9 +554,14 @@ def level(lv, rooms, wl, nodes, theta, origin, code):
     net = shapely.node(shapely.union_all([W, outline.boundary] + [overshoot(l) for l, _ in cl]))
     raw = [f for f in shapely.get_parts(shapely.polygonize(shapely.get_parts(net))) if outline.contains(f.representative_point())]
     wb = W.buffer(0.02)
-    bodies = [f for f in raw if width(f) <= MIN_FACE_W and f.boundary.intersection(wb).length >= 0.5 * f.boundary.length]
+    B = bands(segs)  # double-line walls: the strip between the lines is wall
+    inb = lambda f: not B.is_empty and f.intersection(B).area >= 0.5 * f.area
+    bodies = [f for f in raw if (width(f) <= MIN_FACE_W and f.boundary.intersection(wb).length >= 0.5 * f.boundary.length) or inb(f)]
     bset = set(id(f) for f in bodies)
-    faces = merge_small([f for f in raw if id(f) not in bset])
+    rest = [f for f in raw if id(f) not in bset]
+    if not B.is_empty:  # a face reaching into a band (no line closes the band's end): the band part cut off
+        rest = [q for f in rest for q in (parts(f.difference(B)) if f.intersects(B) else [f]) if q.area >= 1e-3]
+    faces = merge_small(rest)
     ft = shapely.STRtree(faces) if faces else None
     face_of = {}
     for r in labelled:
@@ -704,6 +747,30 @@ def level(lv, rooms, wl, nodes, theta, origin, code):
                 g = h
                 after[rid] = (g, act, d, nr)
         done = shapely.union_all([done, g])
+    # no lost floor (round 3): floor inside the outline in no room and not wall (wall lines, bands, wall bodies) becomes circulation,
+    # joined to the circulation it shares the longest open edge with (not along a wall line), else its own unnamed space
+    wallz = shapely.union_all(bodies + [B, W.buffer(0.02)])
+    lost = outline.difference(done.buffer(0.02)).difference(wallz)
+    wline = W.buffer(0.05)
+    for q in sorted(parts(lost), key=lambda q: -q.area):
+        if q.area < MIN_FACE_M2 or width(q) < 0.1:
+            continue
+        circ_ids = [k for k, v in after.items() if v[1] == "circulation" and v[0] is not None and v[0].distance(q) < 0.06]
+        sh = {k: q.boundary.intersection(after[k][0].buffer(0.06)).difference(wline).length for k in circ_ids}
+        k = max(sh, key=sh.get, default=None)
+        if k is not None and sh[k] >= 0.3:
+            g, act, d, nr = after[k]
+            others = shapely.union_all([v[0] for k2, v in after.items() if k2 != k and v[0] is not None])
+            u = polys(shapely.union_all([g, q.buffer(0.03)]).buffer(-0.03).intersection(outline).difference(others))
+            if len(parts(u)) == 1:
+                after[k] = (u, act, d + "; + floor in no room", nr)
+                done = shapely.union_all([done, q])
+                continue
+        nxt += 1
+        nid = f"{code}{lv}-U{nxt:02d}"
+        after[nid] = (q, "circulation", "circulation (floor in no room)",
+                      {"room_id": nid, "level": lv, "name": "", "category": "circulation", "tier": 1, "inferred": True, "printed": None})
+        done = shapely.union_all([done, q])
     # QA
     refl = shapely.union_all([W, outline.boundary] + [l for l, _ in cl])
     zone = refl.buffer(ON_WALL_M)
@@ -719,7 +786,7 @@ def level(lv, rooms, wl, nodes, theta, origin, code):
     ov = sum(gl[i].intersection(gl[int(j)]).area for i in range(len(gl)) for j in tr.query(gl[i], predicate="intersects") if int(j) > i)
     # coverage of the outline by rooms; wall bodies (faces <= MIN_FACE_W between wall lines, e.g. cavities a model room overlapped)
     # are wall, not missing floor
-    covr = round(100 * shapely.union_all(gl + bodies).buffer(0.15).intersection(outline).area / outline.area, 1) if outline.area else 100.0
+    covr = round(100 * shapely.union_all(gl + bodies + [B]).buffer(0.15).intersection(outline).area / outline.area, 1) if outline.area else 100.0
     qa = {"share_before": share(list(orig.values())), "share_after": share(gl), "new": len(extra),
           "kept": sum(v[1] == "kept" for v in after.values()), "split": sum(v[1] == "split" for v in after.values()),
           "squared": sum(v[1] == "squared" for v in after.values()), "faces": sum(v[1] == "face" for v in after.values()),

@@ -196,6 +196,7 @@ def _convert(code, name, model, outdoor=None, reg=None):
     to7854 = Transformer.from_crs(4326, 7854, always_xy=True)
     to4326 = Transformer.from_crs(7854, 4326, always_xy=True)
     rooms, n_u = [], {}
+    taken = {f["properties"].get("room_id") for f in mr["features"]} - {None, ""}  # a new U id never repeats a model id (ER2-U01)
     for f in mr["features"]:
         p = f["properties"]
         if not whole(p["level"]):
@@ -209,6 +210,10 @@ def _convert(code, name, model, outdoor=None, reg=None):
         else:  # unnamed space = circulation (a void is a tier-2 block); a name without an id is classified by the name
             n_u[lv] = n_u.get(lv, 0) + 1
             rid = f"{code}{lv}-U{n_u[lv]:02d}"
+            if rid in taken:  # only the colliding id moves (above every U id of the level); the others keep their numbers
+                hi = max([int(t.rsplit("-U", 1)[1]) for t in taken if t.startswith(f"{code}{lv}-U") and t.rsplit("-U", 1)[1].isdigit()] + [n_u[lv]])
+                rid = f"{code}{lv}-U{hi + 1:02d}"
+            taken.add(rid)
             cat, tier = ("services", 2) if p["category"] == "void" else room_class(nm, rid) if nm else ("circulation", 1)
         if p["category"] in ("lift", "stair"):
             cat, tier = p["category"], 1

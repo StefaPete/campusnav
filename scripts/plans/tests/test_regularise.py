@@ -42,5 +42,19 @@ n1 = got.get("T1-01_(1)")
 check("room takes its 4 x 3 m face", abs(got["T1-01"]["g7"].area - 12) < 0.1, f"{got['T1-01']['g7'].area:.2f} m2")
 check("unlabelled face -> new room T1-01_(1) (unassigned, tier 2, inferred)", n1 is not None and abs(n1["g7"].area - 12) < 0.1
       and n1["category"] == "unassigned" and n1["tier"] == 2 and n1["inferred"], str(sorted(got)))
+# round 3: a double-line wall (two lines 0.3 m apart) is one wall band: the strip is never a face; rooms fill up to it
+walls3 = shapely.MultiLineString([[(0, 0), (10, 0), (10, 6), (0, 6), (0, 0)], [(4, 0), (4, 2.5)], [(4, 3.5), (4, 6)],
+                                  [(4.3, 0), (4.3, 2.5)], [(4.3, 3.5), (4.3, 6)]])
+band = RG.bands(RG.segments(walls3))
+check("two parallel wall lines 0.3 m apart -> one wall band", abs(band.area - 0.3 * 5) < 0.1, f"{band.area:.2f} m2")
+rooms3 = [{"room_id": "T1-01", "level": 1, "category": "office", "g7": blob, "geometry": blob},
+          {"room_id": "T1-U01", "level": 1, "category": "circulation", "g7": corr, "geometry": corr}]
+RG.apply("T", rooms3, {1: walls3}, nodes, lambda g: g, {"door": 0.5, "opening": 1.0}, write=False)
+g3 = {r["room_id"]: r["g7"] for r in rooms3}
+check("rooms fill up to the band, never into it", all(g.intersection(band).area < 0.02 for g in g3.values())
+      and abs(g3["T1-01"].bounds[2] - 4) < 0.02 and g3["T1-U01"].bounds[0] <= 4.32, {k: [round(x, 2) for x in g.bounds] for k, g in g3.items()})
+# round 3: no lost floor: rooms + the wall band cover the level (10 x 6 m) up to the wall lines
+tot3 = shapely.union_all([r["g7"] for r in rooms3] + [band]).area
+check("no floor lost: rooms + wall band cover the level", tot3 > 0.97 * 60, f"{tot3:.2f} m2")
 print("regularise tests: " + ("all passed" if not fails else f"{len(fails)} failed"))
 sys.exit(1 if fails else 0)

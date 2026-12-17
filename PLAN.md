@@ -1659,3 +1659,21 @@ enter it). Results (boundary on walls, old -> v2): PH L0 75 -> 83, L1 53 -> 64, 
 named room not reachable, within the gate). ER not published with v2 (left as published): it passes (94-100 %) but its levels
 keep only 69-80 % of the published floor area (L0 corridor ring, L2 west services room cut down to the double wall lines of the
 plan build). AU L0 keeps 89 % (part of the open hall north of AU0-01 not in any face). Renders checked per level.
+Regularisation v2, round 3 (2026-12-17): (1) double-line walls: before the faces, each pair of parallel wall segments 0.08-0.6 m
+apart overlapping along >= 70 % of the shorter one is one wall band (regularise.bands); a face >= 50 % in a band is wall, other
+faces have the band cut out (rooms fill up to the band). (2) No lost floor: after the disjoint step, floor inside the level
+outline in no room and not wall (wall lines, bands, wall bodies; pieces >= 0.5 m2) becomes circulation, joined to the
+circulation sharing the longest open edge (not along a wall line), else a new U id. (3) import_models: a generated U id never
+repeats a model room id (ER2-U01 / ER2-U03 existed twice: the 33 m2 ER L2 west room was overwritten by its namesake); only the
+colliding id moves above the level's highest U number, the others keep theirs (label / stop nodes refer to them). Tests:
+test_regularise (band, rooms up to the band, rooms + band cover the level). Republish rule: a building is republished only
+when every level stays >= live on boundary-on-wall (whole %) and on floor area net of walls (>= 99.5 %; old shapes overlapped
+the wall thickness, so raw area falls wherever a double-line wall becomes a band). Republished: EH (L0-L2 92 / 75 / 99 %, area
+net 100 %), RR (L2 81 %, L5 88 %; 100 %), LS (L2 83 %; 99.9 %). Not republished (left as live): AU (L1-L3 -1 / -1 / -2 points),
+PH (L0 -1), CS (L5 -1), WL (L2 -1, L3 -2; WL L1 now passes with v2, 62 -> 70 %), EM, BE, Y (L4 -1), HB, DB (gate fails), BH
+(all levels >= on boundary, L1 area net 99.2 %), 7B (passes both, but the render shows reshaped rooms B1-04 8.6 -> 12.2 m2,
+B1-05 6.3 -> 2.4 m2 and a yard square turning from circulation into a storage block: held for review). ER (v2 with bands, L2 west
+room restored): L0 area net 98.1 % but the "corridor ring" is a 0.3-0.4 m strip between the outer double wall and the inner
+wall line (wall by the band rule, not a corridor), L1 area net 92.6 % (< 95 %): not published. AU L0 hall north of AU0-01:
+not in the current model (no room and no wall there; the earlier autofix build of AU had rooms there, the round-2 publish of
+AU lost them): area vs the pre-round-2 AU L0 87 % net; recovering it needs AU's pre-round-2 files or a model fix.
