@@ -59,8 +59,10 @@ AXIS_DEG = 3.0  # segments within this of an axis are axis-parallel
 COLLINEAR_M = 0.05
 ON_WALL_M = 0.3
 QA_TARGET, QA_FAIL = 0.85, 0.70
+QA_GAIN = 0.05  # round 2: a level < QA_FAIL still passes when it improved by >= 5 points (never when worse)
 HOLE_M2 = 20.0  # outline holes smaller than this are gaps between the model rooms (filled); larger ones are courtyards
 CIRC_SIMPLIFY_M = 0.05
+CIRC_JOIN_M = 0.5  # circulation pieces sharing this much edge (across a closure / sill) are one space
 U_ID = re.compile(r"-U\d+$")
 
 
@@ -624,16 +626,41 @@ def level(lv, rooms, wl, nodes, theta, origin, code):
             owner.setdefault(None, []).append((p, why))
     used = {int(m.group(0)[2:]) for m in (U_ID.search(r["room_id"]) for r in rooms) if m}
     nxt = max(used, default=0)
+    # circulation pieces touching across a closure / sill (shared edge >= CIRC_JOIN_M) are one space: a closure never splits one
+    # corridor from another (round 2); each connected group goes to the unnamed space it overlaps most, else a new U id
+    allp = [(p, w, rid) for rid, ps in owner.items() for p, w in ps]
+    grp = list(range(len(allp)))
+
+    def root(i):
+        while grp[i] != i:
+            grp[i] = grp[grp[i]]
+            i = grp[i]
+        return i
+    if allp:
+        ptree = shapely.STRtree([p for p, _, _ in allp])
+        for i, (p, _, _) in enumerate(allp):
+            for j in ptree.query(p.buffer(0.05), predicate="intersects"):
+                j = int(j)
+                if j <= i:
+                    continue
+                sh = p.buffer(0.05).intersection(allp[j][0].boundary)
+                if sh.length >= CIRC_JOIN_M and not (dtree is not None and len(dtree.query(sh, predicate="dwithin", distance=DOOR_AT_M))):
+                    grp[root(j)] = root(i)  # not across a door / opening: those keep two spaces joined by the door
+    groups = {}
+    for i in range(len(allp)):
+        groups.setdefault(root(i), []).append(allp[i])
     cshape = {}
-    for rid, ps in owner.items():
-        u = shapely.union_all([p for p, _ in ps]).buffer(0)
-        comps = sorted(parts(u), key=lambda q: -q.area)
-        for k, comp in enumerate(comps):
-            if k == 0 and rid is not None:
-                cshape[rid] = (comp, "circulation: " + ", ".join(sorted({w for p, w in ps if p.intersects(comp)}))[:120])
+    for g_ in sorted(groups.values(), key=lambda g_: -sum(p.area for p, _, _ in g_)):
+        u = shapely.union_all([p for p, _, _ in g_]).buffer(0)
+        for comp in sorted(parts(u), key=lambda q: -q.area):
+            why = ", ".join(sorted({w for p, w, _ in g_ if p.intersects(comp)}))[:120]
+            cand = [r for r in pool_u if r not in cshape and pool_u[r].intersection(comp).area > 0]
+            rid = max(cand, key=lambda r: pool_u[r].intersection(comp).area) if cand else None
+            if rid is not None:
+                cshape[rid] = (comp, "circulation: " + why)
             else:
                 nxt += 1
-                cshape[f"{code}{lv}-U{nxt:02d}"] = (comp, "circulation (new unnamed space): " + ", ".join(sorted({w for p, w in ps if p.intersects(comp)}))[:120])
+                cshape[f"{code}{lv}-U{nxt:02d}"] = (comp, "circulation (new unnamed space): " + why)
     after = {}
     for r in rooms:
         rid = r["room_id"]
@@ -748,12 +775,12 @@ def apply(code, rooms, wl, nodes, to4326, tol=None, skip=(), write=True):
                 add.append({**nd, "g7": g, "geometry": one(to4326(g)), "regularised": True, "reg_action": act})
         rows += rl
         lines += ll
-        qa["fail"] = qa["share_after"] < QA_FAIL
+        qa["fail"] = (qa["share_after"] < QA_FAIL and qa["share_after"] - qa["share_before"] < QA_GAIN) or qa["share_after"] < qa["share_before"]
         summ[lv] = qa
         print(f"regularise {code} L{lv}: boundary on walls {qa['share_before']:.0%} -> {qa['share_after']:.0%}; faces {qa['faces']}, "
               f"split {qa['split']}, squared {qa['squared']}, kept {qa['kept']}, new {qa['new']}; closures {qa['closures']}, sills "
               f"{qa['sills']}; labels outside {len(qa['labels_outside'])}, overlap {qa['overlap_m2']} m2, coverage {qa['coverage_pct']} %"
-              + (" FAIL (< 70 %)" if qa["fail"] else ""))
+              + (" FAIL (< 70 % and < +5 points, or worse): old shapes" if qa["fail"] else ""))
     rooms[:] = keep + add
     if write:
         write_log(code, rows, lines, theta, summ)

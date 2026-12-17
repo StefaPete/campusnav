@@ -1645,3 +1645,17 @@ regenerated, the limits only get wider). ui_check at 360 x 640, 375 x 667, 390 x
 route -> map >= 50 % with >= 3 steps scrolling in the sheet and the route inside the visible map, Map / Menu buttons, handle
 toggle, flick and slow-drag snaps, focus -> max with the input visible, choice -> default, controls not covered, page not
 scrolled, session memory; 1280 x 800 panel unchanged.
+Regularisation v2, round 2 (2026-12-17): per-level acceptance in import_models.convert: a level publishes its v2 shapes when the
+gate passes and boundary-on-wall >= 70 % or it improved >= 5 points; a level that gets worse, or < 70 % and < +5 points, keeps
+its old (model) shapes (second convert pass with those levels skipped); --old-levels L,.. keeps a level's old shapes after a gate
+failure with v2. The build report lists every level as v2 or OLD (reason). Circulation: pieces touching across a closure (shared
+edge >= 0.5 m, not at a door / opening node) are one space (union-find), each group to the unnamed space it overlaps most, else a
+new U id: a closure never splits one corridor from another (across a door the two spaces stay joined by the door: AU L0 lost its
+entrance links when merged across doors). The route wall-crossing check counts model wall lines only (closures / sills never
+enter it). Results (boundary on walls, old -> v2): PH L0 75 -> 83, L1 53 -> 64, L2 56 -> 70; AU L0 84 -> 94, L1 73 -> 84, L2 56
+-> 69, L3 60 -> 74; CS L2 53 -> 65, L3 84 -> 93, L4 80 -> 90, L5 72 -> 80, L6 94 -> 96; WL L1 OLD (62 -> 52, worse), L2-L5 79-90
+-> 89-94; BH L1-L6 55-98 -> 68-99; DB L3 57 -> 71, L4 77 -> 84, L5 79 -> 93, L6 OLD (v2 82 -> 92 but 4 rooms unreachable after
+--infer; DB --infer --old-levels 6), L7 69 -> 77, L8 OLD (99 -> 98, worse); HB L0-L14 56-84 -> 70-95 (L12 reachable: 1/34
+named room not reachable, within the gate). ER not published with v2 (left as published): it passes (94-100 %) but its levels
+keep only 69-80 % of the published floor area (L0 corridor ring, L2 west services room cut down to the double wall lines of the
+plan build). AU L0 keeps 89 % (part of the open hall north of AU0-01 not in any face). Renders checked per level.

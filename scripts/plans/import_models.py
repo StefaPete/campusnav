@@ -139,10 +139,25 @@ def convert(code, name, model, outdoor=None):
     holds the per-level QA."""
     if not REGULARISE:
         return _convert(code, name, model, outdoor)
-    reg = {"skip": set()}
+    # per-level acceptance (round 2, 2026-12-17): a level keeps its old (model) shapes when v2 fails its QA (boundary on walls
+    # < 70 % and improved < 5 points, or worse than the old shapes) or when it is listed in OLD_LEVELS (gate failures)
+    reg = {"skip": set()}  # first pass: v2 on every level, so the report has every level's QA
     out = _convert(code, name, model, outdoor, reg)
+    summ = reg["summary"]
+    bad = {lv for lv, q in summ["levels"].items() if q.get("fail")}
+    if bad or OLD_LEVELS:
+        reg = {"skip": bad | {int(l) for l in OLD_LEVELS}}
+        out = _convert(code, name, model, outdoor, reg)
+        for lv in bad:
+            reg["summary"]["levels"][lv] = {**summ["levels"][lv], "old": "v2 QA failed: old shapes"}
+    for lv in OLD_LEVELS:
+        if int(lv) in summ["levels"] and int(lv) not in bad:
+            reg["summary"]["levels"][int(lv)] = {**summ["levels"][int(lv)], "old": "gate failed with v2 (--old-levels): old shapes"}
     out[4]["regularise"] = reg["summary"]
     return out
+
+
+OLD_LEVELS = set()  # levels published with their old shapes (--old-levels)
 
 
 def reg_failures(st):
@@ -151,11 +166,11 @@ def reg_failures(st):
     import regularise
     out = {}
     for lv, q in (st.get("regularise") or {}).get("levels", {}).items():
-        if "share_after" not in q:
+        if "share_after" not in q or q.get("old"):
             continue
         f = []
-        if q["share_after"] < regularise.QA_FAIL:
-            f.append(f"regularise: room boundary on walls {q['share_after']:.0%} (< {regularise.QA_FAIL:.0%})")
+        if q.get("fail"):
+            f.append(f"regularise: room boundary on walls {q['share_after']:.0%} (< {regularise.QA_FAIL:.0%}, +{q['share_after'] - q['share_before']:.0%})")
         if len(q["labels_outside"]) > 1:
             f.append(f"(a) regularised: {len(q['labels_outside'])} labels outside their room ({', '.join(q['labels_outside'][:5])})")
         if q["overlap_m2"] > 0.05 or q["coverage_pct"] < 95:
@@ -167,8 +182,9 @@ def reg_failures(st):
 def reg_lines(st):
     """Report lines: the regularise QA per level."""
     lv = (st.get("regularise") or {}).get("levels", {})
-    return ["Regularisation v2 (walls authoritative; boundary-on-wall share before -> after, target >= 85 %, fail < 70 %):"] + [
-        f"- L{k}: {q['share_before']:.0%} -> {q['share_after']:.0%}{' FAIL' if q['fail'] else ''}; faces {q['faces']}, split {q['split']}, "
+    return ["Regularisation v2 (walls authoritative; boundary-on-wall share before -> after, target >= 85 %; a level keeps its old "
+            "shapes when < 70 % and improved < 5 points, worse, or listed in --old-levels):"] + [
+        f"- L{k}: {'OLD (' + q['old'] + ')' if q.get('old') else 'v2'} {q['share_before']:.0%} -> {q['share_after']:.0%}; faces {q['faces']}, split {q['split']}, "
         f"squared {q['squared']}, kept old {q['kept']}, new _(n) rooms {q['new']}; closures {q['closures']}, sills {q['sills']}; "
         f"labels outside {len(q['labels_outside'])}, overlap {q['overlap_m2']} m2, coverage {q['coverage_pct']} %"
         for k, q in sorted(lv.items()) if "share_after" in q]
@@ -1025,6 +1041,7 @@ def main():
     ap.add_argument("--out", type=Path, help="write the web files here when the gate passes")
     ap.add_argument("--publish", action="store_true", help="write into data/campus/CITY_WEST/indoor and merge the index.json entry (gate must pass)")
     ap.add_argument("--fit", action="store_true", help="georeference check: rigid fit to a footprint (IoU >= 0.85, median <= 1 m or the gate fails)")
+    ap.add_argument("--old-levels", default="", help="comma-separated levels published with their old shapes (v2 failed the gate there)")
     ap.add_argument("--infer", action="store_true", help="add inferred doors for tier-1 rooms (c) finds unreachable (up to 3 rounds); (c) is then judged on the rebuilt graph")
     ap.add_argument("--partial", action="store_true", help="containment fit (model covers part of --fp footprint): accept inside >= 95 %% and edge_within_1m >= 0.25")
     ap.add_argument("--infer-entrances", action="store_true", help="models without entrances: up to 3 approximate ones on the ground outline")
@@ -1034,6 +1051,7 @@ def main():
     ap.add_argument("--autofix", action="store_true", help="fix every fix-list problem with the most likely solution, log each fix "
                     "(gis/plans/fixlist/<code>_fixes.*), gate the fixed model (see autofix.py); other options except --publish / --out are ignored")
     args = ap.parse_args()
+    OLD_LEVELS.update(x for x in args.old_levels.split(",") if x)
     if args.autofix:
         import autofix
         return autofix.run(args.code, args.publish, args.out)
