@@ -56,5 +56,38 @@ check("rooms fill up to the band, never into it", all(g.intersection(band).area 
 # round 3: no lost floor: rooms + the wall band cover the level (10 x 6 m) up to the wall lines
 tot3 = shapely.union_all([r["g7"] for r in rooms3] + [band]).area
 check("no floor lost: rooms + wall band cover the level", tot3 > 0.97 * 60, f"{tot3:.2f} m2")
+# round 7 size correction: target = printed area, else the pre-v2 area; only when the pre-v2 area was closer to it
+def run7(printed, pre, walls_, room, door=True, circ=corr):
+    rs = [{"room_id": "T1-01", "level": 1, "category": "office", "name": "OFFICE", "g7": room, "geometry": room, "printed": printed,
+           "pre_area": pre},
+          {"room_id": "T1-U01", "level": 1, "category": "circulation", "g7": circ, "geometry": circ}]
+    nd = {1: ([("door", shapely.Point(4, 3), None, "")] if door else []) + [("room", shapely.Point(1, 1), None, "T1-01")]}
+    sm = RG.apply("T", rs, {1: walls_}, nd, lambda g: g, {"door": 0.5, "opening": 1.0}, write=False)
+    return {r["room_id"]: r for r in rs}, sm["levels"][1].get("size", [])
+box4 = shapely.box(0.2, 0.2, 3.8, 5.8)
+got7d, sz7d = run7(6.0, 6.0, walls, box4)
+check("too big, but no corner rectangle reaches the room's door (4, 3): not carved (the room keeps its door)",
+      abs(got7d["T1-01"]["g7"].area - 24) < 0.1 and sz7d and sz7d[0][1].startswith("too big"), sz7d)
+got7, sz7 = run7(6.0, 6.0, walls, box4, door=False)
+g7_ = got7["T1-01"]["g7"]
+x0, y0, x1, y1 = g7_.bounds
+check("too big (24 m2 face, printed 6): carved to a ~6 m2 rectangle in the wall corner by the label, aspect <= 3",
+      4.0 <= g7_.area <= 9.0 and abs(g7_.area - (x1 - x0) * (y1 - y0)) < 0.05 and max(x1 - x0, y1 - y0) <= 3.01 * min(x1 - x0, y1 - y0)
+      and g7_.contains(shapely.Point(1, 1)) and x0 < 0.05 and y0 < 0.05, (round(g7_.area, 2), [round(v, 2) for v in g7_.bounds], sz7))
+check("the rest of the face, open through the wall gap, joins the circulation", not any(k.startswith("T1-01_(") for k in got7)
+      and got7["T1-U01"]["g7"].area > 0.9 * (corr.area + 24 - g7_.area) - 2, (sorted(got7), round(got7["T1-U01"]["g7"].area, 1)))
+walls7c = shapely.MultiLineString([[(0, 0), (10, 0), (10, 6), (0, 6), (0, 0)], [(4, 0), (4, 6)]])
+got7c, _ = run7(6.0, 6.0, walls7c, box4, door=False)
+check("closed face: the rest becomes a new room T1-01_(1) (unassigned, tier 2)", "T1-01_(1)" in got7c
+      and got7c["T1-01_(1)"]["tier"] == 2 and got7c["T1-01_(1)"]["g7"].area > 10, sorted(got7c))
+got7n, sz7n = run7(6.0, 30.0, walls, box4)
+check("the v2 area already closer to the target than the pre-v2 area: unchanged", abs(got7n["T1-01"]["g7"].area - 24) < 0.1 and not sz7n, sz7n)
+hall = shapely.MultiLineString([[(0, 0), (10, 0), (10, 6), (0, 6), (0, 0)]])
+small = shapely.box(0.0, 0.0, 2.0, 2.0)
+got7g, sz7g = run7(8.0, 8.0, hall, small, door=False, circ=shapely.box(0, 0, 10, 6).difference(small))
+gg = got7g["T1-01"]["g7"]
+check("too small (4 m2 in an open hall, printed 8): grown into the circulation along its longest shared edge, ~8 m2",
+      6.0 <= gg.area <= 9.0 and gg.contains(shapely.Point(1, 1)) and gg.intersection(got7g["T1-U01"]["g7"]).area < 0.01, (round(gg.area, 2), sz7g))
+
 print("regularise tests: " + ("all passed" if not fails else f"{len(fails)} failed"))
 sys.exit(1 if fails else 0)

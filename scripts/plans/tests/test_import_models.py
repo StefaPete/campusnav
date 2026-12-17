@@ -164,5 +164,17 @@ check("protect: a named room in the strip -> not exempt, level kept", list(im.pr
 check("protect: the same strip, no door, label or named room -> exempt", im.protect(pub6, new6, walls6, g_in, lg, {"search": []}, [(1, *m7(5, 5))]) == {}
       and len(lg) == 1, lg)
 
+# round 7: a generated id whose name holds a real room id of its level takes that id and the name without it; never a taken id
+check("id from name: 'MALE HB12-64A' on HB L12 -> HB12-64A, MALE", im.id_from_name("HB", 12, "MALE HB12-64A", set()) == ("HB12-64A", "MALE", None))
+check("id from name: a taken id is not used", im.id_from_name("HB", 12, "MALE HB12-64A", {"HB12-64A"})[0] is None
+      and im.id_from_name("HB", 12, "MALE HB12-64A", {"HB12-64A"})[2] == "HB12-64A taken")
+check("id from name: another level's id or a longer token is not a room id", im.id_from_name("HB", 11, "MALE HB12-64A", set())[0] is None
+      and im.id_from_name("HB", 12, "XHB12-64", set())[0] is None and im.id_from_name("HB", 12, "OFFICE", set()) == (None, "OFFICE", None))
+
+pubr = fc([(0, "T0-01", "OFFICE", (0, 0, 10, 10)), (0, "T0-U01", "MALE T0-64A", (10, 0, 20, 10))])
+newr = fc([(0, "T0-01", "OFFICE", (0, 0, 10, 10)), (0, "T0-64A", "MALE", (10, 0, 20, 10))])
+check("protect: a published U id renamed from its name is not a lost room", im.protect(pubr, newr, renamed={"T0-U01": "T0-64A"}) == {}
+      and list(im.protect(pubr, newr)) == [0])
+
 print(f"import_models tests: {'all passed' if not FAILS else f'{len(FAILS)} failed'}")
 sys.exit(1 if FAILS else 0)

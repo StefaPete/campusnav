@@ -60,6 +60,9 @@ COLLINEAR_M = 0.05
 ON_WALL_M = 0.3
 QA_TARGET, QA_FAIL = 0.85, 0.70
 QA_GAIN = 0.05  # round 2: a level < QA_FAIL still passes when it improved by >= 5 points (never when worse)
+SIZE_LO, SIZE_HI = 0.67, 1.5  # round 7: a named room's area within these x its target (printed, else pre-v2 area) is not corrected
+MAX_ASPECT = 3.0
+DOOR_TOUCH_M = 0.3  # round 7: a door / opening this close to a room's outline is its door  # a carved rectangle's longer side <= this x its shorter side
 HOLE_M2 = 20.0  # outline holes smaller than this are gaps between the model rooms (filled); larger ones are courtyards
 CIRC_SIMPLIFY_M = 0.05
 BAND_MIN_M, BAND_MAX_M = 0.08, 0.6  # round 3: parallel wall lines this far apart are one wall band (a double-line wall)
@@ -533,6 +536,91 @@ def split(face, items):
     return None
 
 
+def carve(g, lab, T, W, doors=()):
+    """The part of g (rotated frame: walls axis-parallel) covered by an axis-aligned rectangle of ~T m2 anchored in a corner of g
+    with wall lines on both sides, nearest lab first; aspect <= MAX_ASPECT, lab inside (0.3 m in), the part within SIZE_LO-SIZE_HI
+    x T and >= 90 % of the rectangle; a room with doors / openings on its boundary keeps one (round 7). None when no corner fits."""
+    mine = [d for d in doors if g.exterior.distance(d) <= DOOR_TOUCH_M]
+    wz = W.buffer(0.1)
+    pts = [np.array(c) for c in list(g.exterior.coords)[:-1]]
+    n, cs = len(pts), []
+    for i in range(n):
+        v, e1, e2 = pts[i], pts[i - 1] - pts[i], pts[(i + 1) % n] - pts[i]
+        l1, l2 = float(np.hypot(*e1)), float(np.hypot(*e2))
+        if l1 < 0.2 or l2 < 0.2:
+            continue
+        ex = e1 if abs(e1[1]) <= 0.05 * l1 else e2 if abs(e2[1]) <= 0.05 * l2 else None
+        ey = e1 if abs(e1[0]) <= 0.05 * l1 else e2 if abs(e2[0]) <= 0.05 * l2 else None
+        if ex is None or ey is None or ex is ey:
+            continue
+        sx, sy = (1.0 if ex[0] > 0 else -1.0), (1.0 if ey[1] > 0 else -1.0)
+        if not g.contains(shapely.Point(v[0] + 0.05 * sx, v[1] + 0.05 * sy)):
+            continue  # a reflex corner
+        on = lambda e, l: shapely.LineString([v, v + e * min(0.5, l) / l])
+        if any(on(e, l).intersection(wz).length < 0.8 * min(0.5, l) for e, l in ((e1, l1), (e2, l2))):
+            continue  # not walls on both sides
+        cs.append((float(np.hypot(lab.x - v[0], lab.y - v[1])), v, sx, sy))
+    for _, v, sx, sy in sorted(cs, key=lambda c: c[0]):
+        nx, ny = (lab.x - v[0]) * sx + 0.3, (lab.y - v[1]) * sy + 0.3
+        if nx < 0.25 or ny < 0.25:
+            continue  # the label is not in this corner's quadrant
+        for A in (T, 1.2 * T, 1.45 * T):
+            lo, hi = max(nx, math.sqrt(A / MAX_ASPECT)), min(A / ny, math.sqrt(A * MAX_ASPECT))
+            if lo > hi:
+                continue
+            dx = min(max(math.sqrt(A), lo), hi)
+            dy = A / dx
+            x1, y1 = v[0] + sx * dx, v[1] + sy * dy
+            rect = shapely.box(min(v[0], x1), min(v[1], y1), max(v[0], x1), max(v[1], y1))
+            q = holding(polys(g.intersection(rect)), lab)
+            if (q is not None and SIZE_LO * T <= q.area <= SIZE_HI * T and q.area >= 0.9 * rect.area
+                    and (not mine or any(q.exterior.distance(d) <= DOOR_TOUCH_M for d in mine))):
+                return q
+    return None
+
+
+def grow(g, lab, T, circs, wline, doors=()):
+    """(room, circulation id, circulation after): g (rotated frame) grown towards T into adjacent circulation circs {id: shape},
+    axis-aligned, extruded from its longest open (not along a wall line) axis-parallel edge shared with circulation; the
+    circulation keeps its connected parts, its 0.8 m wide passages and its doors, and the room its doors, on their boundaries
+    (round 7). None when no edge works."""
+    on = lambda shp: {i for i, d in enumerate(doors) if shp.exterior.distance(d) <= DOOR_TOUCH_M}
+    cand = []
+    cs = list(g.exterior.coords)
+    for k, c in circs.items():
+        cb = c.buffer(0.06)
+        for a, b in zip(cs[:-1], cs[1:]):
+            sg = shapely.LineString([a, b])
+            if sg.length < 0.5 or not (abs(b[0] - a[0]) <= 0.05 * sg.length or abs(b[1] - a[1]) <= 0.05 * sg.length):
+                continue
+            for piece in shapely.get_parts(sg.intersection(cb).difference(wline)):
+                if piece.geom_type == "LineString" and piece.length >= 0.5:
+                    cand.append((piece.length, k, piece))
+    op = lambda x: len(parts(x.buffer(-0.4).buffer(0.4)))
+    for L, k, piece in sorted(cand, key=lambda t: -t[0]):
+        c = circs[k]
+        (x0, y0), (x1, y1) = piece.coords[0], piece.coords[-1]
+        horiz = abs(y1 - y0) < abs(x1 - x0)
+        mx, my = (x0 + x1) / 2, (y0 + y1) / 2
+        nrm = next((s for s in (1.0, -1.0) if c.contains(shapely.Point(mx, my + 0.1 * s) if horiz else shapely.Point(mx + 0.1 * s, my))), None)
+        if nrm is None:
+            continue
+        need = (T - g.area) / L
+        for d in (need, 0.75 * need, 0.5 * need):
+            rect = (shapely.box(min(x0, x1), min(my, my + nrm * d), max(x0, x1), max(my, my + nrm * d)) if horiz
+                    else shapely.box(min(mx, mx + nrm * d), min(y0, y1), max(mx, mx + nrm * d), max(y0, y1)))
+            add = polys(rect.buffer(0.01).intersection(c))
+            if add.is_empty:
+                continue
+            cq = polys(c.difference(add))
+            q = holding(polys(shapely.union_all([g, add]).buffer(0.005).buffer(-0.005)), lab)
+            if (q is not None and not cq.is_empty and len(parts(cq)) <= len(parts(c)) and op(cq) <= op(c)
+                    and abs(q.area - T) < abs(g.area - T) and q.area <= SIZE_HI * T and on(g) <= on(q)
+                    and on(c) <= set().union(*(on(x) for x in parts(cq)))):
+                return q, k, cq
+    return None
+
+
 def level(lv, rooms, wl, nodes, theta, origin, code):
     """Regularise one level (rooms: convert's dicts with g7). Returns (rooms after, room log, line log, qa); rooms after:
     {room id: (shape, action, detail, new room dict or None)} in EPSG:7854."""
@@ -546,7 +634,8 @@ def level(lv, rooms, wl, nodes, theta, origin, code):
                                        for p in shapely.get_parts(outline)]))
     dn = [rot(p) for k, p, _, _ in nodes if k in ("door", "opening")]
     lab = {rid: rot(p) for k, p, _, rid in nodes if k == "room" and rid in orig}
-    pool = [r["room_id"] for r in rooms if r["category"] == "circulation" and (U_ID.search(r["room_id"]) or not r.get("name"))]
+    # unnamed circulation; a room whose id was taken from its name (round 7) stays what its U id made it
+    pool = [r["room_id"] for r in rooms if r["category"] == "circulation" and (U_ID.search(r["room_id"]) or not r.get("name") or r.get("id_from_name"))]
     labelled = [r for r in rooms if r["room_id"] not in pool]
     for r in labelled:
         if r["room_id"] not in lab:
@@ -759,8 +848,66 @@ def level(lv, rooms, wl, nodes, theta, origin, code):
             after[rid] = (h, act, d, nr)
             done = done.difference(shapely.union_all([q for q in ps if not q.equals(h)]).buffer(0.01))
     wallz = shapely.union_all(bodies + [B, W.buffer(0.02)])
-    lost = outline.difference(done.buffer(0.02)).difference(wallz)
     wline = W.buffer(0.05)
+    # size correction (round 7, 2026-12-18): a named room's target area is its printed area, else its pre-v2 area; outside
+    # SIZE_LO-SIZE_HI x target, and only when the pre-v2 area was closer to the target, a too big room is carved to an
+    # axis-aligned rectangle in its face's wall corner nearest the label (rest: circulation if open to it, else a new _(n) room),
+    # a too small room grows into adjacent circulation along its longest shared edge (else takes back its pre-v2 shape where free)
+    sizes = []
+    for rid in sorted(after):
+        r = rmap.get(rid)
+        g, act, d, nr = after[rid]
+        if r is None or g is None or g.is_empty or rid in pool or not r.get("name") or U_ID.search(rid) or r["category"] in CORES:
+            continue
+        T = r.get("printed") or r.get("pre_area")
+        old_a = r.get("pre_area")
+        if not T or not old_a or abs(old_a - T) >= abs(g.area - T):
+            continue
+        if g.area > SIZE_HI * T:
+            q = carve(g, lab.get(rid, g.representative_point()), T, W, dn)
+            if q is None:
+                sizes.append((rid, "too big: no wall corner fits", g.area, g.area, T))
+                continue
+            after[rid] = (q, act, d + f"; carved to {q.area:.1f} m2 (target {T:.1f})", nr)
+            for p in sorted(parts(g.difference(q)), key=lambda p: -p.area):
+                if p.area < MIN_FACE_M2:
+                    continue  # a sliver: the lost-floor step below
+                circ_ids = [k for k, v in after.items() if v[1] == "circulation" and v[0] is not None and v[0].distance(p) < 0.06]
+                sh = {k: p.boundary.intersection(after[k][0].buffer(0.06)).difference(wline).length for k in circ_ids}
+                k = max(sh, key=sh.get, default=None)
+                if k is not None and sh[k] >= 0.3:
+                    cg, ca, cd, cn = after[k]
+                    others = shapely.union_all([v[0] for k2, v in after.items() if k2 != k and v[0] is not None])
+                    u = polys(shapely.union_all([cg, p.buffer(0.03)]).buffer(-0.03).intersection(outline).difference(others))
+                    if len(parts(u)) == 1:
+                        after[k] = (u, ca, cd + f"; + rest of {rid} (size correction)", cn)
+                        continue
+                cnt[rid] = cnt.get(rid, 0) + 1
+                after[f"{rid}_({cnt[rid]})"] = (p, "new", f"rest of {rid}'s face after the size correction",
+                                                {"room_id": f"{rid}_({cnt[rid]})", "level": lv, "name": "", "category": "unassigned",
+                                                 "tier": 2, "inferred": True, "printed": None})
+            sizes.append((rid, "carved", g.area, q.area, T))
+        elif g.area < SIZE_LO * T:
+            others = shapely.union_all([v[0] for k2, v in after.items() if k2 != rid and v[0] is not None])
+            res = grow(g, lab.get(rid, g.representative_point()), T, {k: v[0] for k, v in after.items() if v[1] == "circulation"
+                                                                       and v[0] is not None and v[0].distance(g) < 0.06}, wline, dn)
+            if res is not None:
+                q, k, cq = res
+                cg, ca, cd, cn = after[k]
+                after[k] = (cq, ca, cd + f"; - {rid} grown (size correction)", cn)
+                after[rid] = (q, act, d + f"; grown to {q.area:.1f} m2 (target {T:.1f})", nr)
+                sizes.append((rid, "grown", g.area, q.area, T))
+                continue
+            og = rot(r["pre_g7"]) if r.get("pre_g7") is not None else None
+            q = holding(polys(shapely.union_all([g, og.difference(others).difference(wallz)]).intersection(outline)), lab.get(rid, g.representative_point())) if og is not None else None
+            if q is not None and abs(q.area - T) < abs(g.area - T):
+                after[rid] = (q, act, d + f"; pre-v2 shape restored where free: {q.area:.1f} m2 (target {T:.1f})", nr)
+                sizes.append((rid, "restored", g.area, q.area, T))
+            else:
+                sizes.append((rid, "too small: no circulation to grow into, nothing free", g.area, g.area, T))
+    if sizes:
+        done = shapely.union_all([v[0] for v in after.values() if v[0] is not None])
+    lost = outline.difference(done.buffer(0.02)).difference(wallz)
     for q in sorted(parts(lost), key=lambda q: -q.area):
         if q.area < LOST_MIN_M2 or width(q) < 0.1:
             continue
@@ -812,7 +959,8 @@ def level(lv, rooms, wl, nodes, theta, origin, code):
           "kept": sum(v[1] == "kept" for v in after.values()), "split": sum(v[1] == "split" for v in after.values()),
           "squared": sum(v[1] == "squared" for v in after.values()), "faces": sum(v[1] == "face" for v in after.values()),
           "labels_outside": a_out, "overlap_m2": round(ov, 2), "coverage_pct": covr,
-          "closures": sum(k in ("join", "snap", "extend") for _, k in cl), "sills": sum(k == "door_sill" for _, k in cl)}
+          "closures": sum(k in ("join", "snap", "extend") for _, k in cl), "sills": sum(k == "door_sill" for _, k in cl),
+          "size": [(rid, k, round(a0, 1), round(a1, 1), round(t, 1)) for rid, k, a0, a1, t in sizes]}
     rlog = [(lv, rid, v[1], v[2], orig[rid].area if rid in orig else 0.0, v[0].area if v[0] is not None else 0.0,
              unrot(v[0] if v[0] is not None else orig[rid])) for rid, v in after.items()]
     llog = [(lv, k, unrot(l)) for l, k in cl]

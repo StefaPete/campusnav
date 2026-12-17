@@ -137,6 +137,9 @@ NAMES = {"AU": {"name": "101 Currie", "alias": ["101 Currie Street", "AU"]}}
 # ER (2026-12-17): every level pinned to the live files (8bae9c8); the v2 work on ER is closed (round 6: L1 loses 7.3 % with the
 # exemption, the mixed build fails the route check)
 PINNED_LEVELS = {"AU": {0: "fec6baf"}, "7B": {1: "4bb6a54"}, "ER": {0: "8bae9c8", 1: "8bae9c8", 2: "8bae9c8"}}
+# round 7 (2026-12-18): the published state before each building's first v2 commit: the size correction's pre-v2 areas / shapes
+PRE_V2 = {**{c: "4bb6a54^" for c in ("EH", "RR", "LS", "EM")}, **{c: "fec6baf^" for c in ("BE", "Y")},
+          **{c: "930deb9^" for c in ("PH", "AU", "CS", "WL")}, **{c: "735711f^" for c in ("BH", "DB", "HB")}}
 PROTECT_AREA = 0.02
 # a level that would lose a published named room or > 2 % of the published floor keeps its published shapes (round 4); lost
 # published floor inside a wall band, narrower than EXEMPT_W_M, crossed by no published route and holding no named room (share of
@@ -168,6 +171,12 @@ def convert(code, name, model, outdoor=None):
         if int(lv) in summ["levels"] and int(lv) not in bad:
             reg["summary"]["levels"][int(lv)] = {**summ["levels"][int(lv)], "old": "gate failed with v2 (--old-levels): old shapes"}
     out[4]["regularise"] = reg["summary"]
+    out[4]["ids_fixed"] = reg.get("ids_fixed", [])
+    for lv, u, new_id, nm in out[4]["ids_fixed"]:
+        print(f"id from name: L{lv} {u} -> {new_id} ({nm})" if new_id else f"id from name: L{lv} {u} not renamed ({nm})")
+    for lv, q in sorted(reg["summary"]["levels"].items()):
+        for rid, k, a0, a1, t in q.get("size", []):
+            print(f"size: L{lv} {rid} {k}: {a0} -> {a1} m2 (target {t})")
     # protection (round 4): compared with the currently published shapes, a level that loses a published named room or > 2 % of the
     # published floor is not replaced (published level spliced in); pinned levels come from their commit
     src = {}
@@ -179,7 +188,8 @@ def convert(code, name, model, outdoor=None):
                 wl.setdefault(int(f["properties"]["level"]), []).append(shapely.transform(shape(f["geometry"]), lambda c: np.c_[Transformer.from_crs(4326, 7854, always_xy=True).transform(c[:, 0], c[:, 1])]))
         wl = {lv: shapely.union_all(v) for lv, v in wl.items()}
         ex = []
-        prot = protect(pub[1], out[1], wl, pub[0], ex, pub[3], out[4].get("door_pts", []))
+        prot = protect(pub[1], out[1], wl, pub[0], ex, pub[3], out[4].get("door_pts", []),
+                       {u: nid for _, u, nid, _ in out[4].get("ids_fixed", []) if nid})
         out[4]["protect_exempt"] = ex
         for lv, a_, w_ in ex:
             print(f"protect: exempt L{lv} piece {a_} m2, width {w_} m (wall band, < {EXEMPT_W_M} m, no published route)")
@@ -220,7 +230,7 @@ def published(code, commit=None):
     return (g, r, w, e) if e else None
 
 
-def protect(pub_rooms, new_rooms, walls=None, pub_graph=None, exempt_log=None, pub_entry=None, doors=()):
+def protect(pub_rooms, new_rooms, walls=None, pub_graph=None, exempt_log=None, pub_entry=None, doors=(), renamed=None):
     """{level: reason} for levels whose new rooms lose a published named room or > PROTECT_AREA of the published floor (published
     union minus the new union grown by 0.3 m: wall thickness is not floor lost). Exempt (round 6, approved 2026-12-17): lost floor
     the band rule treats as wall (inside a double-line wall band of walls {level: lines, EPSG:7854}) that is narrower than
@@ -228,7 +238,7 @@ def protect(pub_rooms, new_rooms, walls=None, pub_graph=None, exempt_log=None, p
     different rooms on its outside); each exempted piece is appended to exempt_log as (level, area m2, width m). Never exempt
     (2026-12-17) a piece that holds a named room (>= EXEMPT_ROOM_SHARE of a published named room's area), a room label (a published
     search point or room node of pub_entry / pub_graph) or a door (doors: (level, x, y) EPSG:7854, the model's doors, openings,
-    entrances and connector stops) within 0.1 m."""
+    entrances and connector stops) within 0.1 m. renamed {published U id: id taken from its name} (round 7): not a lost room."""
     import regularise
     to7854 = Transformer.from_crs(4326, 7854, always_xy=True)
     xy = lambda f: shapely.transform(shape(f["geometry"]), lambda c: np.c_[to7854.transform(c[:, 0], c[:, 1])])
@@ -275,6 +285,7 @@ def protect(pub_rooms, new_rooms, walls=None, pub_graph=None, exempt_log=None, p
     for lv, fs in P.items():
         named = {f["properties"]["room_id"] for f in fs if f["properties"].get("room_id") and f["properties"].get("name")}
         have = {f["properties"]["room_id"] for f in N.get(lv, []) if f["properties"].get("room_id")}
+        have |= {u for u, nid in (renamed or {}).items() if nid in have}  # round 7: a U id renamed from its name is not lost
         gone = sorted(named - have)
         pu = shapely.union_all([xy(f) for f in fs])
         nu = shapely.union_all([xy(f) for f in N.get(lv, [])]) if N.get(lv) else shapely.Polygon()
@@ -405,12 +416,23 @@ def reg_lines(st):
         for k, q in sorted(lv.items()) if "share_after" in q]
 
 
+def id_from_name(code, lv, nm, taken):
+    """(room id, name without it, None) when nm holds a room id of this building and level ("MALE HB12-64A" on HB L12) that is
+    not in taken; (None, nm, reason) when it is taken; (None, nm, None) when nm holds none (round 7)."""
+    m = re.search(rf"(?<![A-Z0-9]){re.escape(code)}{lv}-\d+[A-Z]?(?![A-Z0-9])", nm or "")
+    if not m:
+        return None, nm, None
+    if m.group(0) in taken:
+        return None, nm, f"{m.group(0)} taken"
+    return m.group(0), re.sub(r"\s{2,}", " ", nm[:m.start()] + nm[m.end():]).strip(" -,/"), None
+
+
 def _convert(code, name, model, outdoor=None, reg=None):
     mg, mr, mw, mi = model["graph"], model["rooms"], model["walls"], model["index"]
     zs = {int(l["level"]): l["z_base"] for l in mi["levels"] if whole(l["level"])}
     to7854 = Transformer.from_crs(4326, 7854, always_xy=True)
     to4326 = Transformer.from_crs(7854, 4326, always_xy=True)
-    rooms, n_u = [], {}
+    rooms, n_u, ids_fixed, old_id = [], {}, [], {}
     taken = {f["properties"].get("room_id") for f in mr["features"]} - {None, ""}  # a new U id never repeats a model id (ER2-U01)
     for f in mr["features"]:
         p = f["properties"]
@@ -429,11 +451,21 @@ def _convert(code, name, model, outdoor=None, reg=None):
                 hi = max([int(t.rsplit("-U", 1)[1]) for t in taken if t.startswith(f"{code}{lv}-U") and t.rsplit("-U", 1)[1].isdigit()] + [n_u[lv]])
                 rid = f"{code}{lv}-U{hi + 1:02d}"
             taken.add(rid)
+            # round 7: a name holding this level's room id ("MALE HB12-64A") gives the room that id and the name without it,
+            # unless the id is taken (then logged); the U number is still used, so the other U ids keep theirs
+            nid, nnm, why = id_from_name(code, lv, nm, taken)
+            if nid:
+                ids_fixed.append((lv, rid, nid, nm))
+                old_id[nid] = rid
+                rid, nm = nid, nnm
+                taken.add(rid)
+            elif why:
+                ids_fixed.append((lv, rid, None, f"{nm}: {why}"))
             cat, tier = ("services", 2) if p["category"] == "void" else room_class(nm, rid) if nm else ("circulation", 1)
         if p["category"] in ("lift", "stair"):
             cat, tier = p["category"], 1
         rooms.append({"room_id": rid, "level": lv, "name": nm, "category": cat, "tier": tier, "geometry": shape(f["geometry"]),
-                      "inferred": bool(p.get("inferred")), "printed": p.get("printed_area_m2")})
+                      "inferred": bool(p.get("inferred")), "printed": p.get("printed_area_m2"), **({"id_from_name": True} if rid in old_id else {})})
     by_lv = {lv: [r for r in rooms if r["level"] == lv] for lv in zs}
     hidden = {r["room_id"] for r in rooms if r["tier"] == 2}
     # The models' edges are not used. Rooms, doors, entrances, connector stops and levels are kept; the edges are built as the
@@ -450,6 +482,20 @@ def _convert(code, name, model, outdoor=None, reg=None):
     wl = {lv: shapely.union_all(v) for lv, v in wb.items()}
     if reg is not None:  # regularise.py: label / door / opening nodes per level, EPSG:7854
         import regularise
+        reg["ids_fixed"] = ids_fixed
+        pre = published(code, PRE_V2[code]) if code in PRE_V2 else None
+        if pre is not None:  # round 7: pre-v2 area / shape per room (by its pre-v2 id: the U id for a room renamed from its name)
+            pg = {}
+            for f in pre[1]["features"]:
+                q = f["properties"]
+                if q.get("room_id"):
+                    pg.setdefault((int(q["level"]), q["room_id"]), []).append(
+                        shapely.transform(shape(f["geometry"]), lambda c: np.c_[to7854.transform(c[:, 0], c[:, 1])]))
+            for r in rooms:
+                g0 = pg.get((r["level"], old_id.get(r["room_id"], r["room_id"])))
+                if g0:
+                    r["pre_g7"] = shapely.union_all(g0)
+                    r["pre_area"] = r["pre_g7"].area
         rn = {}
         for n in mg["nodes"]:
             if whole(n["level"]) and n["kind"] in ("door", "opening", "room"):

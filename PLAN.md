@@ -1728,3 +1728,15 @@ EM) against their area before the building's first v2 commit and the model's pri
 < 3 m2 (113 grew, 78 shrank, 40 only small); of 147 changed rooms with a printed area, 38 moved closer to it. Nothing republished.
 (3) .gitattributes: data/*.geojson, *.js, *.css, *.html eol=lf (the build writes LF; with core.autocrlf the working copy was CRLF,
 so every rebuild left line-ending-only changes); the index was already LF, renormalising changed no file.
+
+Round 8, room-size correction (2026-12-18, regularise.py + import_models.py): target area of a named room = its printed area,
+else its pre-v2 area (PRE_V2: the published state before the building's first v2 commit); within x0.67-1.5 unchanged, and only
+rooms whose pre-v2 area was closer to the target than the v2 area are corrected; stair / lift cores excluded (connector stops).
+Too big: carve(): axis-aligned rectangle of ~target area (up to 1.45 x when the label needs it) anchored in a corner of the room's
+face with wall lines on both sides, nearest the label first, aspect <= 3, label inside, and it keeps one of the room's doors; the
+rest of the face joins the circulation it shares >= 0.3 m of open edge with, else becomes a new <id>_(n) room (tier 2). Too
+small: grow(): extruded from the longest open axis-parallel edge shared with circulation, the circulation keeping its parts,
+its 0.8 m passages and its doors, the room its doors; else its pre-v2 shape where free (not in another room, not wall).
+IDs from names (id_from_name()): a generated <code><level>-Unn whose name holds a room id of that level ("MALE HB12-64A") takes
+it and the name without it unless the id is taken; it keeps its pool (circulation) role; protection treats the published U id
+as the same room. Logged per room (size: ... carved / grown / restored / too big: no wall corner fits / too small ...).
