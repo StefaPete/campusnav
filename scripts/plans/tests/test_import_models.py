@@ -137,5 +137,32 @@ check("splice: L0 from the source, L1 kept, the lift re-linked to the kept L1 st
 _, rep_far = im.splice_levels("T", new, (gr(138.5958), pub, pub, ent(0)), {0})
 check("splice: a stop > 1 m away is reported, not linked", rep_far["unmatched"] and not rep_far["matched"], rep_far)
 
+# round 6: lost published floor inside a double-line wall band (< 0.6 m wide, no published route through it) is wall, not floor
+from pyproj import Transformer  # noqa: E402
+_t = Transformer.from_crs(4326, 7854, always_xy=True)
+m7 = lambda x, y: _t.transform(138.5957 + x / 91300.0, -34.9250 + y / 111000.0)
+pub6 = fc([(1, "T1-01", "OFFICE", (0, 0, 10, 10)), (1, "", "", (10.02, 0, 10.57, 10))])  # a 0.55 m services strip between two wall lines
+new6 = fc([(1, "T1-01", "OFFICE", (0, 0, 10, 10))])
+walls6 = {1: shapely.MultiLineString([[m7(10.0, -1), m7(10.0, 11)], [m7(10.59, -1), m7(10.59, 11)]])}
+node = lambda x, y: [138.5957 + x / 91300.0, -34.9250 + y / 111000.0, 1, 0.0]
+g_in = {"nodes": [node(10.3, 2), node(10.3, 8)], "edges": [[0, 1, 6.0, 6, "walk"]], "edge_rooms": ["T1-S1"]}
+g_x = {"nodes": [node(9, 5), node(11, 5)], "edges": [[0, 1, 2.0, 2, "walk"]], "edge_rooms": ["T1-U01"]}
+log6 = []
+check("protect: the strip lost without walls -> level kept", list(im.protect(pub6, new6)) == [1], im.protect(pub6, new6))
+check("protect: the strip in a wall band, < 0.6 m, no route through it -> exempt, level replaced, piece logged",
+      im.protect(pub6, new6, walls6, g_in, log6) == {} and len(log6) == 1 and log6[0][0] == 1 and log6[0][2] < 0.6, log6)
+check("protect: a published route crosses the strip -> not exempt, level kept", list(im.protect(pub6, new6, walls6, g_x, [])) == [1])
+# never exempt where the strip holds a named room, a room label or a door (2026-12-17)
+lg = []
+check("protect: a door in the strip -> not exempt, level kept",
+      list(im.protect(pub6, new6, walls6, g_in, lg, None, [(1, *m7(10.3, 5))])) == [1] and not lg, lg)
+lab = {"search": [{"level": 1, "lon": 138.5957 + 10.3 / 91300.0, "lat": -34.9250 + 5 / 111000.0}]}
+check("protect: a room label in the strip -> not exempt, level kept", list(im.protect(pub6, new6, walls6, g_in, lg, lab)) == [1] and not lg, lg)
+pub6n = fc([(1, "T1-01", "OFFICE", (0, 0, 10, 10)), (1, "T1-02", "RISER", (10.02, 0, 10.57, 10))])
+new6n = fc([(1, "T1-01", "OFFICE", (0, 0, 10, 10)), (1, "T1-02", "RISER", (20, 0, 21, 1))])  # id kept, its floor gone
+check("protect: a named room in the strip -> not exempt, level kept", list(im.protect(pub6n, new6n, walls6, g_in, lg)) == [1] and not lg, lg)
+check("protect: the same strip, no door, label or named room -> exempt", im.protect(pub6, new6, walls6, g_in, lg, {"search": []}, [(1, *m7(5, 5))]) == {}
+      and len(lg) == 1, lg)
+
 print(f"import_models tests: {'all passed' if not FAILS else f'{len(FAILS)} failed'}")
 sys.exit(1 if FAILS else 0)

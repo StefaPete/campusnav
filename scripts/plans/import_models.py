@@ -133,8 +133,14 @@ NOTE_NAME = re.compile(r"^\s*LINE\s*OF\s*(BUILDING|ROOF|SLAB|CANOPY|BALCONY)\s*(
 NAMES = {"AU": {"name": "101 Currie", "alias": ["101 Currie Street", "AU"]}}
 # levels pinned to a published commit (2026-12-17): AU L0 from fec6baf, the pre-round-2 build with the open hall north of AU0-01,
 # which the current model has no rooms for; every re-export takes these levels from that commit's published files
-PINNED_LEVELS = {"AU": {0: "fec6baf"}}
-PROTECT_AREA = 0.02  # a level that would lose a published named room or > 2 % of the published floor keeps its published shapes
+# 7B (2026-12-17): every level pinned to the live files (4bb6a54, batch 1) until the question why today's build differs is resolved
+PINNED_LEVELS = {"AU": {0: "fec6baf"}, "7B": {1: "4bb6a54"}}
+PROTECT_AREA = 0.02
+# a level that would lose a published named room or > 2 % of the published floor keeps its published shapes (round 4); lost
+# published floor inside a wall band, narrower than EXEMPT_W_M, crossed by no published route and holding no named room (share of
+# its area), room label or door is wall, not lost (round 6, 2026-12-17)
+EXEMPT_W_M = 0.6
+EXEMPT_ROOM_SHARE = 0.1
 REGULARISE = True  # regularise.py in the web export: rooms -> wall-bounded faces (batch 2, 2026-12-14)
 
 
@@ -165,7 +171,17 @@ def convert(code, name, model, outdoor=None):
     src = {}
     pub = published(code)
     if pub is not None:
-        for lv, why in protect(pub[1], out[1]).items():
+        wl = {}
+        for f in model["walls"]["features"]:
+            if whole(f["properties"]["level"]):
+                wl.setdefault(int(f["properties"]["level"]), []).append(shapely.transform(shape(f["geometry"]), lambda c: np.c_[Transformer.from_crs(4326, 7854, always_xy=True).transform(c[:, 0], c[:, 1])]))
+        wl = {lv: shapely.union_all(v) for lv, v in wl.items()}
+        ex = []
+        prot = protect(pub[1], out[1], wl, pub[0], ex, pub[3], out[4].get("door_pts", []))
+        out[4]["protect_exempt"] = ex
+        for lv, a_, w_ in ex:
+            print(f"protect: exempt L{lv} piece {a_} m2, width {w_} m (wall band, < {EXEMPT_W_M} m, no published route)")
+        for lv, why in prot.items():
             src[lv] = ("published", why)
     for lv, commit in PINNED_LEVELS.get(code, {}).items():
         src[lv] = (commit, f"pinned to {commit}")
@@ -202,13 +218,57 @@ def published(code, commit=None):
     return (g, r, w, e) if e else None
 
 
-def protect(pub_rooms, new_rooms):
+def protect(pub_rooms, new_rooms, walls=None, pub_graph=None, exempt_log=None, pub_entry=None, doors=()):
     """{level: reason} for levels whose new rooms lose a published named room or > PROTECT_AREA of the published floor (published
-    union minus the new union grown by 0.3 m: wall thickness is not floor lost)."""
+    union minus the new union grown by 0.3 m: wall thickness is not floor lost). Exempt (round 6, approved 2026-12-17): lost floor
+    the band rule treats as wall (inside a double-line wall band of walls {level: lines, EPSG:7854}) that is narrower than
+    EXEMPT_W_M and that no published route crosses (no published edge passes through it, and its own graph does not join two
+    different rooms on its outside); each exempted piece is appended to exempt_log as (level, area m2, width m). Never exempt
+    (2026-12-17) a piece that holds a named room (>= EXEMPT_ROOM_SHARE of a published named room's area), a room label (a published
+    search point or room node of pub_entry / pub_graph) or a door (doors: (level, x, y) EPSG:7854, the model's doors, openings,
+    entrances and connector stops) within 0.1 m."""
+    import regularise
     to7854 = Transformer.from_crs(4326, 7854, always_xy=True)
     xy = lambda f: shapely.transform(shape(f["geometry"]), lambda c: np.c_[to7854.transform(c[:, 0], c[:, 1])])
     by = lambda fc: {lv: [f for f in fc["features"] if int(f["properties"]["level"]) == lv] for lv in {int(f["properties"]["level"]) for f in fc["features"]}}
     P, N = by(pub_rooms), by(new_rooms)
+    pts = [shapely.Point(*to7854.transform(n[0], n[1])) for n in pub_graph["nodes"]] if pub_graph else []
+
+    labels = [(int(s["level"]), shapely.Point(*to7854.transform(s["lon"], s["lat"]))) for s in (pub_entry or {}).get("search", [])
+              if "lon" in s and "lat" in s]
+    labels += [(int(pub_graph["nodes"][i][2]), pts[i]) for i in (pub_graph or {}).get("rooms", {}).values()]
+    dpts = [(int(lv), shapely.Point(x, y)) for lv, x, y in doors]
+
+    def holds(lv, q, fs):
+        near = q.buffer(0.1)
+        if any(l == lv and near.contains(p) for l, p in dpts):
+            return "door"
+        if any(l == lv and q.buffer(0.05).contains(p) for l, p in labels):
+            return "room label"
+        for f in fs:
+            if f["properties"].get("name") and f["properties"].get("room_id"):
+                g = xy(f)
+                if g.area and g.intersection(q).area >= EXEMPT_ROOM_SHARE * g.area:
+                    return "named room"
+        return None
+
+    def crossed(lv, q):
+        if not pub_graph:
+            return True  # no published graph to prove it: not exempt
+        qi, qb = q.buffer(-0.01), q.buffer(0.02)
+        outside_rooms = set()
+        for ed, rm in zip(pub_graph["edges"], pub_graph["edge_rooms"]):
+            a, b = ed[0], ed[1]
+            if int(pub_graph["nodes"][a][2]) != lv or int(pub_graph["nodes"][b][2]) != lv:
+                continue
+            ain, bin_ = qb.contains(pts[a]), qb.contains(pts[b])
+            if not ain and not bin_:
+                if not qi.is_empty and shapely.LineString([pts[a], pts[b]]).intersects(qi):
+                    return True  # a published edge passes through the piece
+            elif ain != bin_:
+                outside_rooms.add(rm)
+        return len(outside_rooms - {None}) >= 2  # its graph joins two rooms outside it: a route can pass through
+
     out = {}
     for lv, fs in P.items():
         named = {f["properties"]["room_id"] for f in fs if f["properties"].get("room_id") and f["properties"].get("name")}
@@ -216,7 +276,16 @@ def protect(pub_rooms, new_rooms):
         gone = sorted(named - have)
         pu = shapely.union_all([xy(f) for f in fs])
         nu = shapely.union_all([xy(f) for f in N.get(lv, [])]) if N.get(lv) else shapely.Polygon()
-        lost = pu.difference(nu.buffer(0.3)).area / pu.area if pu.area else 0.0
+        lostg = pu.difference(nu.buffer(0.3))
+        if walls and lv in walls and not lostg.is_empty:
+            B = regularise.bands(regularise.segments(walls[lv]))
+            for q in (shapely.get_parts(polys_of(lostg.intersection(B))) if not B.is_empty and lostg.intersects(B) else []):
+                w_ = 2 * q.area / q.length if q.length else 0.0
+                if q.area >= 0.05 and w_ < EXEMPT_W_M and not holds(lv, q, fs) and not crossed(lv, q):
+                    lostg = lostg.difference(q.buffer(0.01))
+                    if exempt_log is not None:
+                        exempt_log.append((lv, round(q.area, 2), round(w_, 2)))
+        lost = lostg.area / pu.area if pu.area else 0.0
         why = ([f"loses published room(s) {', '.join(gone[:5])}"] if gone else []) + ([f"loses {lost:.1%} of the published floor"] if lost > PROTECT_AREA else [])
         if why:
             out[lv] = "; ".join(why)

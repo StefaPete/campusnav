@@ -1704,3 +1704,19 @@ the label and returns the other parts to the lost-floor step, and pieces 0.1-0.5
 edge. ER v2 (measured without the protection splice): L0 98.1 %, L1 95.2 %, L2 100 % (old shapes) of the published floor net of
 walls, gate passes; with the round-4 protection L1 loses 9.8 % of the published floor (the west strip counts as published floor)
 and keeps its published shapes, and that mixed ER fails the route check (ER2-04 no route): ER not published.
+
+Round 6 (2026-12-17): (1) protection exemption (approved): lost published floor inside a double-line wall band (bands of the
+level's model walls), narrower than 0.6 m (2A/P), crossed by no published route and holding no named room (>= 10 % of a published
+named room's area), room label (published search point or room node, 0.05 m) or door (model door / opening / entrance / connector
+stop, 0.1 m) is wall, not lost floor; every exempted piece is printed and kept in stats["protect_exempt"] (level, m2, m); tests in
+test_import_models.py. (2) ER re-checked, not published: 15 pieces exempted (L0 0.40 m2 / 0.18 m; L1 1.51 / 0.20, 1.30 / 0.39,
+0.39 / 0.16, 0.29 / 0.09, 0.26 / 0.12, 0.18 / 0.18, 0.16 / 0.18, 0.12 / 0.10, 0.10 / 0.14, 0.08 / 0.08, 0.06 / 0.10, 0.05 / 0.11;
+L2 0.19 / 0.21, 0.08 / 0.07); L1 still loses 7.3 % (the lost pieces lie only partly in bands; their non-band parts stay lost), so
+L1 keeps its published shapes and the mixed ER fails the route check (ER2-04 no route). Correction to round 5: the 11 m2 west
+services room is 1.08 m wide and protection loses none of it; L1's loss is scattered 0.2-0.5 m strips. (3) 7B: the input has not
+changed since 12 Dec (model files dated 2026-12-12; buildings / outdoor graph unchanged since 4bb6a54); the batch-1 code on
+today's input reproduces live exactly. Bisect on today's input: fec6baf = live; 930deb9 (round 2 circulation grouping) changes
+the unnumbered circulation (U01 / U05, 80 m2 moved) and grows B1-04 8.6 -> 12.1 m2 (unreachable fixes 13 -> 11); 9849588 (round 3
+wall bands) shrinks B1-05 6.3 -> 2.4 m2 (closures 59 -> 44, sills 59 -> 29, unreachable fixes 9), as today. Correction to round
+5 (2): the change comes from the round-2 / 3 rules, not the input. 7B L1 is pinned to the live files (PINNED_LEVELS, 4bb6a54); a
+re-export reproduces them exactly (rooms, walls, graph equal).
