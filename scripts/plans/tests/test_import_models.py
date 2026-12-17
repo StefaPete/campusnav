@@ -108,5 +108,34 @@ check("drafting note as a space's name (LINEOFBUILDINGABOVE.) is no name; real n
       all(im.NOTE_NAME.match(s) for s in ("LINEOFBUILDINGABOVE.", "Line of building above")) and not any(
           im.NOTE_NAME.match(s) for s in ("VOICE OVER", "LINEN STORE", "LOBBY")))
 
+# round 4: a level that would lose a published named room or > 2 % of the published floor keeps its published shapes
+def fc(rooms):  # [(level, id, name, (x0, y0, x1, y1) in metres east / north of a City West point)]
+    lon0, lat0 = 138.5957, -34.9250
+    ll = lambda x, y: (lon0 + x / 91300.0, lat0 + y / 111000.0)
+    return {"type": "FeatureCollection", "features": [{"type": "Feature", "properties": {"level": lv, "room_id": rid, "name": nm, "tier": 1,
+            "category": "office" if nm else "circulation"}, "geometry": mapping(shapely.Polygon([ll(b[0], b[1]), ll(b[2], b[1]), ll(b[2], b[3]), ll(b[0], b[3])]))}
+            for lv, rid, nm, b in rooms]}
+pub = fc([(0, "T0-01", "OFFICE", (0, 0, 10, 10)), (0, "T0-U01", "", (10, 0, 20, 10)), (1, "T1-01", "OFFICE", (0, 0, 20, 10))])
+same = fc([(0, "T0-01", "OFFICE", (0, 0, 10, 10)), (0, "T0-U07", "", (10.2, 0, 20, 10)), (1, "T1-01", "OFFICE", (0, 0, 20, 10))])
+lost_room = fc([(0, "T0-U01", "", (0, 0, 20, 10)), (1, "T1-01", "OFFICE", (0, 0, 20, 10))])
+lost_floor = fc([(0, "T0-01", "OFFICE", (0, 0, 10, 10)), (0, "T0-U01", "", (10, 0, 15, 10)), (1, "T1-01", "OFFICE", (0, 0, 20, 10))])
+check("protect: same floor, a renumbered circulation id and a 0.2 m wall gap -> replaced", im.protect(pub, same) == {}, im.protect(pub, same))
+check("protect: a published named room missing -> level kept", list(im.protect(pub, lost_room)) == [0], im.protect(pub, lost_room))
+check("protect: 25 % of the published floor lost -> level kept", list(im.protect(pub, lost_floor)) == [0], im.protect(pub, lost_floor))
+# splice: level 0 from the source, level 1 kept; the lift between them re-linked to the kept level's stop (within 1 m)
+def gr(stop1):
+    n = [[138.5957, -34.9250, 0, 40.0], [138.59571, -34.9250, 0, 40.0], [stop1, -34.9250, 1, 44.0], [138.59575, -34.9250, 1, 44.0]]
+    return {"nodes": n, "edges": [[0, 1, 1.0, 1, "walk"], [1, 2, 40.0, 40, "lift"], [2, 3, 3.0, 3, "walk"]], "edge_rooms": ["A", None, "B"],
+            "rooms": {"T0-01": 0, "T1-01": 3}, "entrances": [0], "entrance_links": [{"node": 0, "step_free": True}]}
+ent = lambda lv: {"levels": [{"level": 0}, {"level": 1}], "search": [{"level": lv}], "labels": [], "bounds": [[0, 0], [1, 1]]}
+new = (gr(138.59571), pub, pub, ent(1), {"steps_entrances": set(), "door_pts": [], "g7": {}})
+src = (gr(138.595715), pub, pub, ent(0))  # the source's L1 stop 0.46 m from the kept stop
+(g2, r2, w2, e2, st2), rep = im.splice_levels("T", new, src, {0})
+lifts = [ed for ed in g2["edges"] if ed[4] == "lift"]
+check("splice: L0 from the source, L1 kept, the lift re-linked to the kept L1 stop", len(lifts) == 1 and rep["matched"] and not rep["unmatched"]
+      and g2["nodes"][lifts[0][1]][0] == 138.59571 and len(g2["nodes"]) == 4 and g2["entrances"] == [2], (rep, lifts, g2["entrances"]))
+_, rep_far = im.splice_levels("T", new, (gr(138.5958), pub, pub, ent(0)), {0})
+check("splice: a stop > 1 m away is reported, not linked", rep_far["unmatched"] and not rep_far["matched"], rep_far)
+
 print(f"import_models tests: {'all passed' if not FAILS else f'{len(FAILS)} failed'}")
 sys.exit(1 if FAILS else 0)

@@ -1677,3 +1677,16 @@ room restored): L0 area net 98.1 % but the "corridor ring" is a 0.3-0.4 m strip 
 wall line (wall by the band rule, not a corridor), L1 area net 92.6 % (< 95 %): not published. AU L0 hall north of AU0-01:
 not in the current model (no room and no wall there; the earlier autofix build of AU had rooms there, the round-2 publish of
 AU lost them): area vs the pre-round-2 AU L0 87 % net; recovering it needs AU's pre-round-2 files or a model fix.
+AU mixed build (2026-12-17, approved): L0 from the pre-round-2 files (commit fec6baf: rooms, walls, L0 graph nodes / edges,
+search, outline; the open hall north of AU0-01 back), L1-L3 the live round-2 v2 build. The L0-L1 connector (lift_approx; AU has no
+L0-L1 stair) re-linked to the live L1 stop: matched at 0.00 m, none unmatched; the 3 entrances (L0) from fec6baf. Gate on the
+whole building: (a) room nodes in their polygons L0-L3 31/31, 54/54, 61/61, 57/57; (c) L1 1 of 34 (AU1-35, as live), others 0;
+(d) as at each part's own build (exported-file overlaps 0.05-0.23 m2 are coordinate rounding, the live files show the same);
+route check AUGM-06 L0 5 m, AU2-19A L2 119 m, AU3-20 L3 104 m, standard and step-free, 0 wall crossings.
+Root cause and protection (round 4): import_models.convert compares every regularised level with the currently published shapes
+(protect): a level that would lose a published named room or > 2 % of the published floor (published union minus the new union
+grown by 0.3 m, so wall thickness is not counted) is not replaced: the published level is spliced in (splice_levels: rooms,
+walls, graph nodes / edges, entrances, search, labels, outline; connectors to the other levels re-linked to their stop within
+1 m, unmatched ones reported). PINNED_LEVELS = {"AU": {0: "fec6baf"}}: re-exports take AU L0 from that commit's published files
+(git show). Tests (test_import_models): protect (same floor -> replaced; a lost named room or 25 % less floor -> kept) and
+splice (L0 from the source, the lift re-linked within 1 m; a stop 8 m away reported, not linked).

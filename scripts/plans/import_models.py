@@ -24,7 +24,9 @@ not imported. Tier-2 rooms are written as generic blocks (no id / name, category
 import argparse
 import heapq
 import json
+import math
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -129,6 +131,10 @@ def gate(qa, entrances):
 NOTE_NAME = re.compile(r"^\s*LINE\s*OF\s*(BUILDING|ROOF|SLAB|CANOPY|BALCONY)\s*(ABOVE|OVER)\W*$", re.I)
 # the app's display name and search aliases where the model's name is not the one people use (2026-12-15); the code stays
 NAMES = {"AU": {"name": "101 Currie", "alias": ["101 Currie Street", "AU"]}}
+# levels pinned to a published commit (2026-12-17): AU L0 from fec6baf, the pre-round-2 build with the open hall north of AU0-01,
+# which the current model has no rooms for; every re-export takes these levels from that commit's published files
+PINNED_LEVELS = {"AU": {0: "fec6baf"}}
+PROTECT_AREA = 0.02  # a level that would lose a published named room or > 2 % of the published floor keeps its published shapes
 REGULARISE = True  # regularise.py in the web export: rooms -> wall-bounded faces (batch 2, 2026-12-14)
 
 
@@ -154,7 +160,145 @@ def convert(code, name, model, outdoor=None):
         if int(lv) in summ["levels"] and int(lv) not in bad:
             reg["summary"]["levels"][int(lv)] = {**summ["levels"][int(lv)], "old": "gate failed with v2 (--old-levels): old shapes"}
     out[4]["regularise"] = reg["summary"]
+    # protection (round 4): compared with the currently published shapes, a level that loses a published named room or > 2 % of the
+    # published floor is not replaced (published level spliced in); pinned levels come from their commit
+    src = {}
+    pub = published(code)
+    if pub is not None:
+        for lv, why in protect(pub[1], out[1]).items():
+            src[lv] = ("published", why)
+    for lv, commit in PINNED_LEVELS.get(code, {}).items():
+        src[lv] = (commit, f"pinned to {commit}")
+    for c in sorted({v[0] for v in src.values()}):
+        files = pub if c == "published" else published(code, c)
+        if files is None:
+            print(f"keep levels: no {c} files for {code}: levels {sorted(src)} not spliced")
+            continue
+        lvs = {lv for lv, v in src.items() if v[0] == c}
+        out, rep_ = splice_levels(code, out, files, lvs)
+        for lv in lvs:
+            q = out[4]["regularise"]["levels"].setdefault(lv, {})
+            q["old"] = f"kept the {'published' if c == 'published' else c} shapes: {src[lv][1]}"
+        out[4]["splice"] = {**out[4].get("splice", {}), c: rep_}
+        print(f"keep levels {sorted(lvs)} from {c}: {rep_}")
     return out
+
+
+def published(code, commit=None):
+    """(graph, rooms, walls, index entry) as published in data/campus/CITY_WEST/indoor (commit: as published in that commit), or None."""
+    names = (f"{code}_graph.json", f"{code}_rooms.geojson", f"{code}_walls.geojson", "index.json")
+    try:
+        if commit is None:
+            raw = [(PUB / n).read_text(encoding="utf-8") for n in names]
+        else:
+            import subprocess
+            rel = PUB.relative_to(ROOT).as_posix()
+            raw = [subprocess.run(["git", "show", f"{commit}:{rel}/{n}"], cwd=ROOT, capture_output=True, check=True).stdout.decode("utf-8")
+                   for n in names]
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        return None
+    g, r, w, ix = (json.loads(x) for x in raw)
+    e = next((b for b in ix["buildings"] if b.get("code") == code), None)
+    return (g, r, w, e) if e else None
+
+
+def protect(pub_rooms, new_rooms):
+    """{level: reason} for levels whose new rooms lose a published named room or > PROTECT_AREA of the published floor (published
+    union minus the new union grown by 0.3 m: wall thickness is not floor lost)."""
+    to7854 = Transformer.from_crs(4326, 7854, always_xy=True)
+    xy = lambda f: shapely.transform(shape(f["geometry"]), lambda c: np.c_[to7854.transform(c[:, 0], c[:, 1])])
+    by = lambda fc: {lv: [f for f in fc["features"] if int(f["properties"]["level"]) == lv] for lv in {int(f["properties"]["level"]) for f in fc["features"]}}
+    P, N = by(pub_rooms), by(new_rooms)
+    out = {}
+    for lv, fs in P.items():
+        named = {f["properties"]["room_id"] for f in fs if f["properties"].get("room_id") and f["properties"].get("name")}
+        have = {f["properties"]["room_id"] for f in N.get(lv, []) if f["properties"].get("room_id")}
+        gone = sorted(named - have)
+        pu = shapely.union_all([xy(f) for f in fs])
+        nu = shapely.union_all([xy(f) for f in N.get(lv, [])]) if N.get(lv) else shapely.Polygon()
+        lost = pu.difference(nu.buffer(0.3)).area / pu.area if pu.area else 0.0
+        why = ([f"loses published room(s) {', '.join(gone[:5])}"] if gone else []) + ([f"loses {lost:.1%} of the published floor"] if lost > PROTECT_AREA else [])
+        if why:
+            out[lv] = "; ".join(why)
+    return out
+
+
+def splice_levels(code, out, src, levels):
+    """out (graph, rooms, walls, entry, stats) with the given levels replaced by those of src (graph, rooms, walls, entry): their
+    rooms, walls, nodes and edges; connectors between a spliced and a kept level re-linked to the kept level's connector stop within
+    1 m (reported when none); entrances / links, search, labels and level outlines likewise. Returns (out, report)."""
+    g, r, w, e, st = out
+    sg, sr, sw, se = src
+    lvl = lambda n: int(n[2])
+    to7854 = Transformer.from_crs(4326, 7854, always_xy=True)
+    CONN = ("stair", "lift", "stair_approx", "lift_approx")
+    nodes, mn, ms = [], {}, {}
+    for i, n in enumerate(g["nodes"]):
+        if lvl(n) not in levels:
+            mn[i] = len(nodes)
+            nodes.append(n)
+    for i, n in enumerate(sg["nodes"]):
+        if lvl(n) in levels:
+            ms[i] = len(nodes)
+            nodes.append(n)
+    stops = {}
+    for a, b, *_rest in g["edges"]:
+        if _rest[2] in CONN:
+            for x in (a, b):
+                if x in mn:
+                    stops.setdefault(lvl(g["nodes"][x]), set()).add(mn[x])
+    rep_ = {"matched": [], "unmatched": []}
+    edges, erooms = [], []
+    for ed, rm in zip(g["edges"], g["edge_rooms"]):
+        if ed[0] in mn and ed[1] in mn:
+            edges.append([mn[ed[0]], mn[ed[1]], *ed[2:]])
+            erooms.append(rm)
+    for ed, rm in zip(sg["edges"], sg["edge_rooms"]):
+        a, b = ed[0], ed[1]
+        if a in ms and b in ms:
+            edges.append([ms[a], ms[b], *ed[2:]])
+            erooms.append(rm)
+        elif (a in ms) != (b in ms):
+            other = b if a in ms else a
+            olv = lvl(sg["nodes"][other])
+            if olv in levels or ed[4] not in CONN:
+                continue
+            p = to7854.transform(*sg["nodes"][other][:2])
+            best = min(((math.dist(p, to7854.transform(*nodes[j][:2])), j) for j in stops.get(olv, ())), default=None)
+            if best is not None and best[0] <= 1.0:
+                edges.append([ms[a], best[1], *ed[2:]] if a in ms else [best[1], ms[b], *ed[2:]])
+                erooms.append(rm)
+                rep_["matched"].append(f"{ed[4]} L{lvl(sg['nodes'][a])}-L{lvl(sg['nodes'][b])} {best[0]:.2f} m")
+            else:
+                rep_["unmatched"].append(f"{ed[4]} L{lvl(sg['nodes'][a])}-L{lvl(sg['nodes'][b])}" + (f" nearest {best[0]:.1f} m" if best else " no stop"))
+    g2 = dict(g)
+    g2["nodes"], g2["edges"], g2["edge_rooms"] = nodes, edges, erooms
+    g2["rooms"] = {**{k: mn[v] for k, v in g["rooms"].items() if v in mn}, **{k: ms[v] for k, v in sg["rooms"].items() if v in ms}}
+    g2["entrances"] = [mn[x] for x in g["entrances"] if x in mn] + [ms[x] for x in sg["entrances"] if x in ms]
+    g2["entrance_links"] = [{**x, "node": mn[x["node"]]} for x in g.get("entrance_links", []) if x["node"] in mn] + \
+                           [{**x, "node": ms[x["node"]]} for x in sg.get("entrance_links", []) if x["node"] in ms]
+    keep = lambda fc_new, fc_src: {**fc_new, "features": [f for f in fc_src["features"] if int(f["properties"]["level"]) in levels]
+                                   + [f for f in fc_new["features"] if int(f["properties"]["level"]) not in levels]}
+    r2, w2 = keep(r, sr), keep(w, sw)
+    e2 = dict(e)
+    e2["levels"] = sorted([x for x in se["levels"] if x["level"] in levels] + [x for x in e["levels"] if x["level"] not in levels], key=lambda x: x["level"])
+    for k in ("search", "labels"):
+        e2[k] = [x for x in se.get(k, []) if x["level"] in levels] + [x for x in e.get(k, []) if x["level"] not in levels]
+    e2["bounds"] = [[min(se["bounds"][0][0], e["bounds"][0][0]), min(se["bounds"][0][1], e["bounds"][0][1])],
+                    [max(se["bounds"][1][0], e["bounds"][1][0]), max(se["bounds"][1][1], e["bounds"][1][1])]]
+    st2 = dict(st)
+    st2["steps_entrances"] = {mn[x] for x in st.get("steps_entrances", ()) if x in mn} | \
+                             {ms[x["node"]] for x in sg.get("entrance_links", []) if x["node"] in ms and not x.get("step_free", True)}
+    inc = {}  # door passages of the spliced levels for the route check: nodes where two rooms' walk edges meet, entrances, stops
+    for ed, rm in zip(sg["edges"], sg["edge_rooms"]):
+        for x in (ed[0], ed[1]):
+            if x in ms:
+                inc.setdefault(x, set()).add(rm if ed[4] == "walk" else "__connector")
+    pts = [x for x, v in inc.items() if len({y for y in v if y}) >= 2] + [x for x in sg["entrances"] if x in ms]
+    st2["door_pts"] = [d for d in st.get("door_pts", []) if d[0] not in levels] + \
+                      [(lvl(sg["nodes"][x]),) + tuple(to7854.transform(*sg["nodes"][x][:2])) for x in pts]
+    st2["g7"] = {k: v for k, v in st.get("g7", {}).items() if k[0] not in levels}
+    return (g2, r2, w2, e2, st2), rep_
 
 
 OLD_LEVELS = set()  # levels published with their old shapes (--old-levels)
