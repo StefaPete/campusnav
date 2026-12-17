@@ -1622,3 +1622,11 @@ fixtures have one wall line). app.js: CATEGORY_COLOURS / legend `unassigned`, un
 Batch 1 (v2): EH (L0 87 -> 92 %, L1 61 -> 74 %, L2 97 -> 99 %; 2 new _(n) rooms), RR (L2 73 -> 80 %, L5 76 -> 88 %; 1), LS (L2
 70 -> 82 %), EM (L1-L6 67-97 -> 80-100 %), 7B (L1 90 -> 93 %); gates pass. EH0-U01 is circulation in the current autofix output
 (was other). 7B: B1-10 (carved at its label by autofix, model label 5 m away) now takes the wall-bounded face holding the label.
+Batch 2 (v2): BE (L1 61 -> 78 %; 1 new _(n) room; autofix) and Y (L1 61 -> 71 %, L2 66 -> 85 %, L3 85 -> 91 %, L4 86 -> 94 %;
+10 new _(n) rooms; Y --fit --partial --fp AU:Y --infer, rule 8 now on the regularised shapes to a reachable neighbour, 17
+inferred doors); levels and search unchanged (BE 25, Y 179); gates pass. Not published with v2 (left as published): CS L2 65 %,
+WL L1 64 %, BH L5 69 %, AU L2 69 %, PH L1 65 %, DB L3 69.5 % (< 70 %: open floors, rooms in halls without walls; DB L6 also 2
+unreachable after --infer), HB (L13 < 70 %, L12 circulation pieces unreachable), ER (route check: 9 wall crossings > 8). Plan
+builds (K DP L LB JS S SA CC) are not regenerated (their rooms are the plan's wall faces; convert cannot rebuild their ramps,
+zones, invented access or the CC deck path); measured against their walls + v2 closures: K 94 / 87 / 83 -> 96 / 91 / 86 %, DP
+94 / 92 -> 96 / 96 %, L 93 -> 96 %, LB 94 / 95 -> 96 / 99 %.
