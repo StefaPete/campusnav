@@ -918,6 +918,64 @@ def apply_cuts(m):
             f["geometry"] = gj(shapely.MultiLineString(ls)) if ls else {"type": "MultiLineString", "coordinates": []}
 
 
+def cut_batch(m, rec, kind):
+    """apply_cuts, recording the inferred door / opening nodes added since the last batch and this batch's cuts (EPSG:7854) in
+    rec["batches"] (the build's stable-door record, published as graph["inferred_doors"])."""
+    rows = rec["log"].rows[rec["log_n"]:]
+    rec["batches"].append({"kind": kind, "tried": sorted(rec["tried"]), "nodes": [dict(n) for n in m["graph"]["nodes"][rec["n"]:]],
+                           "cuts": [[str(lv), p.x, p.y, rad] for lv, p, rad in m.get("_cuts", [])],
+                           "log": [[r["level"], r["room_id"], r["issue"], r["fix"], r["confidence"]] for r in rows]})
+    rec["n"], rec["log_n"] = len(m["graph"]["nodes"]), len(rec["log"].rows)
+    apply_cuts(m)
+
+
+def reuse_doors(code, m, rec, log):
+    """Stable doors (2026-12-18): the published build's inferred doors / openings are fixed input, added before the first convert;
+    fix_doors then only adds doors for rooms still unreachable. The published graph's inferred_doors record (batches of nodes and
+    cuts) is replayed exactly, batch by batch, so a re-export with unchanged rules reproduces the published files. A build published
+    before the record: its doors are recovered from the published graph: nodes joining two rooms that are not within 0.3 m of a
+    door, opening, entrance or connector stop of the model (kind door, linked to both rooms, DOOR_CUT_M cut). Returns the count.
+    STABLE_DOORS_SRC (a graph.json path) replaces the published graph (tests)."""
+    import os
+    src = Path(os.environ["STABLE_DOORS_SRC"]) if os.environ.get("STABLE_DOORS_SRC") else IM.PUB / f"{code}_graph.json"
+    if not src.exists():
+        return 0
+    pg = json.loads(src.read_text(encoding="utf-8"))
+    if "inferred_doors" in pg:
+        n = 0
+        for b in pg["inferred_doors"]:
+            m["graph"]["nodes"].extend(dict(x) for x in b["nodes"])
+            m["_cuts"] = [(lv, shapely.Point(x, y), rad) for lv, x, y, rad in b["cuts"]]
+            for lv, rid, issue, fix, conf in b.get("log", []):  # the fixes they were, so the build's fix counts stay the same
+                log.rows.append({"code": code, "level": lv, "room_id": rid, "issue": issue, "fix": fix, "confidence": conf, "geometry": None})
+            n += len(b["nodes"])
+            rec["tried"] |= {tuple(t) for t in b.get("tried", [])}
+            cut_batch(m, rec, b.get("kind", "doors"))
+        print(f"stable doors: {n} inferred doors / openings of the published build reused ({src.name}, {len(pg['inferred_doors'])} batches)")
+        return n
+    have = [(str(x["level"]), shapely.Point(*TO_M.transform(x["lon"], x["lat"]))) for x in m["graph"]["nodes"]]
+    rooms_at = {}
+    for (a, b, *_rest), rm in zip(pg["edges"], pg["edge_rooms"]):
+        if _rest[2] == "walk" and rm:
+            rooms_at.setdefault(a, set()).add(rm)
+            rooms_at.setdefault(b, set()).add(rm)
+    NN, n = Nodes(m), 0
+    for i, rms in sorted(rooms_at.items()):
+        if len(rms) < 2:
+            continue
+        lon, lat, lv = pg["nodes"][i][0], pg["nodes"][i][1], str(int(pg["nodes"][i][2]))
+        p = shapely.Point(*TO_M.transform(lon, lat))
+        if any(l == lv and p.distance(q) <= 0.3 for l, q in have):
+            continue
+        NN.add(lv, p, "door", inferred=True, link=sorted(rms)[:2])
+        have.append((lv, p))
+        n += 1
+    if n:
+        cut_batch(m, rec, "recovered")
+        print(f"stable doors: {n} inferred doors recovered from the published graph ({src.name})")
+    return n
+
+
 def join_circulation(W, s, NN, log, lv, what):
     """A door from the new shaft item s to the nearest circulation (else the neighbour with the longest shared edge)."""
     nb = [w for w in W if w is not s and w["lv"] == lv and w["g"].distance(s["g"]) < 0.6]
@@ -1301,12 +1359,14 @@ def run(code, publish=False, out=None):
         unwork(m, W)
         fix_entrances(m, outdoor, log)
         apply_cuts(m)
+        rec = {"n": len(m["graph"]["nodes"]), "log": log, "log_n": len(log.rows), "batches": [], "tried": set()}
+        reused = reuse_doors(code, m, rec, log)  # stable doors (2026-12-18): the published build's inferred doors / openings first
         g, r, w, e, st = IM.convert(code, name, m, outdoor)
-        tried = set()
-        for _ in range(6):
+        tried = rec["tried"]  # the replayed build's door passes count against the 6, with the pairs it tried
+        for _ in range(6 - sum(b.get("kind") == "doors" for b in rec["batches"])):
             if not fix_doors(m, code, g, st, log, tried):
                 break
-            apply_cuts(m)
+            cut_batch(m, rec, "doors")
             g, r, w, e, st = IM.convert(code, name, m, outdoor)
         W = work(m)
         met = metrics(W, walls, labels)
@@ -1350,7 +1410,7 @@ def run(code, publish=False, out=None):
                         c[2] = True
                         log.add(lv, c[1], "route_wall_crossing", f"route crosses a wall: inferred {2 * CROSS_CUT_M:.1f} m opening cut in the crossed wall",
                                 "low", c[0].buffer(CROSS_CUT_M))
-            apply_cuts(m)
+            cut_batch(m, rec, "crossings")
             g, r, w, e, st = IM.convert(code, name, m, outdoor)
             routes = IM.route_check(code, g, r, m["walls"], png, st)
         bad = [f"{x['room']} {k}: {x[k][2]} wall crossing(s)" for x in routes for k in ("std", "sf") if x[k][0] and x[k][2]]
@@ -1434,10 +1494,18 @@ def run(code, publish=False, out=None):
     if failed or code in IM.EXISTING:
         return 1
     g["autofix"] = {"fixes": len(log.rows), "low_pct": low, "by_issue": dict(issues)}
+    pins = IM.PINNED_LEVELS.get(code, {})
+    if not {int(l["level"]) for l in e["levels"]} <= set(pins):
+        g["inferred_doors"] = rec["batches"]  # stable doors: replayed by the next re-export (reuse_doors)
     if low > 10:
         e["approximate"] = True
     for l in e["levels"]:  # index.json stays small: level outlines simplified by ~0.2 m
         l["outline"] = mapping(shapely.set_precision(shape(l["outline"]).simplify(2e-6), 1e-7))
+    if {int(l["level"]) for l in e["levels"]} <= set(pins) and len(set(pins.values())) == 1:
+        src = IM.published(code, next(iter(pins.values())))  # a fully pinned build is its pinned files (graph, rooms, walls, entry)
+        if src is not None:
+            g, r, w, e = src
+            print(f"fully pinned: the {next(iter(pins.values()))} files")
     if publish:
         for fn, obj in ((e["graph"], g), (e["rooms"], r), (e["walls"], w)):
             (IM.PUB / fn).write_text(json.dumps(obj, separators=(",", ":")), encoding="utf-8")

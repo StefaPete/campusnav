@@ -1405,6 +1405,12 @@ def main():
     print("\n".join(L))
     if failed or args.code in EXISTING:
         return 1
+    pins = PINNED_LEVELS.get(args.code, {})
+    if {int(l["level"]) for l in e["levels"]} <= set(pins) and len(set(pins.values())) == 1:
+        src = published(args.code, next(iter(pins.values())))  # a fully pinned build is its pinned files (graph, rooms, walls, entry)
+        if src is not None:
+            g, r, w, e = src
+            print(f"fully pinned: the {next(iter(pins.values()))} files")
     if args.publish:
         PUB.mkdir(parents=True, exist_ok=True)
         for fn, obj in ((e["graph"], g), (e["rooms"], r), (e["walls"], w)):

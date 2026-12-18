@@ -540,7 +540,7 @@ def carve(g, lab, T, W, doors=()):
     """The part of g (rotated frame: walls axis-parallel) covered by an axis-aligned rectangle of ~T m2 anchored in a corner of g
     with wall lines on both sides, nearest lab first; aspect <= MAX_ASPECT, lab inside (0.3 m in), the part within SIZE_LO-SIZE_HI
     x T and >= 90 % of the rectangle; a room with doors / openings on its boundary keeps one (round 7). None when no corner fits."""
-    mine = [d for d in doors if g.exterior.distance(d) <= DOOR_TOUCH_M]
+    mine = [d for d in doors if g.boundary.distance(d) <= DOOR_TOUCH_M]
     wz = W.buffer(0.1)
     pts = [np.array(c) for c in list(g.exterior.coords)[:-1]]
     n, cs = len(pts), []
@@ -574,7 +574,51 @@ def carve(g, lab, T, W, doors=()):
             rect = shapely.box(min(v[0], x1), min(v[1], y1), max(v[0], x1), max(v[1], y1))
             q = holding(polys(g.intersection(rect)), lab)
             if (q is not None and SIZE_LO * T <= q.area <= SIZE_HI * T and q.area >= 0.9 * rect.area
-                    and (not mine or any(q.exterior.distance(d) <= DOOR_TOUCH_M for d in mine))):
+                    and (not mine or any(q.boundary.distance(d) <= DOOR_TOUCH_M for d in mine))):
+                return q
+    return carve_fallback(g, lab, T, wz, mine)
+
+
+def carve_fallback(g, lab, T, wz, mine):
+    """No two-wall corner fits (round 9, 2026-12-18): the rectangle of ~T m2 anchored on the face's longest wall edge (axis-parallel,
+    on a wall line; the next longest when that fails), centred on the label along it, deep enough to hold the label 0.3 m in,
+    aspect <= MAX_ASPECT; else a rectangle of ~T m2 centred on the label, clipped to the face (aspect 1, 2, 1/2; up to 3 x T before
+    clipping). The part holding the label within SIZE_LO-SIZE_HI x T, the room's doors kept as in carve(); else None."""
+    ok = lambda q: (q is not None and SIZE_LO * T <= q.area <= SIZE_HI * T
+                    and (not mine or any(q.boundary.distance(d) <= DOOR_TOUCH_M for d in mine)))
+    cs = list(g.exterior.coords)
+    edges = []
+    for a, b in zip(cs[:-1], cs[1:]):
+        sg = shapely.LineString([a, b])
+        if sg.length >= 1.0 and (abs(b[0] - a[0]) <= 0.05 * sg.length or abs(b[1] - a[1]) <= 0.05 * sg.length) \
+                and sg.intersection(wz).length >= 0.8 * sg.length:
+            edges.append(sg)
+    for sg in sorted(edges, key=lambda e: -e.length):
+        (x0, y0), (x1, y1) = sg.coords[0], sg.coords[-1]
+        horiz = abs(y1 - y0) < abs(x1 - x0)
+        lo_, hi_ = (min(x0, x1), max(x0, x1)) if horiz else (min(y0, y1), max(y0, y1))
+        e0 = (y0 + y1) / 2 if horiz else (x0 + x1) / 2  # the wall's line
+        lp, ld = (lab.x, lab.y - e0) if horiz else (lab.y, lab.x - e0)  # the label along / off the wall
+        s = 1.0 if ld >= 0 else -1.0
+        if not g.contains(shapely.Point(((x0 + x1) / 2, e0 + 0.1 * s) if horiz else (e0 + 0.1 * s, (y0 + y1) / 2))):
+            continue  # the face lies on the other side of this wall
+        for A in (T, 1.2 * T, 1.45 * T):
+            dep = max(abs(ld) + 0.3, math.sqrt(A / MAX_ASPECT))
+            ln = A / dep
+            if ln > MAX_ASPECT * dep or ln < dep / MAX_ASPECT or ln > hi_ - lo_ + 1e-6:
+                continue
+            c0 = min(max(lp - ln / 2, lo_), hi_ - ln)
+            rect = (shapely.box(c0, min(e0, e0 + s * dep), c0 + ln, max(e0, e0 + s * dep)) if horiz
+                    else shapely.box(min(e0, e0 + s * dep), c0, max(e0, e0 + s * dep), c0 + ln))
+            q = holding(polys(g.intersection(rect)), lab)
+            if ok(q) and q.area >= 0.9 * rect.area:
+                return q
+    for k in (1.0, 1.2, 1.45, 2.0, 3.0):
+        for asp in (1.0, 2.0, 0.5):
+            w = math.sqrt(k * T * asp)
+            h = k * T / w
+            q = holding(polys(g.intersection(shapely.box(lab.x - w / 2, lab.y - h / 2, lab.x + w / 2, lab.y + h / 2))), lab)
+            if ok(q):
                 return q
     return None
 
@@ -584,7 +628,7 @@ def grow(g, lab, T, circs, wline, doors=()):
     axis-aligned, extruded from its longest open (not along a wall line) axis-parallel edge shared with circulation; the
     circulation keeps its connected parts, its 0.8 m wide passages and its doors, and the room its doors, on their boundaries
     (round 7). None when no edge works."""
-    on = lambda shp: {i for i, d in enumerate(doors) if shp.exterior.distance(d) <= DOOR_TOUCH_M}
+    on = lambda shp: {i for i, d in enumerate(doors) if shp.boundary.distance(d) <= DOOR_TOUCH_M}
     cand = []
     cs = list(g.exterior.coords)
     for k, c in circs.items():

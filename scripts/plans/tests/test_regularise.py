@@ -89,5 +89,17 @@ gg = got7g["T1-01"]["g7"]
 check("too small (4 m2 in an open hall, printed 8): grown into the circulation along its longest shared edge, ~8 m2",
       6.0 <= gg.area <= 9.0 and gg.contains(shapely.Point(1, 1)) and gg.intersection(got7g["T1-U01"]["g7"]).area < 0.01, (round(gg.area, 2), sz7g))
 
+# round 9 carve fallback: no two-wall corner fits -> on the longest wall by the label, else a label-centred rectangle
+long_room = shapely.box(0, 0, 10, 2)
+qf = RG.carve(long_room, shapely.Point(5, 1), 6.0, shapely.MultiLineString([list(long_room.exterior.coords)]))
+check("no corner fits (label mid-room): rectangle of ~6 m2 on the longest wall, centred on the label",
+      qf is not None and 4.0 <= qf.area <= 9.0 and abs((qf.bounds[0] + qf.bounds[2]) / 2 - 5) < 0.3 and qf.contains(shapely.Point(5, 1))
+      and (qf.bounds[1] < 0.01 or qf.bounds[3] > 1.99), qf and ([round(v, 2) for v in qf.bounds], round(qf.area, 2)))
+qc = RG.carve(shapely.box(0, 0, 10, 10), shapely.Point(5, 5), 6.0, shapely.MultiLineString([[(50, 50), (60, 50)]]))
+check("no wall at all: label-centred rectangle of ~6 m2", qc is not None and 4.0 <= qc.area <= 9.0 and qc.contains(shapely.Point(5, 5)),
+      qc and [round(v, 2) for v in qc.bounds])
+qd = RG.carve(shapely.box(0, 0, 10, 10), shapely.Point(5, 5), 6.0, shapely.MultiLineString([[(50, 50), (60, 50)]]), [shapely.Point(0, 9)])
+check("fallback keeps the door rule: a door far from every rectangle -> not carved", qd is None, qd)
+
 print("regularise tests: " + ("all passed" if not fails else f"{len(fails)} failed"))
 sys.exit(1 if fails else 0)

@@ -142,8 +142,14 @@ def main():
     entries = []
     old = json.loads((OUT / "index.json").read_text()) if (OUT / "index.json").exists() else {"buildings": []}
     models = [b for b in old["buildings"] if b.get("topology_src") == "models"]  # imported models (import_models.py --publish)
+    from import_models import PINNED_LEVELS  # freeze (2026-12-18): a pinned building keeps its published files and entry
     for code, folder, name in BUILDINGS:
-        entries.append(export(code, folder, name))
+        was = next((b for b in old["buildings"] if b.get("code") == code), None)
+        if was is not None and {int(l["level"]) for l in was["levels"]} <= set(PINNED_LEVELS.get(code, {})):
+            entries.append(was)
+            print(f"{code}: pinned, published files kept")
+        else:
+            entries.append(export(code, folder, name))
         keep |= {entries[-1][k] for k in ("graph", "rooms", "walls", "overlay") if k in entries[-1]}
     for b in models:
         entries.append(b)
