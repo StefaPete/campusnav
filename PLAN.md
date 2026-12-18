@@ -1750,3 +1750,20 @@ depend on the previous pass's shapes, differ between builds (the 7B feedback loo
 HB10-90, HB11-49, HB11-53, HB11-29; also without the size pass) and DB (route check: wall crossings in DB5-11, DB7-06; also
 without it): today's code against their older builds, not the size pass. ids from names apply to HB only (L10-L14, held).
 Many too-big rooms stay unchanged because no wall corner fits (e.g. RR2-07, Y1-54A, WL2-10).
+
+Round 9 (2026-12-18): (1) stable inferred doors (autofix.py): each build records its inferred doors / openings and route-crossing
+cuts per pass (graph inferred_doors: nodes, cuts in EPSG:7854, the fix-log rows, door pairs tried); a re-export replays them
+before the first convert, the replayed door passes counting against the 6, so fix_doors only adds doors for rooms still
+unreachable; a build published before the record gets its doors recovered from the published graph (nodes joining two rooms, not
+within 0.3 m of a model door / opening / entrance / connector stop). Reproducibility: AU and CS re-exported from their own record
+byte-identical (graph, rooms, walls); 7B (pinned) byte-identical incl. its index entry. A fully pinned build outputs its pinned
+files (autofix, import_models main, indoor_web for the plan builds). (2) carve fallback (regularise.py): no two-wall corner fits
+-> the rectangle on the face's longest wall by the label, else label-centred, clipped to the face; doors kept. AU 71 -> 80 %,
+flagged 27 -> 18; CS 80 -> 87 %, 21 -> 14 (within x0.67-1.5 of the printed area); both gate pass, published (AU L0 still
+fec6baf). (3) HB: 118 generated ids whose name holds the room id renamed on the published files (room ids, names, search,
+labels, graph rooms / edge_rooms; no geometry change; no duplicates; gate checks as published); 65 of the 183 build renames
+name rooms the published build merged into circulation. (4) DB keeps its published files (pinned). (5) Freeze: PINNED_LEVELS
+pins every published level of every City West indoor building to the last commit that changed its files; a building changes
+only when it is removed from PINNED_LEVELS (unpinned) explicitly. indoor_web.py (plan builds) keeps a pinned building's files and
+entry, and now keeps every building outside its own list (it kept topology_src "models" only and would have dropped SA and CC);
+with everything pinned its run leaves data/campus/CITY_WEST/indoor byte-identical.

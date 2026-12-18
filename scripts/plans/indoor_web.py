@@ -141,7 +141,11 @@ def main():
     keep = set()
     entries = []
     old = json.loads((OUT / "index.json").read_text()) if (OUT / "index.json").exists() else {"buildings": []}
-    models = [b for b in old["buildings"] if b.get("topology_src") == "models"]  # imported models (import_models.py --publish)
+    # every other published building (import_models.py exports, models or plan builds such as SA / CC) is kept (2026-12-18: was
+    # topology_src == "models" only, which dropped SA and CC)
+    models = [b for b in old["buildings"] if b.get("code") not in {c for c, _, _ in BUILDINGS}]
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     from import_models import PINNED_LEVELS  # freeze (2026-12-18): a pinned building keeps its published files and entry
     for code, folder, name in BUILDINGS:
         was = next((b for b in old["buildings"] if b.get("code") == code), None)

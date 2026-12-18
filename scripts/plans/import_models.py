@@ -136,7 +136,34 @@ NAMES = {"AU": {"name": "101 Currie", "alias": ["101 Currie Street", "AU"]}}
 # 7B (2026-12-17): every level pinned to the live files (4bb6a54, batch 1) until the question why today's build differs is resolved
 # ER (2026-12-17): every level pinned to the live files (8bae9c8); the v2 work on ER is closed (round 6: L1 loses 7.3 % with the
 # exemption, the mixed build fails the route check)
-PINNED_LEVELS = {"AU": {0: "fec6baf"}, "7B": {1: "4bb6a54"}, "ER": {0: "8bae9c8", 1: "8bae9c8", 2: "8bae9c8"}}
+# DB (2026-12-18): keeps its published files (735711f). Freeze (round 9, 2026-12-18): every published level of every building is
+# pinned to the last commit that changed its files (AU L0 = the fec6baf hall, carried by 4727cd3); later code changes cannot alter
+# them. To rebuild a building, remove it here (unpin) explicitly.
+PINNED_LEVELS = {
+    "7B": {lv: "4bb6a54" for lv in (1,)},
+    "AU": {lv: "4727cd3" for lv in (0, 1, 2, 3)},
+    "BE": {lv: "be7b61f" for lv in (1,)},
+    "BH": {lv: "a586883" for lv in (1, 2, 3, 4, 5, 6)},
+    "CC": {lv: "dbf238a" for lv in (1,)},
+    "CS": {lv: "4727cd3" for lv in (2, 3, 4, 5, 6)},
+    "DB": {lv: "735711f" for lv in (3, 4, 5, 6, 7, 8)},
+    "DP": {lv: "602344e" for lv in (1, 2)},  # plan build (indoor_web.py)
+    "EH": {lv: "a586883" for lv in (0, 1, 2)},
+    "EM": {lv: "ebeb294" for lv in (1, 2, 3, 4, 5, 6)},
+    "ER": {lv: "8bae9c8" for lv in (0, 1, 2)},
+    "HB": {lv: "4727cd3" for lv in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14)},
+    "JS": {lv: "602344e" for lv in (1, 2, 4, 5, 6, 7)},  # plan build (indoor_web.py)
+    "K": {lv: "7d7c4f4" for lv in (2, 3, 4)},  # plan build (indoor_web.py)
+    "L": {lv: "7d7c4f4" for lv in (1,)},  # plan build (indoor_web.py)
+    "LB": {lv: "602344e" for lv in (1, 2)},  # plan build (indoor_web.py)
+    "LS": {lv: "be7b61f" for lv in (2,)},
+    "PH": {lv: "a586883" for lv in (0, 1, 2)},
+    "RR": {lv: "be7b61f" for lv in (2, 5, 6)},
+    "S": {lv: "a34a5c7" for lv in (2,)},  # plan build (indoor_web.py)
+    "SA": {lv: "3b5c414" for lv in (8,)},
+    "WL": {lv: "a586883" for lv in (1, 2, 3, 4, 5)},
+    "Y": {lv: "ebeb294" for lv in (0, 1, 2, 3, 4, 5)},
+}
 # round 7 (2026-12-18): the published state before each building's first v2 commit: the size correction's pre-v2 areas / shapes
 PRE_V2 = {**{c: "4bb6a54^" for c in ("EH", "RR", "LS", "EM")}, **{c: "fec6baf^" for c in ("BE", "Y")},
           **{c: "930deb9^" for c in ("PH", "AU", "CS", "WL")}, **{c: "735711f^" for c in ("BH", "DB", "HB")}}
