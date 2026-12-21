@@ -140,6 +140,12 @@ NAMES = {"AU": {"name": "101 Currie", "alias": ["101 Currie Street", "AU"]}}
 # pinned to the last commit that changed its files (AU L0 = the fec6baf hall, carried by 4727cd3); later code changes cannot alter
 # them. To rebuild a building, remove it here (unpin) explicitly.
 PINNED_LEVELS = {
+    "CC": {lv: "27f5700" for lv in (1,)},  # plan build (indoor_web.py EXTRA, round 10)
+    "GK": {lv: "27f5700" for lv in (2, 3, 4, 5)},  # plan build (indoor_web.py EXTRA, round 10)
+    "H": {lv: "27f5700" for lv in (2, 3, 4, 5, 6)},  # plan build (indoor_web.py EXTRA, round 10)
+    "HC": {lv: "27f5700" for lv in (1,)},  # plan build (indoor_web.py EXTRA, round 10)
+    "HH": {lv: "27f5700" for lv in (2, 3, 4, 5)},  # plan build (indoor_web.py EXTRA, round 10)
+    "N": {lv: "27f5700" for lv in (1, 2)},  # plan build (indoor_web.py EXTRA, round 10)
     "7B": {lv: "4bb6a54" for lv in (1,)},
     "AU": {lv: "4727cd3" for lv in (0, 1, 2, 3)},
     "BE": {lv: "be7b61f" for lv in (1,)},
