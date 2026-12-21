@@ -170,6 +170,22 @@ def configure(cfg):
     g["OUTDOOR_ROOMS"] = set(cfg.get("outdoor_rooms") or [])
     g["DROP_DETACHED"] = cfg.get("detached_blocks") == "drop"
     g["DECK_PATH"] = cfg.get("deck_path") or None
+    # sheet settings (round 10, 2026-12-22; all in the plan frame, m): fit_part {ring}: the part of the fit level's sheet the footprint
+    # record covers (GK: the enclosed block without the balcony); level_shift {level: [dx, dy]}: the sheets share one drawing frame,
+    # the level is registered by this start + a translation-only match of its walls (no rotation between floors of one building);
+    # indoor_ids: rooms the name / E-id rule would call outdoor that are the building's circulation (covered balcony, open stairs)
+    g["FIT_PART"] = shapely.Polygon(cfg["fit_part"]) if cfg.get("fit_part") else None
+    g["LEVEL_SHIFT"] = {int(k): v for k, v in (cfg.get("level_shift") or {}).items()} or None
+    g["INDOOR_IDS"] = set(cfg.get("indoor_ids") or [])
+    # entrances [{at: [x, y], room, access: walk|steps, note}]: the entrances read from the ground sheet (replace the detected doors);
+    # connectors [{kind: stair|lift, stops: [[level, x, y], ...]}]: flights the labels do not link; paths [{level, pts: [[x, y], ...],
+    # kind, joins: {room id: index in pts}, entrance: index, note}]: covered / outdoor paths between doors drawn on the sheet
+    # an entrance with step_free: true (level entry or a ramp drawn on the sheet) is not excluded by the DEM check; floor_entry: the
+    # room whose entrance gives the main floor height; anchor: a fixed placement (an extension of a published building)
+    g["FLOOR_ENTRY"], g["ANCHOR"] = cfg.get("floor_entry"), cfg.get("anchor")
+    # no_lift: the sheets draw no lift: (c) asks step-free access on the entrance level only (upper levels: standard routes)
+    g["NO_LIFT"] = bool(cfg.get("no_lift"))
+    g["CFG_ENTRANCES"], g["CFG_CONNECTORS"], g["CFG_PATHS"] = cfg.get("entrances") or [], cfg.get("connectors") or [], cfg.get("paths") or []
     if cfg.get("footprint"):  # a building outside the AU footprint file (e.g. an OSM way): gpkg, layer buildings, bldg_no
         g["FOOTPRINT"] = Path(cfg["footprint"])
     if cfg.get("wall_widths"):
@@ -263,9 +279,10 @@ def dash_strokes(paths):
                 continue
             o = np.asarray(segs[j][1].coords)
             w = (o[1] - o[0]) / np.linalg.norm(o[1] - o[0])
-            off = abs(np.cross(v, (o.mean(0) - c[0])))
+            w_ = o.mean(0) - c[0]
+            off = abs(v[0] * w_[1] - v[1] * w_[0])
             gap = sg.distance(segs[j][1])
-            if abs(np.cross(v, w)) < 0.05 and off < 0.03 and 0.05 <= gap <= 0.6:
+            if abs(v[0] * w[1] - v[1] * w[0]) < 0.05 and off < 0.03 and 0.05 <= gap <= 0.6:
                 nb += 1
         if nb >= 2:
             out.add(pid)
@@ -633,7 +650,7 @@ def text_labels(texts, leaders, level):
     for t in ids:
         above = sorted([s for s in texts if 0.1 < s["y"] - t["y"] < 1.2 and abs(s["x"] - t["x"]) < 2.0
                         and not ID_RE.match(s["text"]) and not AREA_RE.match(s["text"])
-                        and re.search(r"[A-Z]{2}", s["text"]) and s["text"] not in ("UP", "DOWN")],
+                        and re.search(r"[A-Z]{2}|^A/L$", s["text"]) and s["text"] not in ("UP", "DOWN", "DN")],
                        key=lambda s: s["y"])
         below = [s for s in texts if 0.05 < t["y"] - s["y"] < 0.8 and abs(s["x"] - t["x"]) < 1.5
                  and AREA_RE.match(s["text"])]
@@ -678,6 +695,8 @@ def glyph_blocks(paths):
 
 
 def category(name, rid):
+    if rid in INDOOR_IDS:
+        return "stair" if "STAIR" in (name or "").upper() else "circulation"
     if ROLE == "build" and (re.match(rf"^{re.escape(CODE)}\d+-E", rid or "")  # E = external, before the name
                             or re.search(r"VERANDAH|BALCONY|TERRACE|DECK", name or "")):
         return "outdoor"
@@ -868,6 +887,21 @@ def register(lv):
     F = FIT_LEVEL
     out = {F: ({"rotation_deg": 0.0, "origin": [0.0, 0.0], "dx": 0.0, "dy": 0.0}, [])}
     if len(lv) == 1:
+        return out
+    if LEVEL_SHIFT is not None:  # one drawing frame: translation only
+        seg = lambda d: np.vstack([shapely.get_coordinates(shapely.segmentize(w, 0.25)) for w in d["walls"] if w.length > 0.3])
+        kd = cKDTree(seg(lv[F]))
+        for level in sorted(L for L in lv if L != F):
+            src, t = seg(lv[level]), np.asarray(LEVEL_SHIFT.get(level, [0, 0]), float)
+            before = float(np.median(kd.query(src + t)[0]))
+            for q in np.linspace(0.7, 0.4, 40):
+                d, j = kd.query(src + t)
+                keep = d <= max(np.quantile(d, q), 0.02)
+                t = t + np.median(kd.data[j[keep]] - (src + t)[keep], axis=0)
+            d = kd.query(src + t)[0]
+            print(f"  L{level:02d} -> L{F:02d}: shift {t.round(2).tolist()} m, walls within 5 cm {np.mean(d < 0.05):.0%} (median {np.median(d):.2f} m)")
+            out[level] = ({"rotation_deg": 0.0, "origin": [0.0, 0.0], "dx": float(t[0]), "dy": float(t[1])},
+                          [("all walls (one frame)", before, float(np.median(d)), len(src))])
         return out
     ref = core_points(lv[F])
     lift3 = {c[1]: c[2] for c in lv[F]["cores"] if c[0] == "lift"}
@@ -1379,6 +1413,8 @@ def process_level(level, paths, texts, split_lines=(), door_pts=(), extra_floor=
     for rm in rooms:  # app category and tier (room_partition.room_class); unnamed rooms by their kind
         if rm["name"]:
             rm["app_category"], rm["tier"] = room_class(rm["name"], rm["room_id"])
+            if rm["room_id"] in INDOOR_IDS:
+                rm["app_category"], rm["tier"] = rm["category"], 1
         else:
             rm["app_category"], rm["tier"] = UNNAMED_CLASS.get(rm["category"], ("unnamed", 2))
     pockets = []
@@ -1412,6 +1448,12 @@ def footprint_ref():
 
 
 CONTAIN_MIN, CONTAIN_BUF = 0.95, 2.0  # partial sheets: share of the drawn plan inside the footprint buffered by this (m)
+FIT_PART = None  # config fit_part
+LEVEL_SHIFT = None  # config level_shift
+INDOOR_IDS = set()  # config indoor_ids
+NO_LIFT = False  # config no_lift
+FLOOR_ENTRY = ANCHOR = None  # config floor_entry / anchor
+CFG_ENTRANCES, CFG_CONNECTORS, CFG_PATHS = [], [], []  # config entrances / connectors / paths
 INDOOR_ONLY = False  # config indoor_only (2026-12-15): outdoor spaces of the sheet removed before the fit, not exported
 OUTDOOR_RE = re.compile(r"YARD|DECK|PLAY|VERANDAH|OUTDOOR|COURTYARD")  # indoor_only: named spaces that are outdoor
 INDOOR_EDGE_MIN = 0.5  # indoor_only: an unnamed face is indoor when this share of its boundary runs along named indoor rooms
@@ -1517,14 +1559,18 @@ def contain_fit(plan, ref):
 
 def level_fit(lv, ref):
     """(fit-level -> MGA anchor, residuals): rigid outline fit, or containment of the drawn plan (FIT_MODE containment)."""
+    if ANCHOR:
+        s_ = apply_anchor(lv[FIT_LEVEL]["outline"], ANCHOR)
+        return ANCHOR, {**residuals(s_, ref), "note": "fixed placement (config anchor): the published building's"}
     if FIT_MODE == "containment":
         a3, res = contain_fit(lv[FIT_LEVEL]["outline"] if INDOOR_ONLY else drawn_extent(lv[FIT_LEVEL]), ref)
         return a3, {**res, "note": f"containment ({'indoor part' if INDOOR_ONLY else 'partial sheet'}): {res['inside']:.1%} of the "
                                    f"{'indoor part' if INDOOR_ONLY else 'drawn plan'} inside the footprint "
                                    f"+ {CONTAIN_BUF:g} m (>= {CONTAIN_MIN:.0%}), {res['edge_within_1m']:.1%} of its outline within 1 m of the footprint edge"
                                    + ("" if NORTH_DEG is None else f"; north arrow {NORTH_DEG:+.0f} deg, rotation {a3['rotation_deg']:.1f} deg")}
-    a3 = fit(lv[FIT_LEVEL]["outline"], ref, rot_window=None if NORTH_DEG is None else (-NORTH_DEG, NORTH_TOL))
-    res = residuals(apply_anchor(lv[FIT_LEVEL]["outline"], a3), ref)
+    part = FIT_PART if FIT_PART is not None else lv[FIT_LEVEL]["outline"]
+    a3 = fit(part, ref, rot_window=None if NORTH_DEG is None else (-NORTH_DEG, NORTH_TOL))
+    res = residuals(apply_anchor(part, a3), ref)
     if NORTH_DEG is not None:
         res["note"] = (f"north arrow {NORTH_DEG:+.0f} deg: rotation {a3['rotation_deg']:.1f} deg "
                        + ("within" if rot_diff(a3["rotation_deg"], -NORTH_DEG) <= NORTH_TOL else "OUTSIDE") + f" +-{NORTH_TOL:g} deg")
@@ -1693,7 +1739,8 @@ def build(lv, backgrounds=False):
     ref = max(shapely.get_parts(fp.geometry.iloc[0]), key=lambda g: g.area)
     # fit L03 to the footprint (rigid, scale from the bar), register L02 / L04 to L03 on the cores
     a3, res = level_fit(lv, ref)
-    if ROLE == "build" and res["iou"] < FIT_IOU_MIN and FIT_MODE != "containment":  # sheet outline holds yards / decks: fit the indoor rooms
+    print(f"anchor: {a3}; {({k: v for k, v in res.items() if k != 'note'})}")
+    if ROLE == "build" and res["iou"] < FIT_IOU_MIN and FIT_MODE != "containment" and FIT_PART is None and ANCHOR is None:  # sheet outline holds yards / decks: fit the indoor rooms
         ind = shapely.union_all([r["geometry"].buffer(0.4, join_style="mitre") for r in lv[FIT_LEVEL]["rooms"]
                                  if r["category"] != "outdoor"]).buffer(-0.1, join_style="mitre")
         ind = shapely.Polygon(max(shapely.get_parts(ind), key=lambda g: g.area).exterior)
@@ -1868,6 +1915,10 @@ def build(lv, backgrounds=False):
         print(f"  invented ground entrance {inv['street_m']} m from the street's walk edges; ground walk "
               f"{p_ent.distance(p_core):.1f} m to below {INVENTED['lift_room']}; dropped {len(ext)} sheet doors")
         ext = []
+    if CFG_ENTRANCES:
+        ids_ = {r["room_id"]: i for i, r in enumerate(rooms2)}
+        ext = [{"geometry": to_mga[G](Point(*e["at"])), "kind": "door", "rooms": [e["room"]], "room": ids_[e["room"]], "facade_m": None,
+                "rule": "read from the sheet", "sf_ok": bool(e.get("step_free")), "cfg_access": (e.get("access", "walk"), e.get("note", "read from the sheet"))} for e in CFG_ENTRANCES]
     lv[G]["ext_rooms"] = {e["room"] for e in ext}
     # heights: DEM at the external doors; spread along the footprint outline
     dem = rasterio.open(DEM)
@@ -1881,6 +1932,8 @@ def build(lv, backgrounds=False):
     z_ring = zs([Point(c) for c in shapely.get_coordinates(ring)])
     z_ent = np.array([e["z"] for e in ext], dtype=float)
     z_door = round(float(np.nanmedian(z_ent)), 2) if len(z_ent) else round(float(np.nanmedian(z_ring)), 2)
+    if FLOOR_ENTRY:
+        z_door = next(e["z"] for e in ext if e["rooms"][0] == FLOOR_ENTRY)
     # main L02 floor from the ramp top and the entry flights (K_access.gpkg); fallback the median at the doors
     ramps, flights = read_access()
     acc = {"z_door": z_door, "ramp_tops": [], "flights": [], "ramps": [], "zones": [], "indoor_links": []}
@@ -1917,9 +1970,12 @@ def build(lv, backgrounds=False):
                               "room_b": d["rooms"][q["b"]]["room_id"], "geometry": q["geometry_mga"]})
     # external doors: own node, joined to the room on the inside; access as read from the sheet
     entrances, links = [], []
+    PATH_ENTR = []
     outer = [ln for ln in lv[G]["stairs"] if not ol.buffer(-0.05).contains(ln)]
     for e in ext:
-        if e["rooms"][0] in ENTRY_ACCESS:
+        if e.get("cfg_access"):
+            e["access"], e["access_note"] = e["cfg_access"]
+        elif e["rooms"][0] in ENTRY_ACCESS:
             e["access"], e["access_note"] = ENTRY_ACCESS[e["rooms"][0]]
         elif ROLE == "build" and any(to_mga[G](ln).distance(e["geometry"]) <= STEPS_NEAR_M for ln in outer):
             e["access"], e["access_note"] = "steps", f"stair line work within {STEPS_NEAR_M:g} m outside the outline"
@@ -1965,6 +2021,30 @@ def build(lv, backgrounds=False):
         missing = [r for r in want if r not in DECK_LOG["doors"]]
         if missing:
             print(f"  deck path: no deck door found for {', '.join(missing)}")
+    seen_ = {}  # paths meeting at a listed point share its node
+    for cp in CFG_PATHS:
+        Lp = int(cp.get("level", G))
+        pts = [to_mga[Lp](Point(*q)) for q in cp["pts"]]
+        ns = []
+        for q in pts:
+            k_ = (Lp, round(q.x, 2), round(q.y, 2))
+            if k_ not in seen_:
+                seen_[k_] = g.node(q, Lp)
+            ns.append(seen_[k_])
+        for a, b, pa, pb in zip(ns, ns[1:], pts, pts[1:]):
+            g.edge(a, b, pa.distance(pb) / WALK_SPEED, cp.get("kind", "walk_approx"))
+        for rid, j in cp["joins"].items():
+            i = next(i for i, r in enumerate(lv[Lp]["rooms"]) if r["room_id"] == rid)
+            anchors[(Lp, i)].append((ns[int(j)], pts[int(j)]))
+        PATH_ENTR.extend((ns[int(j)], pts[int(j)], cp) for j in ([cp["entrance"]] if cp.get("entrance") is not None else []))
+        print(f"  path {cp.get('note', '')}: {LineString(pts).length:.1f} m, joins {', '.join(cp['joins'])}")
+    for n, pt, cp in PATH_ENTR:
+        z = round(float(zs([pt])[0]), 2)
+        ext.append({"geometry": pt, "kind": "door", "rooms": [next(iter(cp["joins"]))], "room": None, "facade_m": None, "node": n,
+                    "access": "walk", "access_note": cp.get("note", "path read from the sheet"), "z": z, "z_range": (z, z),
+                    "rule": "approximate (path read from the sheet)", "sf_ok": True})
+        entrances.append(n)
+        door_rows.append({"level": G, "kind": "entrance", "room_a": ext[-1]["rooms"][0], "room_b": "", "geometry": pt})
     # connectors: lifts by name, stairs matched level to level by position (< 3 m, registered frame)
     stops = {}
     for L in sorted(lv):
@@ -1982,6 +2062,18 @@ def build(lv, backgrounds=False):
             n = g.node(pm, L)
             anchors[(L, i)].append((n, pm))
             stops.setdefault(cid, []).append((L, n, pm, kind))
+    for ci, cc in enumerate(CFG_CONNECTORS):  # flights read from the sheets; a listed stop replaces the detected one there
+        st = []
+        for L, x, y in cc["stops"]:
+            L = int(L)
+            pm = to_mga[L](Point(x, y))
+            i = min(range(len(lv[L]["rooms"])), key=lambda i: (lv[L]["rooms"][i]["geometry_mga"].distance(pm), lv[L]["rooms"][i]["area_m2"]))
+            n = g.node(pm, L)
+            anchors[(L, i)].append((n, pm))
+            st.append((L, n, pm, cc["kind"]))
+        stops[f"{cc['kind']}_c{ci + 1}"] = st
+        for cid in [c for c, o in stops.items() if len(o) == 1 and not c.endswith(f"_c{ci + 1}") and any(o[0][0] == q[0] and o[0][2].distance(q[2]) < 3.0 for q in st)]:
+            del stops[cid]
     # a stair labelled on one level only: its other end by position on the level above / below (stair line
     # work >= MIN_STEPS lines within 2 m of the registered point; no label there)
     for cid, st in list(stops.items()):
@@ -2089,7 +2181,7 @@ def build(lv, backgrounds=False):
                                                              if r["category"] == "steps" or "RAMP" in (r["name"] or "").upper()]
         for e in ext:
             dz = e["z"] - node_z[e["node"]]
-            if e["access"] != "steps" and abs(dz) > ENTRY_DZ_M and not any(h.distance(e["geometry"]) <= ENTRY_ACCESS_NEAR_M for h in near_acc):
+            if e["access"] != "steps" and not e.get("sf_ok") and abs(dz) > ENTRY_DZ_M and not any(h.distance(e["geometry"]) <= ENTRY_ACCESS_NEAR_M for h in near_acc):
                 e["sf_excluded"] = True
                 e["access_note"] += f"; DEM {dz:+.2f} m from the floor, no ramp / steps within {ENTRY_ACCESS_NEAR_M:g} m: not step-free"
                 print(f"  entrance {e['rooms'][0]}: DEM {dz:+.2f} m from the floor, no ramp / steps drawn: excluded from step-free")
@@ -2363,7 +2455,7 @@ def targets_qa(lv, stops, centres, comp, comp_sf, ent_c, ent_sf, overlaps):
             n = centres.get(r["room_id"])
             if n is None or comp[n] not in ent_c:
                 why.append("not reachable")
-            elif comp_sf[n] not in ent_sf and r["category"] != "steps" and not (ROLE == "build" and (
+            elif comp_sf[n] not in ent_sf and not (NO_LIFT and L != GROUND) and r["category"] != "steps" and not (ROLE == "build" and (
                     r["category"] in ("stair", "steps") or k in landings)):  # steps / stairs / landings: never step-free
                 why.append("not step-free")
             if why:

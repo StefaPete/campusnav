@@ -135,6 +135,10 @@ def snap_neighbours(polys: list, tol: float):
 # (pattern on the upper-case room name, category, tier); first match wins. Categories = js/app.js
 # CATEGORY_COLOURS keys. Tier 1: students use or are sent there; tier 2: staff-only / service.
 ROOM_CLASSES = [
+    (r"\bPRAYER\b", "amenity", 1),  # before MALE / FEMALE
+    (r"\bCASE STUDY\b", "teaching", 1),  # before STUDY
+    (r"\bPOST ?GRADS?\b", "office", 1),
+    (r"\bSERVICES? ACCESS\b", "services", 2),  # before the accessible toilet's ACCESS
     (r"\bLIFT\b", "lift", 1), (r"\bSTAIR", "stair", 1),
     (r"\b(WC|TOILET|AMENIT|ACCESSIBLE|ACCESS$|ACC\.?\s*WC|UNISEX|MALE|FEMALE|SHOWER|CHANGE ROOM|PARENT)", "toilet", 1),
     (r"\b(CORRIDOR|FOYER|ENTRY|ENTRANCE|LOBBY|WALKWAY|ATRIUM|CIRC|PASSAGE|AIRLOCK|A/L$|VESTIBULE|RAMP|REFUGE)",

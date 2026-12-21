@@ -5,7 +5,10 @@ scale bar (pt_per_m). Curves are sampled; each path keeps its layer (optional co
 stroke colour / width, fill and whether it is a door-swing candidate (quarter-circle Bezier)."""
 from pathlib import Path
 
-import fitz
+try:
+    import pymupdf as fitz
+except ImportError:  # older PyMuPDF
+    import fitz
 import numpy as np
 import shapely
 from shapely.geometry import LineString

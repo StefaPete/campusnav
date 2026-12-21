@@ -144,7 +144,6 @@ PINNED_LEVELS = {
     "AU": {lv: "4727cd3" for lv in (0, 1, 2, 3)},
     "BE": {lv: "be7b61f" for lv in (1,)},
     "BH": {lv: "a586883" for lv in (1, 2, 3, 4, 5, 6)},
-    "CC": {lv: "dbf238a" for lv in (1,)},
     "CS": {lv: "4727cd3" for lv in (2, 3, 4, 5, 6)},
     "DB": {lv: "735711f" for lv in (3, 4, 5, 6, 7, 8)},
     "DP": {lv: "602344e" for lv in (1, 2)},  # plan build (indoor_web.py)

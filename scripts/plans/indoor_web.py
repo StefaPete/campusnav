@@ -24,6 +24,9 @@ OUT = ROOT / "data" / "campus" / "CITY_WEST" / "indoor"
 BUILDINGS = [("K", "kaurna", "Kaurna Building"), ("DP", "DP", "David Pank Building"),
              ("L", "L", "Liverpool Street Studios"), ("LB", "LB", "Lewis O'Brien Building"),
              ("JS", "JS", "Jeffrey Smart Building"), ("S", "S", "Sports Science Hub")]
+# round 10 (2026-12-22): plan builds that replaced the preprocessed models; exported in place of their entry, or after all others
+EXTRA = [("CC", "CC", "Child Care Centre"), ("GK", "GK", "Sir George Kingston"), ("H", "H", "Hawke Building"),
+         ("HC", "HC", "Health and Medical Clinic"), ("HH", "HH", "Sir Hans Heysen"), ("N", "N", "Building N")]
 ROUND = 7
 
 
@@ -109,6 +112,8 @@ def export(code, folder, name):
     (OUT / f"{code}_rooms.geojson").write_text(json.dumps(geojson(rooms, ["room_id", "level", "name", "category", "tier"]),
                                                           separators=(",", ":")))
     cfg = src / "config.yaml"
+    if cfg.exists() and "approximate: true" in cfg.read_text(encoding="utf-8"):  # placement or access read with doubt (popup note)
+        entry["approximate"] = True
     if cfg.exists() and "hatch_void: true" in cfg.read_text(encoding="utf-8"):
         walls, cut = hatch_void(walls)
         print(f"{code}: hatched block cut out of the walls ({cut} m2, rendered as a void)")
@@ -155,7 +160,16 @@ def main():
         else:
             entries.append(export(code, folder, name))
         keep |= {entries[-1][k] for k in ("graph", "rooms", "walls", "overlay") if k in entries[-1]}
-    for b in models:
+    extra = {c: (c, f, n) for c, f, n in EXTRA}
+    listed = {b.get("code") for b in models}
+    for b in models + [{"code": c} for c in extra if c not in listed]:
+        c = b["code"]
+        pinned = "levels" in b and {int(l["level"]) for l in b["levels"]} <= set(PINNED_LEVELS.get(c, {}))
+        if c in extra and not pinned:
+            if (PLANS / extra[c][1] / f"{c}_plan.gpkg").exists():
+                b = export(*extra[c])
+            elif "levels" not in b:  # not built on this computer and not published
+                continue
         entries.append(b)
         keep |= {b[k] for k in ("graph", "rooms", "walls", "overlay") if k in b}
     index = {"note": "plan-derived (Building Records PDFs), schematic: location and topology, not survey",

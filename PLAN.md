@@ -1767,3 +1767,24 @@ pins every published level of every City West indoor building to the last commit
 only when it is removed from PINNED_LEVELS (unpinned) explicitly. indoor_web.py (plan builds) keeps a pinned building's files and
 entry, and now keeps every building outside its own list (it kept topology_src "models" only and would have dropped SA and CC);
 with everything pinned its run leaves data/campus/CITY_WEST/indoor byte-identical.
+
+Round 10 (2026-12-22): GK, H, HC, HH, N and the north block of CC built from their plan sheets (build_building.py + indoor_web.py EXTRA), not
+from the preprocessed models. Causes found: GK was fitted 179 deg round (its lift, stairs and Way Lee links face north on the sheet;
+the "overhang on DB" was the flipped balcony); HH's footprint is the 31 x 16 m block east of CS (OSM way/768007030; the AU record holds
+both); HC is two AU parts (clinic 784 m2 + gym wing 298 m2, together 1,248 m2 with the gap closed; the sheet outline is 1,238 m2); N is
+the AU:N record east of the ER strip (L02 outline IoU 0.94); H's L02 sheet has two inset drawings that broke its outline.
+New config keys (build_building / kaurna_slice1 docstrings and comments): fit_part, level_shift (one drawing frame: translation only),
+clip, floor, erase / erase_fine, walls, dividers, indoor_ids, entrances, connectors, paths, floor_entry, anchor, no_lift, approximate.
+| code | levels | fit | (a) | (b) | (c) | (d) | rooms searchable |
+|---|---|---|---|---|---|---|---|
+| GK | L2-L5 | north arrow, enclosed block | all | 96-100 % | all | 98.4-98.7 % | 79 |
+| H | L2-L6 | IoU 0.96, median 0.19 m | all | 100 % | all | 97.4-99.4 % | 136 |
+| HC | L1 | plan rectangle centred on the two AU parts (IoU 0.93 with their hull), +-1.5 m: approximate | all | 100 % | all | 98.5 % | 55 |
+| HH | L2-L5 | OSM block | all | 100 % | standard | 98.9-99.4 % | 33 |
+| N | L1-L2 | IoU 0.94, median 0.10 m; rear ramp path approximate | all | 100 % | standard | 96-98 % | 16 |
+| CC | L1 | placement unchanged (anchor); north block CC1-16..23 and CC1-11 joined by approximate deck paths | all | 100 % | all | 97.5 % | 36 |
+HH and N: the sheets draw no lift (no_lift): step-free on the entrance level only; HH's upper floors have bridges to BH (not linked).
+Not exported: roof / plant sheets GK L6, H L7, HH L6, HC L2. H3-16U is the upper seating of the auditorium H2-16 (id not on the sheet).
+App: two modelled buildings on one footprint record (N / ER; CS / HH in the full data) each get their own lowest floor outline
+(js/app.js markIndoor), so both keep label, popup and Enter building. room_class: PRAYER, CASE STUDY, POST GRADS, SERVICE ACCESS.
+CC removed from PINNED_LEVELS and re-exported. Test: tests/indoor_round10.test.mjs (every room routed, orientation, lifts).

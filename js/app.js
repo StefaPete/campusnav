@@ -503,8 +503,21 @@ function outlineData(list) {
 // concave building whose bbox centre lies outside it still finds its footprint)
 function markIndoor(fc, ind) {
   const f = fc.features.find((x) => x.properties.bldg_uid === ind.id) ?? bestFootprint(fc, lowest(ind).outline);
-  if (f) Object.assign(f.properties, { has_indoor: ind.code, indoor_name: ind.name ?? ind.code, indoor_range: levelRange(ind) });
+  if (!f) return;
+  const mark = { has_indoor: ind.code, indoor_name: ind.name ?? ind.code, indoor_range: levelRange(ind) };
+  // one footprint record for two modelled buildings (N and ER; full data: CS and HH, the same geometry twice): each gets its
+  // own lowest floor outline, so both keep their label, popup and Enter building
+  const same = (x) => x !== f && x.properties.has_indoor && JSON.stringify(x.geometry) === JSON.stringify(f.geometry);
+  const other = f.properties.has_indoor && f.properties.has_indoor !== ind.code ? f : fc.features.find(same);
+  if (other) {
+    const o = state.indoors?.find((i) => i.code === other.properties.has_indoor) ?? marked.get(other.properties.has_indoor);
+    if (o) other.geometry = lowest(o).outline;
+  }
+  marked.set(ind.code, ind);
+  if (other === f) fc.features.push({ ...f, id: undefined, properties: { ...f.properties, bldg_uid: ind.id, ...mark }, geometry: lowest(ind).outline });
+  else { Object.assign(f.properties, mark); if (other) f.geometry = lowest(ind).outline; }
 }
+const marked = new Map(); // code -> building already on a footprint
 const lowest = (ind) => ind.outlines.reduce((a, b) => (a.level < b.level ? a : b));
 function bbox(g) {
   const pts = (g.type === 'Polygon' ? [g.coordinates] : g.coordinates).flatMap((p) => p[0]);
