@@ -88,6 +88,33 @@ export function occluders(cam, points, buildings) {
   return hit;
 }
 
+// ---------- the view corridor of an entered building ----------
+// Convex ground area to keep free of tall buildings: from the viewer (as wide as the target there, so that buildings close to the
+// viewpoint count) over the target with at least `side` m on both sides to `behind` m past it, widening with the perspective.
+export function corridor(cam, target, { side, behind }) {
+  const [cx, cy] = cam.pos, n = target.length;
+  const mx = target.reduce((s, p) => s + p[0], 0) / n - cx, my = target.reduce((s, p) => s + p[1], 0) / n - cy, d = Math.hypot(mx, my);
+  if (d < 1) return hull(target.flatMap(([x, y]) => [[x - side, y - side], [x + side, y - side], [x + side, y + side], [x - side, y + side]])); // from above
+  const ux = mx / d, uy = my / d, across = ([x, y]) => (x - cx) * -uy + (y - cy) * ux;
+  const lo = Math.min(...target.map(across)) - side, hi = Math.max(...target.map(across)) + side, out = [];
+  for (const w of [lo, hi]) out.push([cx - uy * w, cy + ux * w]);
+  for (const [x, y] of target) for (const s of [-side, side]) {
+    const px = x - uy * s, py = y + ux * s, l = Math.hypot(px - cx, py - cy) || 1, k = 1 + behind / l;
+    out.push([px, py], [cx + (px - cx) * k, cy + (py - cy) * k]);
+  }
+  return hull(out);
+}
+// ids of the buildings whose footprint touches the convex area
+export function buildingsIn(area, buildings) {
+  const hit = new Set(), ring = [...area, area[0]], box = boundsOf([area]);
+  for (const b of buildings) for (const { rings, box: q } of b.parts) {
+    if (q[0] > box[2] || q[2] < box[0] || q[1] > box[3] || q[3] < box[1]) continue;
+    if (rings[0].some(([x, y]) => inside([ring], x, y)) || area.some(([x, y]) => inside(rings, x, y))
+      || area.some((p, i) => crosses(rings, ...p, ...area[(i + 1) % area.length]))) { hit.add(b.id); break; }
+  }
+  return hit;
+}
+
 // ---------- building labels over the shown floors ----------
 // screen position [px, py] of a point, null behind the camera; shift: how far the view centre is from the container's middle
 export function toScreen(cam, [x, y, z], { width, height, shift = [0, 0] }) {

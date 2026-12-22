@@ -1888,3 +1888,12 @@ the floors); label anchors are now one point per building (source campus-bldg-pt
 The other floors' faint walls (walls-3d-other) are drawn last: drawn before the selected floor they cut holes into it (depth test).
 Pixel check over 6 buildings x 6 directions: room points not shown clearly 141 -> 2 of 918 (former release -> this one); names over
 room points 100 -> 0 of 908. 2D is unchanged.
+
+## Round 15 (2026-12-23): 3D view, a wide clear corridor around the entered building
+
+Round 14 only flattened buildings that a line of sight passes through; low neighbours (N), buildings behind (DP) and close to the
+viewer stayed extruded and crowded the floors. Now, with a building entered (z >= 17.5), every other building whose footprint touches the
+view corridor is flat, whatever its height: from the viewer (as wide as the target there), over the entered building with at least 20 m on both
+sides, to 100 m behind it, widening with the perspective (js/occlude.js corridor, buildingsIn; `CORRIDOR` in js/app.js sets both
+distances). Each entered building has its own corridor. Routes keep the round 14 rule (only buildings that hide part of the line), so a
+long route does not flatten the whole campus.

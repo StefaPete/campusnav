@@ -1099,7 +1099,7 @@ try {
     const lv2 = await ent();
     check('old ?level= links: with a room -> its building at that floor (K L4); without one -> ignored (nothing entered)',
       lv1.entered === 'K:L4' && lv2.entered === '', JSON.stringify([lv1.entered, lv2.entered]));
-    // 2026-12-22 3D: buildings between the viewer and the entered floors are flat, the others extruded; it follows the view; names of
+    // 2026-12-22 3D, round 15: buildings in the view corridor (in front, beside, behind) are flat, the others extruded; it follows the view; names of
     // other buildings over the floors are hidden; all back when the building is left or in 2D
     await open('?campus=CITY_WEST&enter=BH:L4');
     await waitFor('campusnav.state.entered.length > 0', 8000).catch(() => {});
@@ -1116,11 +1116,12 @@ try {
           drawn: flat.some((p) => fl.has(p.occ_id)), hid: hid.map((p) => p.has_indoor ?? '').filter(Boolean), noneLab: hid.every((p) => !labs.has(p.occ_id)), labs: labs.size,
           rooms: xy.length }; })()`);
     };
-    const oN = await occAt(-20), oS = await occAt(160);
+    const oN = await occAt(-20), oS = await occAt(197), oW = await occAt(85);
     await shot('occluders_3d');
-    check('3D, BH entered: buildings in the way flat (HH from the south, not from the north), the others extruded; names over the floors hidden, others kept',
-      oN.flat.includes('HH') && !oS.flat.includes('HH') && !oN.flat.includes('BH') && oN.up > 5 && oS.up > 5 && oN.noneUp && oS.noneUp && oN.drawn
-      && oN.hid.includes('Y') && oN.noneLab && oS.noneLab && oN.labs > 0, JSON.stringify({ oN, oS }));
+    const all = (o, ...c) => c.every((x) => o.flat.includes(x)), noBH = [oN, oS, oW].every((o) => !o.flat.includes('BH') && o.noneUp && o.noneLab && o.up > 0);
+    check('3D, BH entered: every building in the view corridor is flat, in front and behind (N, Y, HH, H, CS seen from north and south; DP in front from the south, but further than 100 m behind from the north), others extruded; names over the floors hidden, others kept',
+      all(oN, 'HH', 'N', 'Y', 'H', 'CS', 'DP') && all(oS, 'HH', 'N', 'Y', 'H', 'CS') && !oS.flat.includes('DP') && !oW.flat.includes('DP') && noBH && oN.drawn && oN.hid.includes('Y') && oN.labs > 0,
+      JSON.stringify({ oN, oS, oW }));
     check('3D: the other floors\' faint walls are drawn after the selected floor (they do not cut holes into it)', await ev(`(() => {
       const o = campusnav.map.getStyle().layers.map((l) => l.id); return o.indexOf('walls-3d-other') > Math.max(o.indexOf('rooms-3d'), o.indexOf('route-3d')); })()`));
     await occAt(-20);

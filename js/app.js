@@ -13,7 +13,7 @@ import { basemapStyle, contourLayers, HILLSHADE_EXAGGERATION } from './basemap.j
 import { bboxCentre, createLimits, startCampus } from './limits.js';
 import { cutLine, edgeLine, loadGraph, route } from './router.js';
 import { combineIndoor, loadIndoor, loadMerged, outdoorGraph, snap, snapFootprint } from './outdoor.js';
-import { anchorIn, boxHitsHull, cameraOf, gridIn, hull, labelSize, localFrame, occluders, prepareBuildings, toScreen } from './occlude.js';
+import { anchorIn, boxHitsHull, buildingsIn, cameraOf, corridor, gridIn, hull, labelSize, localFrame, occluders, prepareBuildings, toScreen } from './occlude.js';
 import { PROFILE_KINDS, profileData, renderProfile } from './profile.js';
 import { search, findRoom } from './search.js';
 
@@ -617,8 +617,10 @@ function applyLevel() {
 }
 
 // ---------- 3D: buildings in the way are drawn flat (2026-12-22) ----------
-// While floors are shown (a building entered, building view) or a route is drawn, every building that hides part of them from the
-// current viewpoint loses its extrusion (campus-bldg-occ: flat footprint) and gets it back when the view turns; the others stay 3D.
+// While floors are shown (a building entered, building view), every other building in the view corridor (from the viewer over the
+// entered building to CORRIDOR.behind m past it) loses its extrusion (campus-bldg-occ: flat footprint) and gets it back when the
+// view turns; for a route, the buildings that hide part of it. The others stay 3D.
+const CORRIDOR = { side: 20, behind: 100 }; // m: kept free on both sides of the entered building / behind it (round 15)
 const OCC_EVERY_MS = 120, OCC_HOLD_MS = 400; // recomputed while moving; a building stays flat this long after it last was in the way
 const occ = { ids: [], seen: new Map(), last: 0, timer: 0, data: null, toLocal: null, bldgs: [], grids: new Map(), hidden: [], anchors: [] };
 const bldgHeight = (p) => Math.max(MIN_EXTRUDE_M, p.extrude_m ?? p.height_m ?? (p.floors ?? DEFAULT_FLOORS) * STOREY_M);
@@ -699,6 +701,11 @@ function updateOccluders() {
     // the entered buildings themselves have no extrusion in the building view
     hits = occluders(cam, pts, near ? occ.bldgs.filter((b) => !enteredCodes().includes(occ.data.features[b.id].properties.has_indoor)) : occ.bldgs);
     hidden = labelsOverFloors(cam, { width, height, shift: [mid.x - width / 2, mid.y - height / 2] });
+    if (near) for (const { ind } of state.entered) {
+      const area = corridor(cam, ind.outlines.flatMap((o) => (o.outline.type === 'Polygon' ? [o.outline.coordinates] : o.outline.coordinates))
+        .flatMap((p) => p[0].map(occ.toLocal)), CORRIDOR);
+      for (const i of buildingsIn(area, occ.bldgs)) if (!enteredCodes().includes(occ.data.features[i].properties.has_indoor)) hits.add(i);
+    }
     for (const i of hits) occ.seen.set(i, now);
     for (const [i, t] of occ.seen) if (now - t > OCC_HOLD_MS) occ.seen.delete(i);
     if (occ.seen.size > hits.size) occ.timer = setTimeout(updateOccluders, OCC_HOLD_MS); // give the others back when the view rests

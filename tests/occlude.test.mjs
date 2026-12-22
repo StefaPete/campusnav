@@ -1,7 +1,7 @@
 // 3D view: which buildings stand between the viewer and the shown floors / route (js/occlude.js)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { boxHitsHull, cameraOf, gridIn, hull, inView, labelSize, localFrame, occluders, prepareBuildings, toScreen } from '../js/occlude.js';
+import { boxHitsHull, buildingsIn, cameraOf, corridor, gridIn, hull, inView, labelSize, localFrame, occluders, prepareBuildings, toScreen } from '../js/occlude.js';
 
 const O = [138.59, -34.92], loc = localFrame(O), KX = 111320 * Math.cos((O[1] * Math.PI) / 180);
 const box = (id, x, y, w, d, h) => ({ properties: { occ_id: id, h }, geometry: { type: 'Polygon', coordinates: [
@@ -47,4 +47,16 @@ test('labels: a box over, beside and just touching the hull of the floors; long 
   assert.ok(!boxHitsHull([80, 80, 100, 100], hull([[0, 0], [100, 0], [0, 100]]))); // inside the bbox, outside the hull
   const one = labelSize([['Kaurna', 1]], 14), two = labelSize([['Catherine Helen Spence', 1]], 14);
   assert.ok(two[1] > one[1] && two[0] <= 9 * 14 + 1);
+});
+
+// round 15: the corridor from the viewer over the target and on behind it, whatever the buildings' heights
+test('corridor: in front (low ones and close to the viewer too), beside within the margin and behind; not far beside, not far behind', () => {
+  const T = [[-10, -10], [10, -10], [10, 10], [-10, 10]], opt = { side: 30, behind: 180 };
+  const f = [box(0, -5, -30, 10, 8, 3), box(1, 30, -90, 10, 10, 9), box(2, -5, 120, 10, 10, 9), box(3, 90, 0, 10, 10, 9), box(4, -5, 230, 10, 10, 30), box(5, 20, -120, 10, 10, 6)];
+  const b = prepareBuildings(f, (p) => p.h, loc);
+  const at = (bearing, pitch) => [...buildingsIn(corridor(cam(bearing, pitch), T, opt), b)].sort();
+  assert.ok(cam(0, 60).pos[1] < -120);
+  assert.deepEqual(at(0, 60), [0, 1, 2, 5]); // looking north
+  assert.deepEqual(at(270, 60), [0, 3]); // looking west: 3 is in front, 0 within the margin; 1, 2 and 5 are beside
+  assert.deepEqual(at(0, 0), [0]); // from straight above: only what is next to it
 });
