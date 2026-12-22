@@ -142,7 +142,8 @@ export function mergeIndoor(outdoor, indoor, overlay = null) {
 // Phase 3a slice 2b: the indoor graphs of several buildings of one campus as one graph for mergeIndoor: each
 // building's nodes and edges after the previous ones (the first keeps its indices), node references offset
 // (rooms, entrances, entrance links, overlay indoor links); overlays concatenated. parts: [{graph, overlay}].
-// Bridges (part.bridges: [{node, to, to_node, length_m}], to = the other part's code) join two buildings on one floor.
+// Bridges (part.bridges: [{node, to, to_node, length_m, kind?}], to = the other part's code) join two buildings on one floor;
+// kind 'ramp' (round 13: floors that differ) becomes a 'ramp' edge, step-free like a bridge.
 export function combineIndoor(parts) {
   if (parts.length === 1) return parts[0];
   const first = new Map(); // code -> first node
@@ -176,7 +177,7 @@ export function combineIndoor(parts) {
     for (const x of bridges ?? []) {
       if (!first.has(x.to)) continue; // the other building's file did not load
       const sec = Math.round((x.length_m / b.walk_speed) * 100) / 100;
-      g.edges.push([x.node + first.get(code ?? b.building), x.to_node + first.get(x.to), sec, sec, 'bridge']);
+      g.edges.push([x.node + first.get(code ?? b.building), x.to_node + first.get(x.to), sec, sec, x.kind ?? 'bridge']);
       g.edge_rooms.push(null);
     }
   }

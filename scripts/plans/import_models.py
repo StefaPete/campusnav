@@ -163,7 +163,6 @@ PINNED_LEVELS = {
     "L": {lv: "7d7c4f4" for lv in (1,)},  # plan build (indoor_web.py)
     "LB": {lv: "602344e" for lv in (1, 2)},  # plan build (indoor_web.py)
     "PH": {lv: "95a01ca" for lv in (0, 1, 2)},
-    "RR": {lv: "ffaf02b" for lv in (2, 5, 6)},
     "S": {lv: "a34a5c7" for lv in (2,)},  # plan build (indoor_web.py)
     "SA": {lv: "3b5c414" for lv in (8,)},
     "WL": {lv: "ffaf02b" for lv in (1, 2, 3, 4, 5)},

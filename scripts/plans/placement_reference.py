@@ -18,7 +18,7 @@ SHEETS = {"K": (200, 90), "DP": (200, -90), "L": (200, 0), "LB": (200, 90), "JS"
           "SA": (250, -90), "CC": (200, 0), "GK": (200, 0), "H": (200, 90), "HC": (200, 0), "HH": (200, 0), "N": (150, 0), "LS": (150, 0),
           "DB": (200, 0), "Y": (250, 0), "EH": (200, 0), "AU": (200, 90), "HB": (300, 0), "PH": (250, 0), "BH": (300, 0), "BE": (200, 0),
           "CS": (200, 0), "RR": (200, 0), "WL": (200, 0), "EM": (200, 0), "7B": (150, 0)}
-PLAN = {"K", "DP", "L", "LB", "JS", "S", "ER", "SA", "CC", "GK", "H", "HC", "HH", "N", "LS"}  # own lists: metres at the sheet's scale
+PLAN = {"K", "DP", "L", "LB", "JS", "S", "ER", "SA", "CC", "GK", "H", "HC", "HH", "N", "LS", "RR"}  # own lists: metres at the sheet's scale (RR: round 13)
 MODELS = ROOT / "data" / "building_models_json" / "CW"  # model lists: metres as if 1:200
 
 

@@ -1845,3 +1845,33 @@ and EM / RR models stand 3-7 m apart sideways. Guard: `tests/placement.test.mjs`
 
 Rebuild only the buildings that change (`correct_placement.py WL EM`, then `bridges.py`): a full `correct_placement.py` run
 redraws the Y L3 outline in index.json slightly differently from the published one (pinned; graph and rooms are identical).
+
+## Round 13 (2026-12-22): RR from its sheets, Kaurna L5, Hawke at BH's storeys, the last City West links
+
+Your calls (2026-12-22): RR rebuilt from A705PL02-05 (replaces the model's L2 / L5 rooms, drops its L6 roof level); Kaurna L5
+built from A718PL05 with L2-L4 unchanged; Hawke's storeys as BH's (all floors +1.76 m, `correct_placement.py` heights only,
+`join: False`): L5 47.94 m = BH L5; ramps where the data's floors differ.
+
+- RR: `build_building.py RR` (gis/plans/RR/config.yaml: clip to RR, its balcony and stair E01; floor rings for the balcony and
+  the open L2 edges; labels read from the sheets; no lift; new key `z_ground: 38.37` holds the published L2, so EM and GK stay
+  level with it). Gates (a)-(d) met on L2-L5; 38 search entries; 2 entrances (the colonnade's openings north and west, data_check
+  guard 5 -> 2). L3-L5 are step-free only over the EM bridges.
+- Kaurna L5: `kaurna_slice1.py` SHEETS + L05 (text as outlines: K_L05_labels.csv read from the sheet; floor ring K_FLOOR for the
+  open glazing / exhibition edge). Gates met, 26 searchable tier-1 rooms, lifts and stairs 50-52 to L5. `indoor_web.py`
+  `add_levels`: a pinned building whose plan build has a new level keeps its published files and gets the new level added; K's
+  L2-L4 rooms, walls, nodes, edges and overlay are byte-identical to 7d7c4f4 (the current engine would redraw them).
+- Links (`bridges.py`, 21 in all; new door spec: points read from the sheets, kind "ramp"):
+
+| link | levels | sheets | in the data |
+|---|---|---|---|
+| EM - RR | L3, L4, L5 (EMn-E01) | A702PL03-05, A705PL03-05 | 11.0-11.7 m, level |
+| RR - GK | L4, L5 (RRn-E03) | A705PL04-05, A706PL04-05 (LINK east of the balcony) | 12.6-12.7 m, level |
+| Hawke - BH | L5 (H5-E02) | A720PL05, A704PL05 | 9.9 m, level; plus a 10 m walk across Hawke's court H5-E01 (not in the data) from corridor H5-03 |
+| RR - Hawke | L5 (ramp on the RR balcony, unnumbered: RR5-RAMP) | A705PL05, A720PL05 | ramp 18.4 m, down 1.83 m (1:10) |
+| Hawke - Kaurna | L5 (H5-E03) | A720PL05, A718PL05 | ramp 18.5 m, up 1.17 m (1:16), across the court |
+
+The sheets draw RR - Hawke going up to Hawke; with RR held at its published height it goes down 1.83 m in the data (your call:
+data heights). Ramp links are 'ramp' edges (js/outdoor.js), step-free; the step reads "Take the ramp up / down to <building>
+(L5, about N m)" (js/app.js, the ramp step and its run's building). RR's outline overlaps Hawke's west edge by 11-17 m2 per
+level (the old RR model's L5 overlapped by 15 m2). Guards: placement.test.mjs (21 links; ramps carry rise_m, < 2.5 m, <= 1:8;
+RR's reference from its own labels now), tests/indoor_round13.test.mjs; UI check expects K L2-L5.

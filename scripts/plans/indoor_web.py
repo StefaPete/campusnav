@@ -27,7 +27,7 @@ BUILDINGS = [("K", "kaurna", "Kaurna Building"), ("DP", "DP", "David Pank Buildi
 # round 10 (2026-12-22): plan builds that replaced the preprocessed models; exported in place of their entry, or after all others
 EXTRA = [("CC", "CC", "Child Care Centre"), ("GK", "GK", "Sir George Kingston"), ("H", "H", "Hawke Building"),
          ("HC", "HC", "Health and Medical Clinic"), ("HH", "HH", "Sir Hans Heysen"), ("LS", "LS", "60 Light Square"),
-         ("N", "N", "Building N")]
+         ("N", "N", "Building N"), ("RR", "RR", "Rowland Rees")]
 ROUND = 7
 
 
@@ -41,7 +41,11 @@ def app_category(row):
 
 def geojson(gdf, props):
     gdf = gdf.to_crs(4326)
-    gdf["geometry"] = shapely.set_precision(gdf.geometry.values, 10 ** -ROUND)
+    g = gdf.geometry.values.copy()
+    bad = ~shapely.is_valid(g)  # round 13: an invalid wall (RR) made set_precision fail; valid geometries untouched
+    g[bad] = [shapely.union_all([q for q in shapely.get_parts(v) if q.geom_type in ("Polygon", "MultiPolygon")])
+              for v in shapely.make_valid(g[bad])]  # its polygons only (no collection)
+    gdf["geometry"] = shapely.set_precision(g, 10 ** -ROUND)
     return json.loads(gdf[props + ["geometry"]].to_json(drop_id=True))
 
 
@@ -142,6 +146,44 @@ def hatch_void(walls, cell=4.0, density=0.3, min_area=300.0):
     return walls[~walls.geometry.is_empty], round(block.area, 1)
 
 
+def add_levels(was, pub, entry, kept):
+    """round 13 (2026-12-22): a pinned building whose plan build has a new level (Kaurna L5). The published files stay as they
+    are (pub: their text, read before the export; pinned levels unchanged); the new levels' nodes and edges, rooms, walls, search entries and outlines are added to them.
+    Their connectors join the pinned nodes at the same position (exact match, else KeyError), the published overlay is kept."""
+    load = lambda f: json.loads((OUT / f).read_text())
+    g0, g1 = json.loads(pub["graph"]), load(entry["graph"])
+    pos = {tuple(n): i for i, n in enumerate(g0["nodes"])}
+    m = {}
+    for i, n in enumerate(g1["nodes"]):
+        if int(n[2]) not in kept:
+            m[i] = len(g0["nodes"])
+            g0["nodes"].append(n)
+    for e, r in zip(g1["edges"], g1["edge_rooms"]):
+        if e[0] in m or e[1] in m:
+            g0["edges"].append([*(m[x] if x in m else pos[tuple(g1["nodes"][x])] for x in e[:2]), *e[2:]])
+            g0["edge_rooms"].append(r)
+    g0["levels"] += [lv for lv in g1["levels"] if lv["level"] not in kept]
+    g0["connectors"].update({k: v for k, v in g1["connectors"].items() if k not in g0["connectors"]})
+    g0["rooms"].update({k: m[v] for k, v in g1["rooms"].items() if v in m})
+    (OUT / was["graph"]).write_text(json.dumps(g0, separators=(",", ":")))
+    for k in ("rooms", "walls"):
+        fc = json.loads(pub[k])
+        fc["features"] += [f for f in load(entry[k])["features"] if f["properties"]["level"] not in kept]
+        (OUT / was[k]).write_text(json.dumps(fc, separators=(",", ":")))
+    if "overlay" in pub:
+        (OUT / was["overlay"]).write_text(pub["overlay"])
+    out = dict(was)
+    out["levels"] = was["levels"] + [lv for lv in entry["levels"] if lv["level"] not in kept]
+    out["search"] = was["search"] + [r for r in entry["search"] if r["level"] not in kept]
+    if "labels" in entry:
+        out["labels"] = was.get("labels", []) + [r for r in entry["labels"] if r["level"] not in kept]
+    (x0, y0), (x1, y1) = was["bounds"]
+    (a0, b0), (a1, b1) = entry["bounds"]
+    out["bounds"] = [[min(x0, a0), min(y0, b0)], [max(x1, a1), max(y1, b1)]]
+    print(f"{entry['code']}: pinned levels {sorted(kept)} kept, added {sorted(lv['level'] for lv in out['levels'] if lv['level'] not in kept)}")
+    return out
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     keep = set()
@@ -155,7 +197,13 @@ def main():
     from import_models import PINNED_LEVELS  # freeze (2026-12-18): a pinned building keeps its published files and entry
     for code, folder, name in BUILDINGS:
         was = next((b for b in old["buildings"] if b.get("code") == code), None)
-        if was is not None and {int(l["level"]) for l in was["levels"]} <= set(PINNED_LEVELS.get(code, {})):
+        pins = set(PINNED_LEVELS.get(code, {}))
+        built = PLANS / folder / f"{code}_plan.gpkg"
+        new = set(gpd.read_file(built, layer="outlines").level.astype(int)) - pins if was is not None and built.exists() else set()
+        if was is not None and {int(l["level"]) for l in was["levels"]} <= pins and new:
+            pub = {k: (OUT / was[k]).read_text() for k in ("graph", "rooms", "walls", "overlay") if k in was}  # before the export
+            entries.append(add_levels(was, pub, export(code, folder, name), pins))
+        elif was is not None and {int(l["level"]) for l in was["levels"]} <= pins:
             entries.append(was)
             print(f"{code}: pinned, published files kept")
         else:

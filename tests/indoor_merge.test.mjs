@@ -149,7 +149,9 @@ test('Kaurna step-free: from outside to an upper floor through the ramp and a li
   const sfLink = kg.entrance_links.find((l) => l.step_free);
   const from = snap(g, sfLink.walk_lon, sfLink.walk_lat, { stepFree: true });
   const top = Math.max(...b.levels.map((l) => l.level));
-  const r = route(g, from, b.search.find((x) => x.level === top && x.category === 'office').id, { stepFree: true });
+  const room = b.search.find((x) => x.level === top && x.category === 'office') // round 13: L5 has studios, no office
+    ?? b.search.find((x) => x.level === top && x.tier !== 2 && !['stair', 'lift'].includes(x.category));
+  const r = route(g, from, room.id, { stepFree: true });
   assert.ok(r.found);
   assert.ok(r.pieces.some((p) => p.kind === 'ramp') && r.vertical.every((v) => v.type === 'lift') && r.vertical.length > 0);
   const p = profileData(g, r);

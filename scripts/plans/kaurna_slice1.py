@@ -80,7 +80,7 @@ from plan_pdf import read_page  # noqa: E402
 from room_partition import door_sides, partition_face, room_class, topology_qa  # noqa: E402
 
 PDF_DIR = ROOT / "data" / "floorplans" / "CW FLOORPLAN PDFS"
-SHEETS = {2: "A718PL02.pdf", 3: "A718PL03.pdf", 4: "A718PL04.pdf"}
+SHEETS = {2: "A718PL02.pdf", 3: "A718PL03.pdf", 4: "A718PL04.pdf", 5: "A718PL05.pdf"}  # L05: round 13 (link to Hawke)
 PT_PER_M = 72 / 25.4 * 1000 / 200  # 1:200 on A3 (scale bar)
 FOOTPRINT = ROOT / "gis" / "footprints" / "CITY_WEST_buildings_mga.gpkg"
 CITY_BUILDINGS = FOOTPRINT  # indoor_only: entrance links cross no other building of the campus footprints
@@ -90,7 +90,11 @@ DEM = ROOT / "gis" / "footprints" / "_work" / "app" / "dem.vrt"
 OUT = ROOT / "gis" / "plans" / "kaurna"
 CODE, PREFIX, NAME = "K", "K", "Kaurna"  # room id prefix, file prefix (build_building.configure overrides)
 GROUND, FIT_LEVEL = 2, 3  # entrance level, level fitted to the footprint (others registered to it)
-PSCRIPT_LEVELS = {2}  # sheets without layers (text as outlines): labels from <PREFIX>_L<nn>_labels.csv
+PSCRIPT_LEVELS = {2, 5}  # sheets without layers (text as outlines): labels from <PREFIX>_L<nn>_labels.csv
+# L05 floor (round 13, plan frame m): the plate whose edge the sheet draws open (glazing, the exhibition's south edge, the link
+# to Hawke); the terrace K5-E01 west of the studio glazing stays outside
+K_FLOOR = {5: [(6.4, -20.77), (18.5, -21.6), (50.5, -21.6), (67.6, -20.2), (68.3, -20.2), (68.2, -38.9), (65.8, -38.9), (65.8, -46.0),
+               (8.99, -46.0), (8.6, -45.8), (7.0, -43.0), (6.28, -38.65), (6.04, -27.24), (6.99, -20.88)]}
 LABELS_CSV = OUT / "K_L02_labels.csv"
 EDITS = OUT / "K_edits.gpkg"  # hand-edited in QGIS: created once (--edits), afterwards only read
 BG_PX = 0.02  # m; editing background pixel
@@ -185,6 +189,8 @@ def configure(cfg):
     g["FLOOR_ENTRY"], g["ANCHOR"] = cfg.get("floor_entry"), cfg.get("anchor")
     # no_lift: the sheets draw no lift: (c) asks step-free access on the entrance level only (upper levels: standard routes)
     g["NO_LIFT"] = bool(cfg.get("no_lift"))
+    # z_ground (round 13): the ground floor held at this height (m AHD), the level its neighbours' bridges were set to
+    g["Z_GROUND"] = cfg.get("z_ground")
     g["CFG_ENTRANCES"], g["CFG_CONNECTORS"], g["CFG_PATHS"] = cfg.get("entrances") or [], cfg.get("connectors") or [], cfg.get("paths") or []
     if cfg.get("footprint"):  # a building outside the AU footprint file (e.g. an OSM way): gpkg, layer buildings, bldg_no
         g["FOOTPRINT"] = Path(cfg["footprint"])
@@ -1452,7 +1458,9 @@ FIT_PART = None  # config fit_part
 LEVEL_SHIFT = None  # config level_shift
 INDOOR_IDS = set()  # config indoor_ids
 NO_LIFT = False  # config no_lift
+Z_GROUND = None  # config z_ground
 FLOOR_ENTRY = ANCHOR = None  # config floor_entry / anchor
+FIT_MODE, INFER_ENTRANCES, INVENTED = "rigid", False, None  # config fit / infer_entrances / invented_access (Kaurna run: the defaults)
 CFG_ENTRANCES, CFG_CONNECTORS, CFG_PATHS = [], [], []  # config entrances / connectors / paths
 INDOOR_ONLY = False  # config indoor_only (2026-12-15): outdoor spaces of the sheet removed before the fit, not exported
 OUTDOOR_RE = re.compile(r"YARD|DECK|PLAY|VERANDAH|OUTDOOR|COURTYARD")  # indoor_only: named spaces that are outdoor
@@ -1675,7 +1683,8 @@ def main():
         return
     if args.edits and EDITS.exists():
         sys.exit(f"{EDITS} exists: edited by hand, never overwritten (move it away to start again)")
-    lv = {L: process_level(L, *pt) for L, pt in sheets.items()}
+    fl = {L: shapely.Polygon(r) for L, r in K_FLOOR.items()}
+    lv = {L: process_level(L, *pt, extra_floor=fl.get(L)) for L, pt in sheets.items()}
     if args.edits:
         write_edits(lv)
         return
@@ -1683,7 +1692,7 @@ def main():
         a3, reg, _ = anchors(lv)
         ed = read_edits(a3, reg)
         print(f"edits: {EDITS.name}")
-        lv = {L: process_level(L, *sheets[L], *ed.get(L, ((), ()))) for L in sheets}
+        lv = {L: process_level(L, *sheets[L], *ed.get(L, ((), ())), extra_floor=fl.get(L)) for L in sheets}
     build(lv, backgrounds=args.backgrounds)
 
 
@@ -1945,6 +1954,9 @@ def build(lv, backgrounds=False):
     acc["est"] = {"flights": round(float(np.median([f[4] for f in acc["flights"]])), 2) if acc["flights"] else None,
                   "ramp_top": round(float(np.median([z for _, z in acc["ramp_tops"]])), 2) if acc["ramp_tops"] else None}
     z02 = acc["est"]["flights"] or acc["est"]["ramp_top"] or z_door
+    if Z_GROUND is not None:  # held at the published level (bridges to its neighbours); the DEM rule above is reported
+        acc["z_rule"] = z02
+        z02 = float(Z_GROUND)
     z_floor = {L: round(z02 + (L - G) * STOREY_HEIGHT_M, 2) for L in lv}
     if inv:  # ground (L0) at the DEM of the invented entrance, the sheet's levels n x storey above it
         inv["z"] = round(float(zs([inv["pt"]])[0]), 2)
@@ -2541,6 +2553,8 @@ def write_report(lv, a3, res, shift, reg, ext, z_ring, z02, z_floor, links, stop
             f"top in {rp['top_room']} ({rp['top_room_m']} m)" for rp in acc["ramps"]],
           *[f"- walkway overlay end -> ramp {x['room_id']} foot: {x['length_m']} m{' (> 5 m, flag)' if x['flag'] else ''}"
             for x in acc["indoor_links"]],
+          *([f"- z_ground (config): main floor held at {z02} m AHD; the DEM rule gives {acc['z_rule']} m "
+             f"({z02 - acc['z_rule']:+.2f} m)"] if "z_rule" in acc else []),
           "", "External doors: entry = facade of an ENTRY room (sliding doors, no swing drawn; facade m = its edge on "
           "the outline); door = swing door with one side outside the plan outline and a named tier-1 room inside. DEM "
           "range = min / max within 2 m.", "",

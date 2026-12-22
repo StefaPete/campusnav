@@ -995,8 +995,8 @@ function buildSteps(r) {
       }
     }
     runs.push({ type, m, level: lvA, to: lvB, via: p.kind, steps: p.kind === 'steps' || p.kind === 'entrance_steps', bldg: type === 'out' ? '' : edgeBldg(p.edge),
-      bname: type === 'door' ? bnameOf(p.edge) : type === 'bridge' ? indOfNode(graph.edges[p.edge][p.b > p.a ? 1 : 0])?.name ?? bname0 : bname0, end: cs[cs.length - 1], approx: /_approx$/.test(p.kind),
-      z0: cs[0][3], z1: cs[cs.length - 1][3] });
+      bname: type === 'door' ? bnameOf(p.edge) : type === 'bridge' || type === 'ramp' ? indOfNode(graph.edges[p.edge][p.b > p.a ? 1 : 0])?.name ?? bname0 : bname0, end: cs[cs.length - 1], approx: /_approx$/.test(p.kind),
+      z0: cs[0][3], z1: cs[cs.length - 1][3], across: type === 'ramp' && indOfNode(graph.edges[p.edge][0]) !== indOfNode(graph.edges[p.edge][1]) });
   }
   runs.forEach((run, i) => {
     const next = runs[i + 1];
@@ -1009,8 +1009,8 @@ function buildSteps(r) {
         : ind && !ownFloor(run.bldg, run.to) ? `Take the ${name} down and leave ${ind.name}${approx}`
           : `Take the ${name} from L${run.level} to L${run.to}${approx}`,
       level: run.to, bldg: run.bldg, floorChange: true });
-    } else if (run.type === 'ramp') { // Phase 3a: a ramp inside the building (K_access.gpkg)
-      steps.push({ text: `Take the ramp ${run.z1 < run.z0 ? 'down' : 'up'} (about ${roundTo5(run.m)} m)`, level: run.level, bldg: run.bldg, metres: run.m });
+    } else if (run.type === 'ramp') { // Phase 3a: a ramp inside the building (K_access.gpkg); round 13: or to the next building
+      steps.push({ text: `Take the ramp ${run.z1 < run.z0 ? 'down' : 'up'}${run.across ? ` to ${run.bname} (L${run.level}, about` : ' (about'} ${roundTo5(run.m)} m)`, level: run.level, bldg: run.bldg, metres: run.m });
     } else if (run.type === 'bridge') { // a level link to the next building
       steps.push({ text: `Cross the bridge to ${run.bname} (L${run.level}, about ${roundTo5(run.m)} m)`, level: run.level, bldg: run.bldg, metres: run.m });
     } else if (run.type === 'door') {

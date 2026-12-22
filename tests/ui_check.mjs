@@ -859,8 +859,8 @@ try {
         filter: JSON.stringify(campusnav.map.getFilter('rooms-fill')), rows: document.querySelectorAll('#floorsel .frow').length,
         to: document.getElementById('to-label').textContent,
         marked: (s.bldgData?.features ?? []).filter((f) => f.properties.has_indoor === 'K').length }; })()`);
-    check('Kaurna: City West has its indoor buildings merged into the walking network (K floors L4-L2); nothing entered at the start (no indoor floors, no floor rows)',
-      k.entered === 0 && k.indoor === null && k.node0 > 0 && k.rooms > 100 && k.levels === '4,3,2' && k.marked === 1
+    check('Kaurna: City West has its indoor buildings merged into the walking network (K floors L5-L2); nothing entered at the start (no indoor floors, no floor rows)',
+      k.entered === 0 && k.indoor === null && k.node0 > 0 && k.rooms > 100 && k.levels === '5,4,3,2' && k.marked === 1
       && k.filter === '["==",["get","level"],-9999]' && k.rows === 0, JSON.stringify(k));
     check('Kaurna: no demo note on the page (removed everywhere); room hints', k.noteGone && /tap a room/.test(k.to), k.to);
     // 2026-12-14: Sports Science Hub (S, L2) found by its name and by its alias (OSM name)
@@ -929,8 +929,8 @@ try {
       return { zoom: campusnav.map.getZoom(), rail, railShown: !document.getElementById('floorsel').hidden,
         rooms: campusnav.map.queryRenderedFeatures({ layers: ['rooms-fill'] }).length,
         walls: campusnav.map.queryRenderedFeatures({ layers: ['walls-flat'] }).length }; })()`);
-    check('Kaurna: building search "K" (public data: its name) -> Enter building: building view, one floor row "K" with its floors L4-L2, its rooms and walls drawn',
-      /^(K |Kaurna)/.test(kSearchB.trim()) && kv.zoom >= 17.5 && kv.railShown && kv.rail === 'K L4,L3,L2' && kv.rooms > 10 && kv.walls > 0,
+    check('Kaurna: building search "K" (public data: its name) -> Enter building: building view, one floor row "K" with its floors L5-L2, its rooms and walls drawn',
+      /^(K |Kaurna)/.test(kSearchB.trim()) && kv.zoom >= 17.5 && kv.railShown && kv.rail === 'K L5,L4,L3,L2' && kv.rooms > 10 && kv.walls > 0,
       `${kSearchB}; ${JSON.stringify(kv)}`);
     await shot('p3a_kaurna_building_view');
     // 2026-12-09 fixes: Enter building from a popup enters THAT building; the floor rail and the floors drawn follow
@@ -950,7 +950,7 @@ try {
         if (m.queryRenderedFeatures([p.x, p.y]).some((x) => x.properties.has_indoor === '${code}')) return [p.x, p.y]; }
       const p = m.project(c); return [p.x, p.y]; })()`);
     // 2026-12-09 redesign: the rail offers the campus's floors (L8-L1, DB reaches L8); Enter opens the building's lowest floor
-    for (const [code, range, lowest] of [['DP', 'L1–L2', 1], ['L', 'L1', 1], ['LB', 'L1–L2', 1], ['JS', 'L1–L2, L4–L7', 1], ['DB', 'L3–L8', 3], ['K', 'L2–L4', 2]]) {
+    for (const [code, range, lowest] of [['DP', 'L1–L2', 1], ['L', 'L1', 1], ['LB', 'L1–L2', 1], ['JS', 'L1–L2, L4–L7', 1], ['DB', 'L3–L8', 3], ['K', 'L2–L5', 2]]) {
       await ev(`void campusnav.map.setPadding({ top: 0, right: 0, bottom: 0, left: 0 })`);
       await bldgClick(code);
       await tilesReady().catch(() => {});

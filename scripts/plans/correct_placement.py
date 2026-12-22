@@ -44,7 +44,9 @@ FIX = {
     # EM / WL: two storeys / one storey, then level with RR / GK, whose links the sheets draw level (A702 / A705, A703 / A706 PL03-05)
     "EM": {"z": 9.26, "keep": [], "doors": [("EM2-14", "S")], "why": "level 2 at the plaza, level with RR (bridges L3-L5)"},
     "WL": {"z": 4.51, "keep": [], "doors": [("WL2-23", "S"), ("WL2-19", "S")], "why": "level 2 at the plaza, level with GK (bridges L3-L5)"},
-    "RR": {"keep": [2], "doors": [("RR2-01", "N")], "why": "no street entrance on level 5"},
+    # RR: a plan build since round 13 (build_building.py, z_ground 38.37: its published floors). H (round 13): floors as BH's, so the
+    # bridge H5-E02 to BH level 5 is level (user, 2026-12-22); level 2 then 1.76 m above the street DEM at its entrances
+    "H": {"z": 1.76, "join": False, "why": "floors as BH's: level 5 level with BH level 5 (bridge)"},
 }
 # z: m added to every floor; keep: levels whose street entrances stay (the others were floors far above / below the street);
 # doors: entrances read from the level 2 sheet (room, side); plate: levels cut to the floor plate of the sheet, its frame fitted to the named rooms
@@ -113,7 +115,8 @@ def correct(code, entry, walk):
         restore_search(entry, graph, rooms)
     if "scale" not in cfg:
         heights(graph, entry, cfg)
-        join_parts(graph, entry)
+        if cfg.get("join", True):  # join: False = floor heights only (a plan build's topology as published)
+            join_parts(graph, entry)
         relink(graph, entry, walk, only_new=True)
         graph["placement"] = {"z_shift_m": cfg.get("z", 0), "why": cfg["why"], "base": BASE}
         write(code, graph, rooms, walls)
@@ -166,6 +169,11 @@ def heights(graph, entry, cfg):
     graph["nodes"] = [[*n[:3], round(n[3] + dz, 2)] for n in graph["nodes"]]
     for lv in graph["levels"] + entry["levels"]:
         lv["z_floor_m_ahd"] = round(lv["z_floor_m_ahd"] + dz, 2)
+    for zn in graph.get("zones", []):  # plan builds: zone floors move with the rest, entrances keep their DEM
+        zn["z_m_ahd"] = round(zn["z_m_ahd"] + dz, 2)
+    for k in graph["entrance_links"]:
+        if "dz_to_l02_m" in k:
+            k["dz_to_l02_m"] = round(k["dz_to_l02_m"] - dz, 2)
     if "keep" in cfg:
         ok = {k["node"] for k in graph["entrance_links"] if graph["nodes"][k["node"]][2] in cfg["keep"]}
         graph["entrance_links"] = [k for k in graph["entrance_links"] if k["node"] in ok]

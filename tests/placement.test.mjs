@@ -54,16 +54,20 @@ test('street entrances open on a floor within 3 m of the street', { skip }, () =
   assert.deepEqual(bad, []);
 });
 
-test('bridges: level, between lobbies, and HH step-free over Barbara Hanrahan\'s lift', { skip }, () => {
+test('bridges: level, between lobbies, and HH step-free over Barbara Hanrahan\'s lift; ramps carry the floors\' difference', { skip }, () => {
   const by = new Map(ix.map((b) => [b.code, J(`indoor/${b.graph}`)]));
   const all = ix.flatMap((b) => (b.bridges ?? []).map((x) => ({ ...x, from: b.code })));
-  // HH-BH L3-L5, Y-BH L3-L4 (2 each), WL-GK L3-L5 (2 each), EM-RR L5 (scripts/plans/bridges.py)
-  assert.deepEqual(all.map((x) => `${x.from}-${x.to} L${x.level}`).sort(), ['EM-RR L5', 'HH-BH L3', 'HH-BH L4', 'HH-BH L5',
+  // HH-BH L3-L5, Y-BH L3-L4 (2 each), WL-GK L3-L5 (2 each), EM-RR L3-L5, RR-GK L4-L5, H-BH L5; ramps RR-H and H-K L5
+  // (scripts/plans/bridges.py)
+  assert.deepEqual(all.map((x) => `${x.from}-${x.to} L${x.level}${x.kind === 'ramp' ? ' ramp' : ''}`).sort(), ['EM-RR L3', 'EM-RR L4',
+    'EM-RR L5', 'H-BH L5', 'H-K L5 ramp', 'HH-BH L3', 'HH-BH L4', 'HH-BH L5', 'RR-GK L4', 'RR-GK L5', 'RR-H L5 ramp',
     'WL-GK L3', 'WL-GK L3', 'WL-GK L4', 'WL-GK L4', 'WL-GK L5', 'WL-GK L5', 'Y-BH L3', 'Y-BH L3', 'Y-BH L4', 'Y-BH L4']);
   for (const x of all) {
     const a = by.get(x.from).nodes[x.node], b = by.get(x.to).nodes[x.to_node];
     assert.equal(a[2], b[2]);
-    assert.ok(Math.abs(a[3] - b[3]) < 0.5, 'level');
+    if (x.kind === 'ramp') { // the floors differ by less than a storey, at no more than 1:8, as rise_m says
+      assert.ok(Math.abs(b[3] - a[3] - x.rise_m) < 0.01 && Math.abs(x.rise_m) < 2.5 && Math.abs(x.rise_m) * 8 <= x.length_m, `ramp ${x.rise_m} m`);
+    } else assert.ok(Math.abs(a[3] - b[3]) < 0.5, 'level');
     assert.ok(Math.abs(Math.hypot((a[0] - b[0]) * KX, (a[1] - b[1]) * M) - x.length_m) < 0.5 && x.length_m < 20, `${x.length_m} m`);
   }
 });
