@@ -57,7 +57,9 @@ test('street entrances open on a floor within 3 m of the street', { skip }, () =
 test('bridges: level, between lobbies, and HH step-free over Barbara Hanrahan\'s lift', { skip }, () => {
   const by = new Map(ix.map((b) => [b.code, J(`indoor/${b.graph}`)]));
   const all = ix.flatMap((b) => (b.bridges ?? []).map((x) => ({ ...x, from: b.code })));
-  assert.equal(all.length, 3);
+  // HH-BH L3-L5, Y-BH L3-L4 (2 each), WL-GK L3-L5 (2 each), EM-RR L5 (scripts/plans/bridges.py)
+  assert.deepEqual(all.map((x) => `${x.from}-${x.to} L${x.level}`).sort(), ['EM-RR L5', 'HH-BH L3', 'HH-BH L4', 'HH-BH L5',
+    'WL-GK L3', 'WL-GK L3', 'WL-GK L4', 'WL-GK L4', 'WL-GK L5', 'WL-GK L5', 'Y-BH L3', 'Y-BH L3', 'Y-BH L4', 'Y-BH L4']);
   for (const x of all) {
     const a = by.get(x.from).nodes[x.node], b = by.get(x.to).nodes[x.to_node];
     assert.equal(a[2], b[2]);

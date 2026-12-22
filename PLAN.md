@@ -1821,3 +1821,27 @@ Guard: `tests/placement.test.mjs` compares every building with its sheet's scale
 292462f it fails for nine buildings. A new building without a reference fails too.
 
 Order of a rebuild: indoor_web.py, correct_placement.py, bridges.py, then the tests.
+
+## Round 12 (2026-12-22): the remaining City West bridges
+
+Each link was checked on both buildings' sheets (A701-A707, A720 PL02-06): drawn as "LINK" on both, doors at each end, no
+steps or ramp. Published by `scripts/plans/bridges.py` (rows now name the room the link leaves straight out of; the door is
+where that line crosses the facade):
+
+| link | levels | sheets | in the data |
+|---|---|---|---|
+| Y - BH | L3, L4, two each (Y3-E02 / E01, Y4-E02 / E01) | A701PL03-04, A704PL03-04 (to the BH balcony) | 8.9-11.0 m, floors within 0.07 m |
+| WL - GK | L3, L4, L5, two each (WLn-E02 / E01) | A703PL03-05, A706PL03-05 (to the balcony GKn-01) | 11.4-11.9 m, straight |
+| EM - RR | L5 (EM5-E01) | A702PL03-05, A705PL03-05 | 9.3 m |
+
+Floor heights (your call 2026-12-22): WL +0.71 m (level with GK, whose height comes from the ground at its door) and EM
++1.66 m (level with RR) in `correct_placement.py`; street doors move with them (within the 3 m gate). Not linked: EM - RR L3 /
+L4 (RR's levels 3-4 are not published), BH - Hawke L5: a ramp on both sheets (A720PL05 two runs "DN" to BH, A704PL05 "UP" to
+Hawke), so Hawke L5 is a little above BH L5, but Hawke's floors above L2 are L2 + n x 3.8 m and put L5 1.76 m below BH: needs
+Hawke's real storey heights first. Also drawn, not asked: RR - GK (L4, L5), RR - Hawke (L5, ramp), Hawke - Kaurna (L5).
+
+The Y - BH links run 23-34 degrees off straight and EM - RR 30 degrees: each end sits where its own sheet puts it, but the Y / BH
+and EM / RR models stand 3-7 m apart sideways. Guard: `tests/placement.test.mjs` lists the 14 bridges (level within 0.5 m).
+
+Rebuild only the buildings that change (`correct_placement.py WL EM`, then `bridges.py`): a full `correct_placement.py` run
+redraws the Y L3 outline in index.json slightly differently from the published one (pinned; graph and rooms are identical).

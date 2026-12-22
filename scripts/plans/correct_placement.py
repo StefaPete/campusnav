@@ -41,8 +41,9 @@ FIX = {
     "7B": {"scale": 1.0, "turn": 180, "why": "north arrow up, published upside down"},
     # placed right, but on wrong floor heights (level 2 is the plaza level of the whole core: bridges run level to BH, GK, HH)
     "CS": {"z": 7.6, "keep": [], "doors": [("CS2-40", "W"), ("CS2-44", "N")], "why": "level 2 at the plaza, as HH and BH"},
-    "EM": {"z": 7.6, "keep": [], "doors": [("EM2-14", "S")], "why": "level 2 at the plaza, as H and RR"},
-    "WL": {"z": 3.8, "keep": [], "doors": [("WL2-23", "S"), ("WL2-19", "S")], "why": "level 2 at the plaza, as GK"},
+    # EM / WL: two storeys / one storey, then level with RR / GK, whose links the sheets draw level (A702 / A705, A703 / A706 PL03-05)
+    "EM": {"z": 9.26, "keep": [], "doors": [("EM2-14", "S")], "why": "level 2 at the plaza, level with RR (bridges L3-L5)"},
+    "WL": {"z": 4.51, "keep": [], "doors": [("WL2-23", "S"), ("WL2-19", "S")], "why": "level 2 at the plaza, level with GK (bridges L3-L5)"},
     "RR": {"keep": [2], "doors": [("RR2-01", "N")], "why": "no street entrance on level 5"},
 }
 # z: m added to every floor; keep: levels whose street entrances stay (the others were floors far above / below the street);
