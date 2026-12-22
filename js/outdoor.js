@@ -142,14 +142,17 @@ export function mergeIndoor(outdoor, indoor, overlay = null) {
 // Phase 3a slice 2b: the indoor graphs of several buildings of one campus as one graph for mergeIndoor: each
 // building's nodes and edges after the previous ones (the first keeps its indices), node references offset
 // (rooms, entrances, entrance links, overlay indoor links); overlays concatenated. parts: [{graph, overlay}].
+// Bridges (part.bridges: [{node, to, to_node, length_m}], to = the other part's code) join two buildings on one floor.
 export function combineIndoor(parts) {
   if (parts.length === 1) return parts[0];
+  const first = new Map(); // code -> first node
   const g = { nodes: [], edges: [], edge_rooms: [], connectors: {}, rooms: {}, entrances: [], entrance_links: [], levels: [],
     topology_src: parts[0].graph.topology_src };
   const ov = { nodes: [], edges: [], geom: [], joins: [], indoor_links: [] };
   let any = false;
-  for (const { graph: b, overlay: o } of parts) {
+  for (const { graph: b, overlay: o, code } of parts) {
     const n0 = g.nodes.length, e0 = g.edges.length;
+    first.set(code ?? b.building, n0);
     g.nodes.push(...b.nodes);
     g.edges.push(...b.edges.map(([s, t, c, sec, k]) => [s + n0, t + n0, c, sec, k]));
     g.edge_rooms.length = e0;
@@ -167,6 +170,14 @@ export function combineIndoor(parts) {
       ov.geom.push(...o.geom);
       ov.joins.push(...o.joins.map((j) => ({ ...j, node: j.node + o0 })));
       ov.indoor_links.push(...(o.indoor_links ?? []).map((l) => ({ ...l, node: l.node + o0, indoor_node: l.indoor_node + n0 })));
+    }
+  }
+  for (const { graph: b, code, bridges } of parts) {
+    for (const x of bridges ?? []) {
+      if (!first.has(x.to)) continue; // the other building's file did not load
+      const sec = Math.round((x.length_m / b.walk_speed) * 100) / 100;
+      g.edges.push([x.node + first.get(code ?? b.building), x.to_node + first.get(x.to), sec, sec, 'bridge']);
+      g.edge_rooms.push(null);
     }
   }
   return { graph: g, overlay: any ? ov : null };

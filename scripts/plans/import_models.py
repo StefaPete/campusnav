@@ -144,7 +144,6 @@ PINNED_LEVELS = {
     "GK": {lv: "27f5700" for lv in (2, 3, 4, 5)},  # plan build (indoor_web.py EXTRA, round 10)
     "H": {lv: "27f5700" for lv in (2, 3, 4, 5, 6)},  # plan build (indoor_web.py EXTRA, round 10)
     "HC": {lv: "27f5700" for lv in (1,)},  # plan build (indoor_web.py EXTRA, round 10)
-    "HH": {lv: "27f5700" for lv in (2, 3, 4, 5)},  # plan build (indoor_web.py EXTRA, round 10)
     "N": {lv: "27f5700" for lv in (1, 2)},  # plan build (indoor_web.py EXTRA, round 10)
     "7B": {lv: "4bb6a54" for lv in (1,)},
     "AU": {lv: "4727cd3" for lv in (0, 1, 2, 3)},
@@ -161,7 +160,6 @@ PINNED_LEVELS = {
     "K": {lv: "7d7c4f4" for lv in (2, 3, 4)},  # plan build (indoor_web.py)
     "L": {lv: "7d7c4f4" for lv in (1,)},  # plan build (indoor_web.py)
     "LB": {lv: "602344e" for lv in (1, 2)},  # plan build (indoor_web.py)
-    "LS": {lv: "be7b61f" for lv in (2,)},
     "PH": {lv: "a586883" for lv in (0, 1, 2)},
     "RR": {lv: "be7b61f" for lv in (2, 5, 6)},
     "S": {lv: "a34a5c7" for lv in (2,)},  # plan build (indoor_web.py)

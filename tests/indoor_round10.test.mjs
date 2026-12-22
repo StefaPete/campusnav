@@ -9,7 +9,7 @@ import { route } from '../js/router.js';
 const D = new URL('../data/campus/CITY_WEST/', import.meta.url);
 const J = (f) => JSON.parse(readFileSync(new URL(f, D)));
 const ix = J('indoor/index.json').buildings;
-const { graph, overlay } = combineIndoor(ix.map((b) => ({ graph: J(`indoor/${b.graph}`), overlay: b.overlay ? J(`indoor/${b.overlay}`) : null })));
+const { graph, overlay } = combineIndoor(ix.map((b) => ({ code: b.code, bridges: b.bridges, graph: J(`indoor/${b.graph}`), overlay: b.overlay ? J(`indoor/${b.overlay}`) : null })));
 const g = loadIndoor(J('outdoor_graph.json'), graph, overlay);
 const from = snap(g, 138.5911, -34.9239);
 const rooms = (c) => ix.find((b) => b.code === c).search;

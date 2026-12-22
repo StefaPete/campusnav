@@ -103,7 +103,7 @@ function routingFor(c) {
         overlay: b.overlay ? await optionalJson(dir + b.overlay) : null })));
       const ok = parts.filter((x) => x.graph);
       if (!ok.length) return { json, graph: outdoorGraph(json), indoors: [] };
-      const { graph: kg, overlay: ov } = combineIndoor(ok);
+      const { graph: kg, overlay: ov } = combineIndoor(ok.map((x) => ({ ...x, code: x.b.code, bridges: x.b.bridges })));
       let n0 = 0; // each building's indoor node range in the merged graph (step texts name its building)
       const indoors = ok.map((x) => ({ ...indoorOf(x.b, dir), nodeRange: [n0, (n0 += x.graph.nodes.length)] }));
       return { json, graph: loadIndoor(json, kg, ov), indoors };
@@ -970,7 +970,7 @@ function buildSteps(r) {
     const cs = cutLine(graph, edgeLine(graph, p.edge), p.a, p.b);
     const lvA = cs[0][2], lvB = cs[cs.length - 1][2];
     // a P door is an entrance edge between outside and a floor; an OSM building entrance edge stays outdoors
-    const type = graph.connectors[p.kind] ? 'conn' : isDoor(p.kind) && lvA !== lvB ? 'door' : p.kind === 'ramp' ? 'ramp'
+    const type = graph.connectors[p.kind] ? 'conn' : isDoor(p.kind) && lvA !== lvB ? 'door' : p.kind === 'ramp' || p.kind === 'bridge' ? p.kind
       : lvA === 0 ? 'out' : 'in';
     let m = 0;
     for (let k = 1; k < cs.length; k++) m += metres(cs[k - 1], cs[k]);
@@ -995,7 +995,7 @@ function buildSteps(r) {
       }
     }
     runs.push({ type, m, level: lvA, to: lvB, via: p.kind, steps: p.kind === 'steps' || p.kind === 'entrance_steps', bldg: type === 'out' ? '' : edgeBldg(p.edge),
-      bname: type === 'door' ? bnameOf(p.edge) : bname0, end: cs[cs.length - 1], approx: /_approx$/.test(p.kind),
+      bname: type === 'door' ? bnameOf(p.edge) : type === 'bridge' ? indOfNode(graph.edges[p.edge][p.b > p.a ? 1 : 0])?.name ?? bname0 : bname0, end: cs[cs.length - 1], approx: /_approx$/.test(p.kind),
       z0: cs[0][3], z1: cs[cs.length - 1][3] });
   }
   runs.forEach((run, i) => {
@@ -1011,6 +1011,8 @@ function buildSteps(r) {
       level: run.to, bldg: run.bldg, floorChange: true });
     } else if (run.type === 'ramp') { // Phase 3a: a ramp inside the building (K_access.gpkg)
       steps.push({ text: `Take the ramp ${run.z1 < run.z0 ? 'down' : 'up'} (about ${roundTo5(run.m)} m)`, level: run.level, bldg: run.bldg, metres: run.m });
+    } else if (run.type === 'bridge') { // a level link to the next building
+      steps.push({ text: `Cross the bridge to ${run.bname} (L${run.level}, about ${roundTo5(run.m)} m)`, level: run.level, bldg: run.bldg, metres: run.m });
     } else if (run.type === 'door') {
       const st = run.steps ? ', with steps' : '';
       steps.push(run.to > 0 ? { text: `Enter ${run.bname} (L${run.to}${st})`, level: run.to, bldg: run.bldg, floorChange: true }
@@ -1018,12 +1020,12 @@ function buildSteps(r) {
     } else if (run.m > 0 || !next) {
       const enterBy = next?.type === 'conn' && !ownFloor(next.bldg, next.level) && state.indoors.find((i) => i.code === next.bldg);
       const target = !next ? placeLabel(state.to) : enterBy ? enterBy.name : next.type === 'conn' ? `the ${connName(next.via)}`
-        : next.type === 'door' ? (run.type === 'out' ? `the ${next.bname} entrance` : 'the exit') : next.type === 'ramp' ? 'the ramp' : '';
+        : next.type === 'door' ? (run.type === 'out' ? `the ${next.bname} entrance` : 'the exit') : next.type === 'ramp' ? 'the ramp' : next.type === 'bridge' ? 'the bridge' : '';
       steps.push({ text: `Walk about ${roundTo5(run.m)} m${run.type === 'out' ? ' outside' : ''}${run.steps ? ' (with steps)' : ''}`
         + `${target ? ` to ${target}` : ''}${run.approx ? ' (approximate)' : ''}`, level: run.level, bldg: run.type === 'out' ? '' : run.bldg, metres: run.m });
     }
   });
-  if (!runs.length || runs[runs.length - 1].type === 'conn' || runs[runs.length - 1].type === 'door') {
+  if (!runs.length || runs[runs.length - 1].type === 'conn' || runs[runs.length - 1].type === 'door' || runs[runs.length - 1].type === 'bridge') {
     steps.push({ text: `Arrive at ${placeLabel(state.to)}`, level: end[0], bldg: end[1], metres: 0 });
   }
   return steps;

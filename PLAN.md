@@ -1788,3 +1788,36 @@ Not exported: roof / plant sheets GK L6, H L7, HH L6, HC L2. H3-16U is the upper
 App: two modelled buildings on one footprint record (N / ER; CS / HH in the full data) each get their own lowest floor outline
 (js/app.js markIndoor), so both keep label, popup and Enter building. room_class: PRAYER, CASE STUDY, POST GRADS, SERVICE ACCESS.
 CC removed from PINNED_LEVELS and re-exported. Test: tests/indoor_round10.test.mjs (every room routed, orientation, lifts).
+
+## Round 11 (2026-12-22): size, direction and floor heights of the City West buildings
+
+Found while preparing the HH bridges: the preprocessed models read every sheet as 1:200 and were fitted to footprints without
+their north arrow, and no gate looked at size or direction. `scripts/plans/correct_placement.py` corrects the published files as
+a whole (from 292462f; rooms, doors, stairs and lifts keep their topology), `scripts/plans/bridges.py` adds the bridges.
+
+| code | was | now |
+|---|---|---|
+| BH | 67 % of true size (1:300), levels 3-5 hull-shaped, street doors on L5 / L6 | true size, cut to the floor plate of A704PL03-05, doors on L2 |
+| Y | 80 % (1:250), 9.9 m too low, street doors on L3-L5 | true size, L3 / L4 level with BH, doors on L1 / L2 |
+| HB | 83 % (1:300) | true size |
+| BE | a quarter turn off | along Hindley Street, entered by the main foyer (approximate) |
+| AU | upside down; mezzanine mid-building; 113 rooms missing from the search since 4727cd3 | north arrow; Currie Street door (approximate); 117 rooms searchable |
+| PH, 7B | upside down | north arrow |
+| LS | upside down, rooms stretched by a third | rebuilt from A731PL02 (1:150, IoU 0.99) |
+| CS, EM, WL | 7.6 / 7.6 / 3.8 m too low, street doors on upper floors | level 2 at the plaza, doors read from the level 2 sheets |
+| RR | three street doors on L5 | doors on L2 |
+| HH | L3 theatres closed off by the first tread line | open to the foyer |
+
+Bridges: HH3-01 - BH3-18, HH4-01 - BH4-25, HH5-01 - BH5-14 (12.1 m, level, sheets A707PL03-05 / A704PL03-05). index.json `bridges`
+of the first building; js/outdoor.js combineIndoor adds edges of kind `bridge`; route step "Cross the bridge to ...". All 33 HH
+rooms are now step-free (lift in BH). Not linked yet: BH - Y (L3, L4), BH - Hawke (L5), WL - GK, EM - RR.
+
+Rooms that only a false street door had reached are joined to their own floor at the nearest point (33 joins, 8.1 m at most,
+`placement_joins`). Approximate: the street doors of AU, BE, WL, EM, CS, RR and the joins. LS target (b) is 88 % (2 of 16 doors open
+into the same room); every room is reachable.
+
+Guard: `tests/placement.test.mjs` compares every building with its sheet's scale bar and north arrow (reference
+`tests/fixtures/placement_cw.json`, written by `placement_reference.py`), street doors with the street height, and the bridges. On
+292462f it fails for nine buildings. A new building without a reference fails too.
+
+Order of a rebuild: indoor_web.py, correct_placement.py, bridges.py, then the tests.

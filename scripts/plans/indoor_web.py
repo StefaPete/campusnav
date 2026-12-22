@@ -26,7 +26,8 @@ BUILDINGS = [("K", "kaurna", "Kaurna Building"), ("DP", "DP", "David Pank Buildi
              ("JS", "JS", "Jeffrey Smart Building"), ("S", "S", "Sports Science Hub")]
 # round 10 (2026-12-22): plan builds that replaced the preprocessed models; exported in place of their entry, or after all others
 EXTRA = [("CC", "CC", "Child Care Centre"), ("GK", "GK", "Sir George Kingston"), ("H", "H", "Hawke Building"),
-         ("HC", "HC", "Health and Medical Clinic"), ("HH", "HH", "Sir Hans Heysen"), ("N", "N", "Building N")]
+         ("HC", "HC", "Health and Medical Clinic"), ("HH", "HH", "Sir Hans Heysen"), ("LS", "LS", "60 Light Square"),
+         ("N", "N", "Building N")]
 ROUND = 7
 
 
