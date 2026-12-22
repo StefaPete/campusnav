@@ -141,8 +141,9 @@ NAMES = {"AU": {"name": "101 Currie", "alias": ["101 Currie Street", "AU"]}}
 # them. To rebuild a building, remove it here (unpin) explicitly.
 PINNED_LEVELS = {
     "CC": {lv: "27f5700" for lv in (1,)},  # plan build (indoor_web.py EXTRA, round 10)
-    "GK": {lv: "ffaf02b" for lv in (2, 3, 4, 5)},  # plan build (indoor_web.py EXTRA, round 10 and 12)
-    "H": {lv: "27f5700" for lv in (2, 3, 4, 5, 6)},  # plan build (indoor_web.py EXTRA, round 10)
+    "GK": {lv: "393b8b1" for lv in (2, 3, 4, 5)},  # plan build (indoor_web.py EXTRA, round 10, 12 and 13)
+    "H": {lv: "393b8b1" for lv in (2, 3, 4, 5, 6)},  # plan build (indoor_web.py EXTRA, round 10; round 13 floors +1.76 m, links)
+    "RR": {lv: "393b8b1" for lv in (2, 3, 4, 5)},  # plan build (indoor_web.py EXTRA, round 13)
     "HC": {lv: "27f5700" for lv in (1,)},  # plan build (indoor_web.py EXTRA, round 10)
     "HH": {lv: "95a01ca" for lv in (2, 3, 4, 5)},  # plan build (indoor_web.py EXTRA, rounds 10 and 11)
     "LS": {lv: "95a01ca" for lv in (2,)},  # plan build (indoor_web.py EXTRA, round 11)
@@ -150,16 +151,16 @@ PINNED_LEVELS = {
     "7B": {lv: "95a01ca" for lv in (1,)},
     "AU": {lv: "95a01ca" for lv in (0, 1, 2, 3)},
     "BE": {lv: "95a01ca" for lv in (1,)},
-    "BH": {lv: "ffaf02b" for lv in (1, 2, 3, 4, 5, 6)},
+    "BH": {lv: "393b8b1" for lv in (1, 2, 3, 4, 5, 6)},
     "CS": {lv: "95a01ca" for lv in (2, 3, 4, 5, 6)},
     "DB": {lv: "735711f" for lv in (3, 4, 5, 6, 7, 8)},
     "DP": {lv: "602344e" for lv in (1, 2)},  # plan build (indoor_web.py)
     "EH": {lv: "a586883" for lv in (0, 1, 2)},
-    "EM": {lv: "ffaf02b" for lv in (1, 2, 3, 4, 5, 6)},
+    "EM": {lv: "393b8b1" for lv in (1, 2, 3, 4, 5, 6)},
     "ER": {lv: "8bae9c8" for lv in (0, 1, 2)},
     "HB": {lv: "95a01ca" for lv in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14)},
     "JS": {lv: "602344e" for lv in (1, 2, 4, 5, 6, 7)},  # plan build (indoor_web.py)
-    "K": {lv: "7d7c4f4" for lv in (2, 3, 4)},  # plan build (indoor_web.py)
+    "K": {**{lv: "7d7c4f4" for lv in (2, 3, 4)}, 5: "393b8b1"},  # plan build (indoor_web.py; L5 added in round 13)
     "L": {lv: "7d7c4f4" for lv in (1,)},  # plan build (indoor_web.py)
     "LB": {lv: "602344e" for lv in (1, 2)},  # plan build (indoor_web.py)
     "PH": {lv: "95a01ca" for lv in (0, 1, 2)},
