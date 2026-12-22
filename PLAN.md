@@ -1875,3 +1875,16 @@ data heights). Ramp links are 'ramp' edges (js/outdoor.js), step-free; the step 
 (L5, about N m)" (js/app.js, the ramp step and its run's building). RR's outline overlaps Hawke's west edge by 11-17 m2 per
 level (the old RR model's L5 overlapped by 15 m2). Guards: placement.test.mjs (21 links; ramps carry rise_m, < 2.5 m, <= 1:8;
 RR's reference from its own labels now), tests/indoor_round13.test.mjs; UI check expects K L2-L5.
+
+## Round 14 (2026-12-22): 3D view without buildings and names in front of the floors
+
+Request: with a building entered or a route shown in 3D, extruded neighbours hid parts of the floor plans. Chosen: only the buildings
+in the way go flat (option c), depending on the view; the others stay 3D. js/occlude.js (pure functions, tests/occlude.test.mjs): lines
+of sight from the camera to sample points of the shown and the lowest floor of each entered building (z >= 17.5) and to the route; a
+building one of them passes below its roof is drawn flat (layers campus-bldg-occ, -line; feature property occ_id). js/app.js
+updateOccluders: at most every 120 ms while the view moves (about 3 ms), a building gets its height back 0.4 s after it is out of the way.
+Names of other buildings that would lie over the entered buildings' stacked floors on screen are hidden (label box against the hull of
+the floors); label anchors are now one point per building (source campus-bldg-pt), so a name no longer appears twice at a tile edge.
+The other floors' faint walls (walls-3d-other) are drawn last: drawn before the selected floor they cut holes into it (depth test).
+Pixel check over 6 buildings x 6 directions: room points not shown clearly 141 -> 2 of 918 (former release -> this one); names over
+room points 100 -> 0 of 908. 2D is unchanged.

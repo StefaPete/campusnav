@@ -1099,6 +1099,36 @@ try {
     const lv2 = await ent();
     check('old ?level= links: with a room -> its building at that floor (K L4); without one -> ignored (nothing entered)',
       lv1.entered === 'K:L4' && lv2.entered === '', JSON.stringify([lv1.entered, lv2.entered]));
+    // 2026-12-22 3D: buildings between the viewer and the entered floors are flat, the others extruded; it follows the view; names of
+    // other buildings over the floors are hidden; all back when the building is left or in 2D
+    await open('?campus=CITY_WEST&enter=BH:L4');
+    await waitFor('campusnav.state.entered.length > 0', 8000).catch(() => {});
+    await ev(`document.getElementById('tilt').click()`); await sleep(900);
+    const occAt = async (bearing) => {
+      await ev(`(() => { const b = campusnav.state.entered[0].ind.bounds; campusnav.map.jumpTo({ center: [(b[0][0] + b[1][0]) / 2, (b[0][1] + b[1][1]) / 2],
+        zoom: 18.1, pitch: 60, bearing: ${bearing} }); })()`);
+      await sleep(1000); await tilesReady().catch(() => {}); await sleep(600);
+      return ev(`(() => { const m = campusnav.map, ids = (l) => new Set(m.queryRenderedFeatures({ layers: l }).map((f) => f.properties.occ_id));
+        const flat = campusnav.flatBuildings, up = ids(['campus-bldg-3d', 'campus-bldg-indoor-3d', 'campus-bldg-indoor-out-3d']), fl = ids(['campus-bldg-occ']);
+        const hid = campusnav.hiddenLabels, labs = ids(['campus-bldg-label', 'campus-bldg-indoor-label-out']);
+        const e = campusnav.state.entered[0], xy = e.ind.rooms.filter((r) => r.level === e.level).map((r) => m.project([r.lon, r.lat]));
+        return { flat: flat.map((p) => p.has_indoor || p.osm_name || p.bldg_name || '?'), up: up.size, noneUp: flat.every((p) => !up.has(p.occ_id)),
+          drawn: flat.some((p) => fl.has(p.occ_id)), hid: hid.map((p) => p.has_indoor ?? '').filter(Boolean), noneLab: hid.every((p) => !labs.has(p.occ_id)), labs: labs.size,
+          rooms: xy.length }; })()`);
+    };
+    const oN = await occAt(-20), oS = await occAt(160);
+    await shot('occluders_3d');
+    check('3D, BH entered: buildings in the way flat (HH from the south, not from the north), the others extruded; names over the floors hidden, others kept',
+      oN.flat.includes('HH') && !oS.flat.includes('HH') && !oN.flat.includes('BH') && oN.up > 5 && oS.up > 5 && oN.noneUp && oS.noneUp && oN.drawn
+      && oN.hid.includes('Y') && oN.noneLab && oS.noneLab && oN.labs > 0, JSON.stringify({ oN, oS }));
+    check('3D: the other floors\' faint walls are drawn after the selected floor (they do not cut holes into it)', await ev(`(() => {
+      const o = campusnav.map.getStyle().layers.map((l) => l.id); return o.indexOf('walls-3d-other') > Math.max(o.indexOf('rooms-3d'), o.indexOf('route-3d')); })()`));
+    await occAt(-20);
+    await ev(`document.querySelector('#floorsel .fx').click()`); await sleep(1200);
+    const oL = await ev(`[campusnav.flatBuildings.length, campusnav.hiddenLabels.length].join()`);
+    await ev(`document.getElementById('tilt').click()`); await sleep(900);
+    check('3D: leaving the building gives every building its height and name back; 2D has no such layer', oL === '0,0'
+      && await ev(`campusnav.flatBuildings.length === 0 && campusnav.map.getLayoutProperty('campus-bldg-occ', 'visibility') === 'none'`), oL);
     // 2026-12-15 AU shown as "101 Currie" (index.json name, aliases "101 Currie Street" and "AU")
     const auHits = {};
     for (const q of ['101 Currie', '101 Currie Street', 'AU']) {

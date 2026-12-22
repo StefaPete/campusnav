@@ -13,6 +13,7 @@ import { basemapStyle, contourLayers, HILLSHADE_EXAGGERATION } from './basemap.j
 import { bboxCentre, createLimits, startCampus } from './limits.js';
 import { cutLine, edgeLine, loadGraph, route } from './router.js';
 import { combineIndoor, loadIndoor, loadMerged, outdoorGraph, snap, snapFootprint } from './outdoor.js';
+import { anchorIn, boxHitsHull, cameraOf, gridIn, hull, labelSize, localFrame, occluders, prepareBuildings, toScreen } from './occlude.js';
 import { PROFILE_KINDS, profileData, renderProfile } from './profile.js';
 import { search, findRoom } from './search.js';
 
@@ -65,6 +66,8 @@ function labelLayout(nz, modelled) {
     'text-allow-overlap': false, 'text-padding': 2, 'text-max-width': 9,
     'symbol-sort-key': modelled ? 0 : ['case', ['to-boolean', ['get', 'bldg_no']], 1, 2] };
 }
+const PLAIN_LABELS = ['all', ['!', ['to-boolean', ['get', 'has_indoor']]],
+  ['!=', ['coalesce', ['get', 'bldg_no'], ['get', 'osm_name'], ['get', 'bldg_name'], ''], '']]; // non-modelled buildings with a name or code
 const BUILDING_ZOOM = 18.6;   // Enter building / building search: P fitted, at most this zoom
 const NAME_SOURCES = { lookup: 'campus map', osm: 'OpenStreetMap' };
 
@@ -176,7 +179,8 @@ const map = new maplibregl.Map({
 });
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
 map.touchPitch.disable();
-window.campusnav = { map, state, get graph() { return graph; }, visibleCentre: () => visibleCentre(), appStateUrl: () => appStateUrl() }; // handle for debugging and checks
+window.campusnav = { map, state, get graph() { return graph; }, visibleCentre: () => visibleCentre(), appStateUrl: () => appStateUrl(), get flatBuildings() { return occ.ids.map((i) => occ.data.features[i].properties); },
+  get hiddenLabels() { return occ.hidden.map((i) => occ.data.features[i].properties); } }; // handle for debugging and checks
 
 const empty = { type: 'FeatureCollection', features: [] };
 // entered buildings (2026-12-15; replace the campus-wide floor and the dark "no such floor" footprints): only entered buildings
@@ -212,6 +216,7 @@ map.on('load', () => {
   for (const id of ['route', 'ends', 'me', 'contours', 'walk-net', 'profile-pt']) map.addSource(id, { type: 'geojson', data: empty });
   map.addSource('campus-bldg', { type: 'geojson', data: empty,
     attribution: 'Buildings © OpenStreetMap contributors, Microsoft Building Footprints (ODbL)' });
+  map.addSource('campus-bldg-pt', { type: 'geojson', data: empty }); // label anchors: one point per building
   for (const l of contourLayers()) add({ ...l, layout: { ...l.layout, visibility: 'none' } });
   // campus buildings (file may be missing): light-grey extrusions (flat at pitch 0); the building with
   // indoor data (has_indoor) is drawn as its footprint only below INDOOR_SWITCH_ZOOM
@@ -243,6 +248,12 @@ map.on('load', () => {
     paint: { 'fill-color': '#e7b3cf', 'fill-opacity': 0.4 } });
   add({ id: 'campus-bldg-indoor-out-line', type: 'line', source: 'campus-bldg', filter: indoor, minzoom: INDOOR_SWITCH_ZOOM,
     paint: { 'line-color': '#b07a98', 'line-width': 0.8 } });
+  // 3D: buildings between the viewer and the entered floors / the route, drawn flat (updateOccluders)
+  const flatNow = ['in', ['get', 'occ_id'], ['literal', []]];
+  add({ id: 'campus-bldg-occ', type: 'fill', source: 'campus-bldg', filter: flatNow, layout: { visibility: 'none' },
+    paint: { 'fill-color': ['case', indoor, '#e7b3cf', bcol], 'fill-opacity': fade(0.9, 0.4, 17, 18) } });
+  add({ id: 'campus-bldg-occ-line', type: 'line', source: 'campus-bldg', filter: flatNow, layout: { visibility: 'none' },
+    paint: { 'line-color': ['case', indoor, '#b07a98', '#b5b1a8'], 'line-width': 0.8 } });
   const colour = ['match', ['get', 'category'], ...Object.entries(CATEGORY_COLOURS).flat(), '#efece6'];
   add({ id: 'outline-fill', minzoom: INDOOR_SWITCH_ZOOM, type: 'fill', source: 'outline',
     paint: { 'fill-color': '#ffffff', 'fill-opacity': fade(0.5, 1, INDOOR_SWITCH_ZOOM, 18) } });
@@ -254,12 +265,13 @@ map.on('load', () => {
   // stacked floors (3D on): selected floor (-3d) and the other floors (-3d-other); heights set in applyStack
   const stack = (id, source, extra, opacity) => add({ id, minzoom: INDOOR_SWITCH_ZOOM, type: 'fill-extrusion', source,
     layout: { visibility: 'none' }, paint: { 'fill-extrusion-opacity': opacity, 'fill-extrusion-base': 0, 'fill-extrusion-height': 1, ...extra } });
-  stack('walls-3d-other', 'walls', { 'fill-extrusion-color': OTHER_FLOOR.colour }, OTHER_FLOOR.opacity);
   stack('rooms-3d', 'rooms', { 'fill-extrusion-color': colour }, 1);
   stack('walls-3d', 'walls', { 'fill-extrusion-color': '#8d929b' }, 1);
   map.addSource('route3d', { type: 'geojson', data: empty });
   stack('route-3d', 'route3d', { 'fill-extrusion-color': ROUTE }, 0.95);
   stack('room-hl-3d', 'rooms', { 'fill-extrusion-color': ROUTE }, 0.9);
+  // last: see-through walls drawn earlier would block the selected floor and the route behind them (depth test), 2026-12-22
+  stack('walls-3d-other', 'walls', { 'fill-extrusion-color': OTHER_FLOOR.colour }, OTHER_FLOOR.opacity);
   add({ id: 'room-hl', minzoom: INDOOR_SWITCH_ZOOM, type: 'line', source: 'rooms', paint: { 'line-width': 3, 'line-color': '#222' } });
   // outdoor walking network (Phase 2f): shown while choosing a point on the map
   add({ id: 'walk-net', type: 'line', source: 'walk-net', layout: { visibility: 'none', 'line-cap': 'round' },
@@ -273,13 +285,12 @@ map.on('load', () => {
   const labelPaint = { 'text-color': '#4a4740', 'text-halo-color': '#ffffff', 'text-halo-width': 1.5 };
   // labels by zoom (2026-12-14): the full name from the campus's name zoom (labelZoom), below it the code; never overlapping
   // (collision, 2 px padding); modelled buildings' labels are placed first (their layer above, sort key), others may drop out
-  add({ id: 'campus-bldg-label', type: 'symbol', source: 'campus-bldg', minzoom: 15, filter: ['all', ['!', indoor],
-    ['!=', ['coalesce', ['get', 'bldg_no'], ['get', 'osm_name'], ['get', 'bldg_name'], ''], '']],
+  add({ id: 'campus-bldg-label', type: 'symbol', source: 'campus-bldg-pt', minzoom: 15, filter: PLAIN_LABELS,
   layout: { ...labelLayout(LABEL_NAME_ZOOM_DEFAULT, false), 'text-font': ['Noto Sans Medium'] }, paint: labelPaint }, true);
-  add({ id: 'campus-bldg-indoor-label', type: 'symbol', source: 'campus-bldg', filter: indoor, maxzoom: INDOOR_SWITCH_ZOOM,
+  add({ id: 'campus-bldg-indoor-label', type: 'symbol', source: 'campus-bldg-pt', filter: indoor, maxzoom: INDOOR_SWITCH_ZOOM,
     layout: { ...labelLayout(LABEL_NAME_ZOOM_DEFAULT, true), 'text-font': ['Noto Sans Medium'] },
     paint: { ...labelPaint, 'text-color': ROUTE } }, true);
-  add({ id: 'campus-bldg-indoor-label-out', type: 'symbol', source: 'campus-bldg', filter: indoor, minzoom: INDOOR_SWITCH_ZOOM,
+  add({ id: 'campus-bldg-indoor-label-out', type: 'symbol', source: 'campus-bldg-pt', filter: indoor, minzoom: INDOOR_SWITCH_ZOOM,
     layout: { ...labelLayout(LABEL_NAME_ZOOM_DEFAULT, true), 'text-font': ['Noto Sans Medium'] },
     paint: { ...labelPaint, 'text-color': ROUTE } }, true);
   map.addLayer({ id: 'ends', type: 'circle', source: 'ends', paint: {
@@ -299,13 +310,13 @@ map.on('load', () => {
   map.on('mouseenter', 'rooms-fill', () => { map.getCanvas().style.cursor = 'pointer'; });
   map.on('mouseleave', 'rooms-fill', () => { map.getCanvas().style.cursor = ''; });
   // popups only for modelled (indoor) buildings; a click on any other building does nothing (2026-12-14)
-  for (const id of ['campus-bldg-indoor', 'campus-bldg-indoor-out', 'campus-bldg-indoor-3d', 'campus-bldg-indoor-out-3d']) {
+  for (const id of ['campus-bldg-indoor', 'campus-bldg-indoor-out', 'campus-bldg-indoor-3d', 'campus-bldg-indoor-out-3d', 'campus-bldg-occ']) {
     map.on('click', id, (e) => {
-      if (state.choosing) return;
+      if (state.choosing || !e.features[0].properties.has_indoor) return;
       if (map.queryRenderedFeatures(e.point, { layers: ['rooms-fill'] }).length) return; // rooms first
       openBuilding(e.features[0].properties, e.lngLat);
     });
-    map.on('mouseenter', id, () => { if (!state.choosing) map.getCanvas().style.cursor = 'pointer'; });
+    map.on('mouseenter', id, (e) => { if (!state.choosing && e.features[0].properties.has_indoor) map.getCanvas().style.cursor = 'pointer'; });
     map.on('mouseleave', id, () => { if (!state.choosing) map.getCanvas().style.cursor = ''; });
   }
   map.on('zoom', updateLabels);
@@ -413,8 +424,12 @@ async function setCampus(id, { move }) {
     type: 'Feature', properties: { kind: graph.edges[i][4] },
     geometry: { type: 'LineString', coordinates: g.map(([x, y]) => [x, y]) } }] : [])) } : empty);
   map.getSource('contours').setData(contours ?? empty);
+  buildings?.features.forEach((f, i) => { f.properties.occ_id = i; });
   map.getSource('campus-bldg').setData(buildings ?? empty);
+  map.getSource('campus-bldg-pt').setData({ type: 'FeatureCollection', features: (buildings?.features ?? []).map((f) => ({ type: 'Feature',
+    properties: f.properties, geometry: { type: 'Point', coordinates: anchorIn(f.geometry) } })) });
   state.bldgData = buildings;
+  resetOccluders();
   for (const k of ['from', 'to']) $(`${k}-pick`).hidden = !outdoorOn();
   updateHints(); // From / To hints of this campus
   state.campusData = { contours: !!contours, buildings: full ? 'full' : buildings ? 'public' : 'none' };
@@ -580,7 +595,8 @@ function applyLevel() {
   const f = onLevel(), codes = enteredCodes();
   for (const id of ['outline-fill', 'outline-line', 'rooms-fill', 'rooms-line', 'walls-flat']) map.setFilter(id, f);
   const out = ['all', ['to-boolean', ['get', 'has_indoor']], ['!', ['in', ['get', 'has_indoor'], ['literal', codes]]]];
-  for (const id of ['campus-bldg-indoor-out', 'campus-bldg-indoor-out-line', 'campus-bldg-indoor-out-3d', 'campus-bldg-indoor-label-out']) map.setFilter(id, out);
+  for (const id of ['campus-bldg-indoor-out', 'campus-bldg-indoor-out-line']) map.setFilter(id, out);
+  applyOccluders(); // campus-bldg-indoor-out-3d, -label-out: the same without the buildings in the way / the labels over the floors
   // route parts outdoors, on an entered building's floor and in buildings not entered (their line only) are drawn active,
   // other floors dashed
   const active = ['any', ['==', ['get', 'bldg'], ''], f, ['!', ['in', ['get', 'bldg'], ['literal', codes]]]];
@@ -596,8 +612,101 @@ function applyLevel() {
   renderFloorSel();
   renderStrip();
   updateLabels();
+  updateOccluders();
   if (urlReady) syncUrl();
 }
+
+// ---------- 3D: buildings in the way are drawn flat (2026-12-22) ----------
+// While floors are shown (a building entered, building view) or a route is drawn, every building that hides part of them from the
+// current viewpoint loses its extrusion (campus-bldg-occ: flat footprint) and gets it back when the view turns; the others stay 3D.
+const OCC_EVERY_MS = 120, OCC_HOLD_MS = 400; // recomputed while moving; a building stays flat this long after it last was in the way
+const occ = { ids: [], seen: new Map(), last: 0, timer: 0, data: null, toLocal: null, bldgs: [], grids: new Map(), hidden: [], anchors: [] };
+const bldgHeight = (p) => Math.max(MIN_EXTRUDE_M, p.extrude_m ?? p.height_m ?? (p.floors ?? DEFAULT_FLOORS) * STOREY_M);
+function resetOccluders() {
+  occ.data = state.bldgData;
+  occ.seen.clear();
+  occ.grids.clear();
+  occ.ids = [];
+  occ.hidden = [];
+  const f = occ.data?.features ?? [];
+  occ.toLocal = f.length ? localFrame(centre(f[0].geometry)) : null;
+  occ.bldgs = f.length ? prepareBuildings(f, bldgHeight, occ.toLocal) : [];
+  occ.anchors = f.map((x) => [...occ.toLocal(anchorIn(x.geometry)), 0]);
+}
+function applyOccluders() {
+  const indoor = ['to-boolean', ['get', 'has_indoor']], flat = ['in', ['get', 'occ_id'], ['literal', occ.ids]];
+  const out = ['all', indoor, ['!', ['in', ['get', 'has_indoor'], ['literal', enteredCodes()]]]];
+  const up = (f) => (occ.ids.length ? ['all', f, ['!', flat]] : f);
+  map.setFilter('campus-bldg-3d', up(['!', indoor]));
+  map.setFilter('campus-bldg-indoor-3d', up(indoor));
+  map.setFilter('campus-bldg-indoor-out-3d', up(out));
+  for (const id of ['campus-bldg-occ', 'campus-bldg-occ-line']) map.setFilter(id, flat);
+  const show = (f) => (occ.hidden.length ? ['all', f, ['!', ['in', ['get', 'occ_id'], ['literal', occ.hidden]]]] : f);
+  map.setFilter('campus-bldg-label', show(PLAIN_LABELS));
+  map.setFilter('campus-bldg-indoor-label-out', show(out));
+}
+// names of other buildings that would lie over the entered buildings' floors on screen (all their stacked floors): not shown
+function labelsOverFloors(cam, view) {
+  if (map.getZoom() < INDOOR_SWITCH_ZOOM || !state.entered.length) return [];
+  const gap = campusesJson?.floor_gap_m ?? DEFAULT_FLOOR_GAP_M, lo = Math.min(...campusLevels()), zoom = map.getZoom();
+  const hulls = state.entered.map(({ ind }) => hull(ind.outlines.flatMap(({ level, outline }) => {
+    const z = Math.max(0, level - lo) * gap;
+    return (outline.type === 'Polygon' ? [outline.coordinates] : outline.coordinates).flatMap((p) => p[0])
+      .flatMap((c) => { const [x, y] = occ.toLocal(c); return [toScreen(cam, [x, y, z], view), toScreen(cam, [x, y, z + SLAB_M + STACK_WALL_M], view)]; });
+  }).filter(Boolean)));
+  const nz = LABEL_NAME_ZOOM[state.campus] ?? LABEL_NAME_ZOOM_DEFAULT, full = zoom >= nz, codes = enteredCodes(), out = [];
+  const size = full ? Math.min(14, 11 + ((zoom - nz) / (Math.max(18, nz + 0.5) - nz)) * 3) : 11;
+  occ.data.features.forEach(({ properties: p }, i) => {
+    if (codes.includes(p.has_indoor)) return;
+    const at = toScreen(cam, occ.anchors[i], view);
+    if (!at) return;
+    const code = p.bldg_no || p.osm_name || '', name = p.indoor_name ?? p.bldg_name ?? p.osm_name ?? code;
+    const [w, h] = labelSize(!full ? [[code, 1]] : p.has_indoor ? [[name, 1.1], [`indoor map · ${p.indoor_range ?? ''}`, 0.8]] : [[name, 1]], size);
+    if (hulls.some((q) => boxHitsHull([at[0] - w / 2 - 3, at[1] - h / 2 - 3, at[0] + w / 2 + 3, at[1] + h / 2 + 3], q))) out.push(i);
+  });
+  return out;
+}
+// what must stay visible, as [x, y, z]: the shown floor and the lowest floor of each entered building, and the route
+function occlusionTargets() {
+  const near = map.getZoom() >= INDOOR_SWITCH_ZOOM, pts = [];
+  const gap = campusesJson?.floor_gap_m ?? DEFAULT_FLOOR_GAP_M, lo = Math.min(...campusLevels());
+  const z = (level) => Math.max(0, level - lo) * gap + SLAB_M;
+  if (near) for (const { ind, level } of state.entered) for (const l of new Set([level, Math.min(...ind.levels)])) {
+    const key = `${ind.code}:${l}`;
+    if (!occ.grids.has(key)) occ.grids.set(key, ind.outlines.filter((o) => o.level === l).flatMap((o) => gridIn(o.outline, occ.toLocal)));
+    for (const [x, y] of occ.grids.get(key)) pts.push([x, y, z(l)]);
+  }
+  if (state.result?.found) for (const [a, b] of state.routeLine ?? []) {
+    if (a[3] !== '' && !near) continue; // indoor strips are drawn in the building view only
+    const p = occ.toLocal(a), q = occ.toLocal(b), n = Math.max(1, Math.ceil(Math.hypot(q[0] - p[0], q[1] - p[1]) / 5));
+    for (let i = 0; i <= n; i++) pts.push([p[0] + ((q[0] - p[0]) * i) / n, p[1] + ((q[1] - p[1]) * i) / n, a[3] === '' ? 0 : z(a[2])]);
+  }
+  return pts;
+}
+function updateOccluders() {
+  if (!map.getLayer('campus-bldg-occ')) return;
+  clearTimeout(occ.timer);
+  const now = performance.now(), wait = occ.last + OCC_EVERY_MS - now;
+  if (wait > 0) { occ.timer = setTimeout(updateOccluders, wait); return; }
+  occ.last = now;
+  let hits = new Set(), hidden = [];
+  const pts = state.tilt && occ.bldgs.length ? occlusionTargets() : [];
+  if (pts.length) {
+    const c = map.getCenter(), el = map.getContainer(), width = el.clientWidth, height = el.clientHeight;
+    const cam = cameraOf({ center: [c.lng, c.lat], zoom: map.getZoom(), pitch: map.getPitch(), bearing: map.getBearing(),
+      fov: map.getVerticalFieldOfView(), width, height }, occ.toLocal);
+    const near = map.getZoom() >= INDOOR_SWITCH_ZOOM, mid = map.project(c);
+    // the entered buildings themselves have no extrusion in the building view
+    hits = occluders(cam, pts, near ? occ.bldgs.filter((b) => !enteredCodes().includes(occ.data.features[b.id].properties.has_indoor)) : occ.bldgs);
+    hidden = labelsOverFloors(cam, { width, height, shift: [mid.x - width / 2, mid.y - height / 2] });
+    for (const i of hits) occ.seen.set(i, now);
+    for (const [i, t] of occ.seen) if (now - t > OCC_HOLD_MS) occ.seen.delete(i);
+    if (occ.seen.size > hits.size) occ.timer = setTimeout(updateOccluders, OCC_HOLD_MS); // give the others back when the view rests
+  } else occ.seen.clear();
+  const ids = [...occ.seen.keys()].sort((a, b) => a - b);
+  if (ids.join() !== occ.ids.join() || hidden.join() !== occ.hidden.join()) { occ.ids = ids; occ.hidden = hidden; applyOccluders(); }
+}
+map.on('move', () => { if (state.tilt) updateOccluders(); });
 
 // floors the route uses, per building: "JS:4"
 function usedLevels() { return new Set(state.result?.found ? state.result.legs.map(([l, b]) => `${b}:${l}`) : []); }
@@ -825,6 +934,7 @@ function update() {
   updateHints();
   computeRoute();
   if (!state.result?.found) for (const p of [state.from, state.to]) { const b = endBuilding(p); if (b) useBuilding(b.code, b.level); }
+  updateOccluders();
   syncUrl();
 }
 
@@ -921,6 +1031,7 @@ function drawRoute(r) {
     seg.push(c);
   }
   features.push(seg);
+  state.routeLine = features.flatMap((s) => s.slice(1).map((c, i) => [s[i], c])); // for the buildings in the way (3D)
   map.getSource('route').setData({ type: 'FeatureCollection', features: features.filter((s) => s.length > 1).map((s) => ({
     type: 'Feature', properties: { level: s[0][2], bldg: s[0][3] },
     geometry: { type: 'LineString', coordinates: s.map(([x, y]) => [x, y]) } })) });
@@ -1349,6 +1460,7 @@ $('tilt').onclick = () => {
   for (const id of ['outline-fill', 'outline-line', 'rooms-fill', 'rooms-line', 'walls-flat', 'room-hl']) map.setLayoutProperty(id, 'visibility', vis(!state.tilt));
   // 2D: every building flat, no extrusion, no tilt (maxPitch 0, no touch pitch); 3D: every building extruded, tilt up to MAX_PITCH_3D
   for (const id of ['campus-bldg-3d', 'campus-bldg-indoor-3d', 'campus-bldg-indoor-out-3d']) map.setLayoutProperty(id, 'visibility', vis(state.tilt));
+  for (const id of ['campus-bldg-occ', 'campus-bldg-occ-line']) map.setLayoutProperty(id, 'visibility', vis(state.tilt));
   for (const id of ['campus-bldg-flat', 'campus-bldg-flat-line', 'campus-bldg-indoor', 'campus-bldg-indoor-line',
     'campus-bldg-indoor-out', 'campus-bldg-indoor-out-line']) map.setLayoutProperty(id, 'visibility', vis(!state.tilt));
   map.setMaxPitch(state.tilt ? MAX_PITCH_3D : 0);
