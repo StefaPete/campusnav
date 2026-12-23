@@ -4,7 +4,8 @@ import { loadGraph } from './router.js';
 
 // Merged graph JSON for loadGraph: indoor nodes (z = ground_m + z_floor), outdoor nodes (level 0, z AHD),
 // indoor + outdoor edges, connector edges (kind 'entrance') from each P entrance (matched by position,
-// <= 1 m) to its outdoor node. Outdoor steps are a step kind (skipped in step-free mode).
+// <= 1 m) to its outdoor node ('entrance_steps' where it has a step: indoor.stepped_entrances). Outdoor steps and such
+// entrances are step kinds (skipped in step-free mode).
 export function mergeGraph(indoor, outdoor, { groundM, levels }) {
   const zf = new Map(levels.map((l) => [l.level, l.z_floor]));
   const n0 = indoor.nodes.length, e0 = indoor.edges.length;
@@ -18,11 +19,11 @@ export function mergeGraph(indoor, outdoor, { groundM, levels }) {
       (indoor.nodes[i][1] - c.entrance[1]) * ky)]).sort((a, b) => a[1] - b[1])[0];
     if (!near || near[1] > 1) { missing.push(c.entrance); continue; }
     const sec = Math.round((c.length_m / outdoor.walk_speed) * 100) / 100;
-    edges.push([near[0], c.node + n0, sec, sec, 'entrance']);
+    edges.push([near[0], c.node + n0, sec, sec, indoor.stepped_entrances?.includes(near[0]) ? 'entrance_steps' : 'entrance']);
   }
   const geom = new Array(e0).fill(null).concat(outdoor.geom, new Array(edges.length - e0 - outdoor.geom.length).fill(null));
   return {
-    ...indoor, nodes, edges, geom, step_kinds: ['steps'],
+    ...indoor, nodes, edges, geom, step_kinds: ['steps', 'entrance_steps'],
     outdoor: { node0: n0, edge0: e0, edges: outdoor.edges.length, missing,
       entrances: outdoor.entrances.map((e) => ({ ...e, node: e.node + n0 })) },
   };

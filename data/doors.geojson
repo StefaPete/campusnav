@@ -20,8 +20,7 @@
 {"type":"Feature","properties":{"cand_id":"L1-D014","level":1,"kind":"door","room_a":"L1-P1-51A","room_b":"L1-P1-51"},"geometry":{"type":"Point","coordinates":[138.6184449,-34.808547]}},
 {"type":"Feature","properties":{"cand_id":"L1-D015","level":1,"kind":"door","room_a":"L1-P1-69","room_b":"L1-P1-47"},"geometry":{"type":"Point","coordinates":[138.6183936,-34.8085337]}},
 {"type":"Feature","properties":{"cand_id":"L1-D016","level":1,"kind":"door","room_a":"L1-P1-69","room_b":"L1-P1-69C"},"geometry":{"type":"Point","coordinates":[138.6184052,-34.8085264]}},
-{"type":"Feature","properties":{"cand_id":"L1-D017","level":1,"kind":"door","room_a":"L1-P1-76","room_b":"L1-P1-22"},"geometry":{"type":"Point","coordinates":[138.6185273,-34.8087902]}},
-{"type":"Feature","properties":{"cand_id":"L1-D018","level":1,"kind":"door","room_a":"L1-P1-76","room_b":"L1-P1-57"},"geometry":{"type":"Point","coordinates":[138.6185135,-34.8087899]}},
+{"type":"Feature","properties":{"cand_id":"L1-D017","level":1,"kind":"entrance","room_a":"L1-P1-76","room_b":null},"geometry":{"type":"Point","coordinates":[138.6185204,-34.8087901]}},
 {"type":"Feature","properties":{"cand_id":"L1-D019","level":1,"kind":"door","room_a":"L1-P1-03","room_b":"L1-P1-70"},"geometry":{"type":"Point","coordinates":[138.6185457,-34.8087351]}},
 {"type":"Feature","properties":{"cand_id":"L1-D020","level":1,"kind":"door","room_a":"L1-P1-70","room_b":"L1-P1-04"},"geometry":{"type":"Point","coordinates":[138.6185395,-34.8087228]}},
 {"type":"Feature","properties":{"cand_id":"L1-D021","level":1,"kind":"door","room_a":"L1-P1-05A","room_b":"L1-P1-05"},"geometry":{"type":"Point","coordinates":[138.6185684,-34.8087087]}},
@@ -81,7 +80,7 @@
 {"type":"Feature","properties":{"cand_id":"L1-D075","level":1,"kind":"door","room_a":"L1-P1-77","room_b":"L1-P1-73"},"geometry":{"type":"Point","coordinates":[138.6190164,-34.8087504]}},
 {"type":"Feature","properties":{"cand_id":"L1-D076","level":1,"kind":"door","room_a":"L1-P1-73","room_b":"L1-P1-20"},"geometry":{"type":"Point","coordinates":[138.6190134,-34.8086894]}},
 {"type":"Feature","properties":{"cand_id":"L1-D077","level":1,"kind":"door","room_a":"L1-P1-73","room_b":"L1-P1-16"},"geometry":{"type":"Point","coordinates":[138.6190136,-34.8086006]}},
-{"type":"Feature","properties":{"cand_id":"L1-D078","level":1,"kind":"door","room_a":"L1-P1-72","room_b":"L1-P1-33"},"geometry":{"type":"Point","coordinates":[138.6190213,-34.8085173]}},
+{"type":"Feature","properties":{"cand_id":"L1-D078","level":1,"kind":"entrance","room_a":"L1-P1-72","room_b":null},"geometry":{"type":"Point","coordinates":[138.6190213,-34.8085173]}},
 {"type":"Feature","properties":{"cand_id":"L1-D079","level":1,"kind":"door","room_a":"L1-P1-30","room_b":"L1-P1-73"},"geometry":{"type":"Point","coordinates":[138.6190308,-34.8086964]}},
 {"type":"Feature","properties":{"cand_id":"L1-D080","level":1,"kind":"door","room_a":"L1-P1-31","room_b":"L1-P1-73"},"geometry":{"type":"Point","coordinates":[138.6190315,-34.8086263]}},
 {"type":"Feature","properties":{"cand_id":"L1-D081","level":1,"kind":"door","room_a":"L1-P1-31B","room_b":"L1-P1-31"},"geometry":{"type":"Point","coordinates":[138.619053,-34.8086269]}},
@@ -218,6 +217,10 @@
 {"type":"Feature","properties":{"cand_id":"L2-X005","level":2,"kind":"door","room_a":"L2-P2-28","room_b":"L2-P2-64"},"geometry":{"type":"Point","coordinates":[138.618943,-34.8087481]}},
 {"type":"Feature","properties":{"cand_id":"L2-X006","level":2,"kind":"door","room_a":"L2-P2-64","room_b":"L2-P2-24A"},"geometry":{"type":"Point","coordinates":[138.6190004,-34.8087482]}},
 {"type":"Feature","properties":{"cand_id":"L2-X007","level":2,"kind":"door","room_a":"L2-P2-62","room_b":"L2-P2-31"},"geometry":{"type":"Point","coordinates":[138.6190273,-34.8086268]}},
-{"type":"Feature","properties":{"cand_id":"L2-X008","level":2,"kind":"door","room_a":"L2-P2-59","room_b":"L2-P2-05A"},"geometry":{"type":"Point","coordinates":[138.6184636,-34.808694]}}
+{"type":"Feature","properties":{"cand_id":"L2-X008","level":2,"kind":"door","room_a":"L2-P2-59","room_b":"L2-P2-05A"},"geometry":{"type":"Point","coordinates":[138.6184636,-34.808694]}},
+{"type":"Feature","properties":{"cand_id":"L1-S001","level":1,"kind":"opening","room_a":"L1-P1-72","room_b":"L1-P1-73"},"geometry":{"type":"Point","coordinates":[138.6190183,-34.8085736]}},
+{"type":"Feature","properties":{"cand_id":"L2-S002","level":2,"kind":"opening","room_a":"L2-P2-62","room_b":"L2-P2-63"},"geometry":{"type":"Point","coordinates":[138.6190177,-34.8086408]}},
+{"type":"Feature","properties":{"cand_id":"L2-S003","level":2,"kind":"opening","room_a":"L2-P2-63","room_b":"L2-P2-64"},"geometry":{"type":"Point","coordinates":[138.6190166,-34.8087455]}},
+{"type":"Feature","properties":{"cand_id":"L2-S004","level":2,"kind":"opening","room_a":"L2-P2-64","room_b":"L2-P2-65"},"geometry":{"type":"Point","coordinates":[138.6187725,-34.8087522]}}
 ]
 }

@@ -6,7 +6,7 @@ residential / unclassified / tertiary (+ outdoor.join_extra per campus, Phase 2h
 components; the largest component kept.
 Topology nodes at junctions, ends and kind changes; each edge keeps its geometry densified to <= densify_m with
 z (DEM, AHD) per vertex: nodata interpolated, interior smoothed (moving median), bridges linear between their
-ends. Connectors: each P entrance (graph.json entrances, matched later by position) and each OSM entrance node to
+ends. Footpaths that OSM lacks: config extra_ways. Connectors: each P entrance (graph.json entrances, matched later by position) and each OSM entrance node to
 a new node at the nearest walk edge; longer than connector_flag_m is flagged.
 -> data/campus/<ID>/outdoor_graph.json (ODbL): nodes [lon, lat, z], edges [source, target, cost, seconds, kind]
 (walk | steps | entrance; seconds = length / walk speed, cost = seconds), geom per edge [[lon, lat, z], ...],
@@ -187,7 +187,8 @@ def build(cfg, cid, bbox, data_dir: Path, work: Path, P_entrances, summary: dict
         nz[i] = z
         return i
 
-    def attach(x, y):
+    def attach(x, y, within=None):
+        """Node of the network nearest (x, y), its walk edge split there; farther than 'within': a new node of its own."""
         best = None
         for k, e in enumerate(edges):
             if e[6] != "walk":
@@ -197,6 +198,8 @@ def build(cfg, cid, bbox, data_dir: Path, work: Path, P_entrances, summary: dict
             if best is None or d < best[0]:
                 best = (d, k, line.project(Point(x, y)), line)
         d, k, m, line = best
+        if within is not None and d > within:
+            return new_node(x, y, float(zs([x], [y])[0])), 0.0
         e = edges[k]
         cum = np.concatenate([[0], np.cumsum(np.hypot(np.diff(e[2]), np.diff(e[3])))])
         if m <= 0.5:
@@ -213,6 +216,17 @@ def build(cfg, cid, bbox, data_dir: Path, work: Path, P_entrances, summary: dict
         edges[k] = a
         edges.append(b)
         return nn, d
+
+    for way in (O.get("extra_ways") or {}).get(cid, []):  # footpaths that OSM lacks
+        pts = [(q.x, q.y) for q in to7854(way)]
+        a, b = attach(*pts[0], within=1.0)[0], attach(*pts[-1], within=1.0)[0]
+        line = LineString([node_xy[a], *pts[1:-1], node_xy[b]])
+        k = max(1, int(np.ceil(line.length / O["densify_m"])))
+        cuts = sorted({*np.linspace(0, line.length, k + 1), *(line.project(Point(q)) for q in pts[1:-1])})
+        x, y = np.array([line.interpolate(t).coords[0] for t in cuts]).T
+        z = zs(x, y)
+        z[0], z[-1] = nz[a], nz[b]
+        edges.append([a, b, x, y, z, line.length, "walk", False])
 
     E = gpd.GeoSeries.from_xy(*np.array([p[:2] for p in P_entrances]).T, crs=4326).to_crs(7854) if P_entrances else []
     connectors = []

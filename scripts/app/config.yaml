@@ -24,6 +24,14 @@ outdoor:                       # Phase 2f (build_outdoor.py): OSM walking networ
   # way touching >= 2 components). CBD arterials (North Terrace, Frome Road) are secondary with footpaths on both
   # sides but few separately mapped sidewalks; without them the City East / West paths fall apart at those roads.
   join_extra: {CITY_EAST: [secondary, secondary_link], CITY_WEST: [secondary, secondary_link]}
+  # footpaths that OSM lacks, [lon, lat] ...: joined to the network where an end lies on it. P Building: walked by the laser scanner
+  # (Round 16, 2026-12-23): from the crossing to the main entrance south-west; south-east exit to the lane; along the east side; to the car park path
+  extra_ways:
+    MAWSON_LAKES:
+      - [[138.6182998, -34.8088702], [138.6183008, -34.8088402], [138.6183566, -34.8088294], [138.6184180, -34.8088249], [138.6184618, -34.8088186], [138.6184892, -34.8088132], [138.6185166, -34.8088051]]
+      - [[138.6190100, -34.8089218], [138.6190094, -34.8088492], [138.6190127, -34.8088069]]
+      - [[138.6190094, -34.8088492], [138.6190335, -34.8088635], [138.6190598, -34.8088572], [138.6190763, -34.8088501], [138.6190927, -34.8088393], [138.6191036, -34.8088267], [138.6191157, -34.8088051], [138.6191234, -34.8087808], [138.6191321, -34.8087484], [138.6191420, -34.8087098], [138.6191431, -34.8086792], [138.6191343, -34.8086486], [138.6191190, -34.8086216], [138.6191157, -34.8085785], [138.6191157, -34.8085569], [138.6191113, -34.8085290], [138.6190971, -34.8085056], [138.6190828, -34.8084948], [138.6190664, -34.8084867], [138.6190467, -34.8084795], [138.6190204, -34.8084723], [138.6190007, -34.8084678], [138.6189788, -34.8084642], [138.6189525, -34.8084562], [138.6189163, -34.8084427]]
+      - [[138.6191343, -34.8086486], [138.6192200, -34.8086260]]
   largest_min_share: 0.9        # warning if the kept (largest) component has fewer of the nodes (Mawson Lakes: 99 %)
 
 basemap:

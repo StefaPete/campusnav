@@ -182,7 +182,7 @@ for (const c of cs.filter((x) => x.outdoor_routing)) {
     `${n} nodes, ${og.edges.length} edges, ${vs.length} vertices, kinds ${[...kinds].join('/')}, ${(size / 1024).toFixed(0)} kB`);
   const lens = og.connectors.map((x) => x.length_m);
   if (c.pilot) {
-    check(`${c.outdoor_graph}: ${lens.length} P entrance connectors, each <= 30 m`, lens.length === 5 && lens.every((l) => l <= 30),
+    check(`${c.outdoor_graph}: ${lens.length} P entrance connectors, each <= 30 m`, lens.length === graph.entrances.length && lens.every((l) => l <= 30),
       lens.join(', ') + ' m');
   } else check(`${c.outdoor_graph}: no indoor data, no entrance connectors (Phase 2h)`, lens.length === 0, `${lens.length}`);
   // Phase 2h: buildings with their centre in the campus aoi_bbox within 50 m (the snap limit) of a path

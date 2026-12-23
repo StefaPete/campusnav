@@ -315,13 +315,45 @@ def room_graph(g, room, anchors, factor, rid=None):
     return vis[0][0]
 
 
+# Doors the candidates step paired with two rooms although they lead outside, as the laser scan shows (Round 16, 2026-12-23: the
+# scanner walked through them): id -> (corridor inside, the other leaf of a double door: dropped, the entrance is between both)
+OUTSIDE_DOORS = {"L1-D017": ("L1-P1-76", "L1-D018"),  # main entrance south-west, automatic door beside the reception
+                 "L1-D078": ("L1-P1-72", None)}       # north-east
+STEPPED = {"L1-D078"}  # entrances with a step, measured in the scan (13 cm; the other six are level or have a ramp): no step-free way in
+
+
+# Doorways between two corridors that the plan shows only as a line across the way (the scanner walked through all of them)
+PASSAGES = [("L1-P1-72", "L1-P1-73"), ("L2-P2-62", "L2-P2-63"), ("L2-P2-63", "L2-P2-64"), ("L2-P2-64", "L2-P2-65")]
+
+
+def passages(rooms):
+    rows = []
+    for i, (a, b) in enumerate(PASSAGES, 1):
+        p, q = rooms.geometry[a], rooms.geometry[b]
+        d, level = p.distance(q) / 2 + 0.08, int(rooms["level"][a])
+        seam = p.buffer(d, join_style="mitre").intersection(q.buffer(d, join_style="mitre"))
+        rows.append(dict(cand_id=f"L{level}-S{i:03d}", level=level, kind="opening", status="ok", note="", room_a=a, room_b=b, geometry=seam.centroid))
+    return gpd.GeoDataFrame(rows, crs=rooms.crs)
+
+
+def lead_outside(doors):
+    doors = doors.copy()
+    for cid, (room, leaf) in OUTSIDE_DOORS.items():
+        k, m = doors["cand_id"] == cid, doors["cand_id"] == leaf
+        if k.any() and m.any():
+            doors.loc[k, "geometry"] = shapely.union_all(doors.geometry[k | m].values).centroid
+        doors.loc[k, ["kind", "room_a", "room_b"]] = ["entrance", room, None]
+        doors = doors[~m]
+    return doors
+
+
 def read_edits(path):
     doors, conns = read(path, "doors_review"), read(path, "connectors")
     pending = doors[(doors["note"].fillna("") != "") & (doors["status"] == "auto")]
     if len(pending):
         sys.exit("flagged doors_review rows still status=auto (set ok, edit or reject): "
                  + ", ".join(pending["cand_id"]))
-    return doors[doors["status"] != "reject"], conns[conns["status"] != "reject"], int((doors["status"] == "reject").sum())
+    return lead_outside(doors[doors["status"] != "reject"]), conns[conns["status"] != "reject"], int((doors["status"] == "reject").sum())
 
 
 def components(n, edges, skip=()):
@@ -346,15 +378,17 @@ def build(cfg, use_anchor=True):
     src = cfg["indoor_gpkg"]
     rooms = read(src, "rooms").set_index("room_id", drop=False)
     doors, conns, n_rejected = read_edits(cfg["edits_gpkg"])
+    doors = pd.concat([doors, passages(rooms)], ignore_index=True)
     fails, g = [], Graph()
     anchors = {rid: [] for rid in rooms.index}
 
-    door_nodes, entrances = [], []
+    door_nodes, entrances, stepped = [], [], []
     for d in doors.itertuples():
         n = g.node(d.geometry, d.level)
         door_nodes.append(n)
         if d.kind == "entrance":
             entrances.append(n)
+            stepped += [n] if d.cand_id in STEPPED else []
         for rid in (d.room_a, d.room_b):
             if isinstance(rid, str) and rid:
                 if rid in anchors:
@@ -397,7 +431,7 @@ def build(cfg, use_anchor=True):
     anchor_lines, anchor_summary = anchor_qa(src, anchor_note, fails)
     qa = qa_checks(rooms, doors, conns, n_rejected, g, centres, conn_kinds, stops, attachments, fails)
     cfg["qa_report"].write_text(qa["report"] + "\n" + "\n".join(anchor_lines) + "\n", encoding="utf-8")
-    export(cfg, src, rooms, doors, g, centres, entrances, conn_kinds, anchor_note)
+    export(cfg, src, rooms, doors, g, centres, entrances, stepped, conn_kinds, anchor_note)
     review = anchor_review(cfg, src, g, centres, conn_kinds) if ANCHOR else "not written (no anchor applied)"
     print(qa["summary"])
     print(anchor_summary)
@@ -600,7 +634,7 @@ def write_json(path, obj):
     path.write_text(json.dumps(obj, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
 
 
-def export(cfg, src, rooms, doors, g, centres, entrances, conn_kinds, anchor_note):
+def export(cfg, src, rooms, doors, g, centres, entrances, stepped, conn_kinds, anchor_note):
     out = cfg["data_dir"]
     out.mkdir(exist_ok=True)
     # Not RFC7946 mode: GDAL's RFC7946 writer turns some many-holed wall polygons
@@ -620,7 +654,7 @@ def export(cfg, src, rooms, doors, g, centres, entrances, conn_kinds, anchor_not
         "crs": WEB_CRS, "walk_speed": WALK_SPEED, "heuristic_speed": round(speed * 1.01, 3),
         "node_fields": ["lon", "lat", "level"], "nodes": nodes,
         "edge_fields": ["source", "target", "cost", "seconds", "kind"], "edges": g.edges, "edge_rooms": g.edge_rooms,
-        "connectors": conn_kinds, "rooms": centres, "entrances": entrances,
+        "connectors": conn_kinds, "rooms": centres, "entrances": entrances, "stepped_entrances": stepped,
     })
 
     numbered = rooms[rooms["number"].notna()].sort_values("number")

@@ -14,8 +14,15 @@ const json = (p) => JSON.parse(readFileSync(new URL(p, import.meta.url), 'utf8')
 test('every P entrance has a connector to the outdoor network', () => {
   assert.deepEqual(g.outdoor.missing, []);
   const conn = new Set();
-  g.edges.forEach(([s, t, , , k]) => { if (k === 'entrance') { conn.add(s); conn.add(t); } });
+  g.edges.forEach(([s, t, , , k]) => { if (k.startsWith('entrance')) { conn.add(s); conn.add(t); } });
   for (const e of g.entrances) assert.ok(conn.has(e), `entrance node ${e}`);
+});
+
+test('an entrance with a step (P north-east) is used, but never step-free', () => {
+  const door = g.edges.findIndex((e) => e[4] === 'entrance_steps'), from = snap(g, 138.6190213, -34.80846);
+  assert.ok(route(g, from, 'L1-P1-33').pieces.some((p) => p.edge === door));
+  const sf = route(g, from, 'L1-P1-33', { stepFree: true });
+  assert.ok(sf.found && !sf.pieces.some((p) => p.edge === door));
 });
 
 test('merged graph is connected (all indoor and outdoor nodes)', () => {

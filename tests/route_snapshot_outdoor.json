@@ -7,7 +7,7 @@
   "to": "L2-P2-28",
   "stepFree": false,
   "found": true,
-  "seconds": 206.52,
+  "seconds": 207.16,
   "levels": [
    0,
    1,
@@ -17,9 +17,9 @@
    "stair_east"
   ],
   "steps": false,
-  "length_m": 232.2,
-  "climb_m": 4.47,
-  "descent_m": 0.55
+  "length_m": 232.9,
+  "climb_m": 4.48,
+  "descent_m": 0.56
  },
  {
   "from": [
@@ -29,7 +29,7 @@
   "to": "L2-P2-28",
   "stepFree": true,
   "found": true,
-  "seconds": 322.74,
+  "seconds": 315.96,
   "levels": [
    0,
    1,
@@ -39,9 +39,9 @@
    "lift"
   ],
   "steps": false,
-  "length_m": 338.8,
-  "climb_m": 4.47,
-  "descent_m": 0.55
+  "length_m": 330.6,
+  "climb_m": 4.48,
+  "descent_m": 0.56
  },
  {
   "from": [
@@ -61,16 +61,16 @@
   ],
   "stepFree": false,
   "found": true,
-  "seconds": 422.03,
+  "seconds": 422.9,
   "levels": [
    1,
    0
   ],
   "connectors": [],
   "steps": false,
-  "length_m": 505.8,
-  "climb_m": 1.37,
-  "descent_m": 1.84
+  "length_m": 506.8,
+  "climb_m": 1.38,
+  "descent_m": 1.85
  },
  {
   "from": "L3-P3-03",
@@ -80,7 +80,7 @@
   ],
   "stepFree": false,
   "found": true,
-  "seconds": 492.14,
+  "seconds": 469.6,
   "levels": [
    3,
    2,
@@ -89,12 +89,12 @@
   ],
   "connectors": [
    "stair_central",
-   "stair_west"
+   "stair_east"
   ],
   "steps": false,
-  "length_m": 557.6,
-  "climb_m": 1.37,
-  "descent_m": 9.84
+  "length_m": 531.5,
+  "climb_m": 1.38,
+  "descent_m": 9.85
  },
  {
   "from": [
