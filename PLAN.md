@@ -1900,32 +1900,56 @@ long route does not flatten the whole campus.
 
 ## Round 16 (2026-12-23): laser scan of a building: photo view and camera window
 
-Request: use a georeferenced coloured point cloud (.laz) of P Building for (a) a photorealistic 3D view next to 2D and 3D and (b) a
-camera-like window in the menu that shows what a walker sees on the route, moved by GPS or by a slider on the elevation profile.
-Built and tested on a made-up scan (`scripts/pointcloud/synthetic.py`) until the real one is there.
+Request: use a coloured point cloud (.laz) of P Building for (a) a photorealistic 3D view next to 2D and 3D, with the surroundings as far as
+captured, and (b) a camera-like window in the menu that shows what a walker sees on the route, moved by GPS or by a slider on the elevation
+profile.
 
-- Pipeline `scripts/pointcloud/build_cloud.py` (config.yaml beside it): .laz -> floor heights measured -> aligned to the app's plan (shift
-  and turn, reported; stops if it does not fit) -> only public rooms kept -> `data/pointcloud/<code>/`: point tiles in three levels of
-  detail (9 / 4.5 / 2.4 cm), a photo of each floor, panoramas with depth every 2 m of corridor, manifest.json. Packages: laspy,
-  lazrs-python, numba, pillow (environment.yml). Another CRS is transformed; other height systems are recognised.
+Scans (Emesent Hovermap ST with Aura, 2026-12-23; `gis/plans/P_scan/`, never published): both floors and the surroundings (449 M points), first
+floor and a loop around the building (81 M points, 231 photos), a small one at the main entrance (26 M points, 41 photos). They have no map
+coordinates; that does not matter.
+
+- `scripts/pointcloud/prepare.py` (on the PC that holds a large scan): one point per 1.5 cm voxel, near measurements count more. Aura gives points
+  its camera did not see the colour 32/32/32: they count for the shape only.
+- `locate.py`: finds the scan's place on the app's plan from its walls (floor heights, main direction, correlation, point to line). The plan of P
+  Building is 0.5 % too long east-west and its cross walls are turned by 0.9 degrees against reality (all three scans agree); the scan is stretched
+  the same way, so that rooms, routes and pictures coincide. Median distance to the plan's walls 3 - 4 cm.
+- `build_cloud.py` (config.yaml beside it) -> `data/pointcloud/<code>/`: per floor, public rooms only: point tiles in three levels of detail (9 /
+  4.5 / 2.2 cm) and a picture of the floor; level 0: the surroundings up to 45 m away (32 / 16 / 8 cm, ground picture 4 cm), heights over the
+  ground because the map is flat; canopies at the building left out, leaves cleaned of the sky's colour.
+- `photos.py`: the scanner's 360 degree photos as pictures for the camera window: turned with their pose, a common error of the camera's mounting
+  and each photo's own small one taken out by laying photo edges on point edges; what the scanner's body or a person hides (a quarter of each
+  photo) is filled from the neighbouring photos through the points' distances, nearest photo first, each piece's tone led over to what is there
+  already; the sky from photos that look another way. The distances are closed at narrow gaps, their borders straightened, surfaces smoothed.
+  Places without a photo get a picture drawn from the points, if these cover at least 70 % of it.
+- Privacy in the photos: people (found with YOLOX, Apache 2.0) taken out, except those on posters (config `posters`); private rooms seen through
+  doors and panes and near cars blurred; door plates keep their room number, the text beside it (staff names) is emptied (`names.py`: white strips
+  1.46 - 1.59 m over the floor; found in one picture, known in all). Photos with remains of people in the points are left out (config `skip_photos`).
 - (a) `js/cloud.js`: MapLibre custom layer, no library. Points facing away from the viewer are left out, so near walls do not hide the
-  corridor. Rooms without a scan stay as in the 3D view. Switch 2D / 3D / Photo instead of the 3D button while a scanned building is entered.
-- (b) `js/walkview.js` (drawing), `js/walk.js` (geometry, no DOM): the two or three nearest panoramas are drawn as reliefs and blended, the
-  route lies on the floor, the current step above. The camera walks in the middle of the corridor. In rooms without a scan it waits at the
-  door for up to 7 m. Outdoors it says where the pictures begin. GPS: fixes better than 25 m, snapped to the route; indoors the slider.
+  corridor; of the surroundings, what stands between the viewer and the building's floor is left out. Switch 2D / 3D / Photo instead of the 3D
+  button while a scanned building is entered. In the photo view rooms have no category colours and no numbers (Stefan, 2026-12-23): the number
+  of the room under the pointer (touch: tapped) is shown; start and destination are markers at the height of their floor.
+- (b) `js/walkview.js` (drawing), `js/walk.js` (geometry, no DOM): the best photos (near, looking the walker's way) are drawn as reliefs and
+  blended, the route lies on the floor, the current step above. In rooms without a scan it waits at the door for up to 7 m; outdoors it works
+  within 6 m of a photo. GPS: fixes better than 25 m, snapped to the route; indoors the slider.
 - A building gets its scan with `"scans": ["P"]` in data/campuses.json; `?scan=P` tries it before that. Without a scan nothing changes and
   nothing is requested.
 
-Acceptance: `node tests/scan_check.mjs` passes on the real scan; alignment: at least 60 % of the wall points within 12 cm; no web file over 5 MB;
-no point outside public rooms; ui_check and live_check unchanged; smooth on Stefan's phone (his check).
-Publishing P Building's corridors: approved by Stefan, 2026-12-23.
+What the scan corrected in the app's data of P Building (scripts/build_data.py OUTSIDE_DOORS, PASSAGES; the scanner walked through all of them):
+two entrances that the plan import had taken for doors between rooms (main entrance south-west beside the reception, side door north-east) and four
+doorways between corridors (L1 P1-72 / P1-73; L2 P2-62 / P2-63, P2-63 / P2-64, P2-64 / P2-65). All 17,020 room pairs: 35.6 % -> 28.8 % pass a room, 59.7 -> 50.2 s
+on average, 899 pairs more than a minute faster (P2-29 to P2-30: 134 -> 6 s). Two footpaths that OpenStreetMap lacks (scripts/app/config.yaml
+outdoor.extra_ways: from the crossing to the main entrance south-west; along the east side from the lane to the path in the north), so that routes run where
+one walks and where the pictures are: footpath south-west to P1-10: 116 -> 42 s. Ground heights at the seven entrances: only the north-east one has a step
+(13 cm; build_data.py STEPPED, graph.json stepped_entrances, edge kind entrance_steps: not on step-free routes), the others are level or have a ramp.
 
 Routes stay in corridors (Stefan, 2026-12-23), all buildings: passing through a room costs 120 s once in the route search (js/router.js
-PASS_ROOM_S), however far one walks in it; shown times stay walking times. P Building, all 17,020 room pairs: 47 % -> 36 % of the routes
-pass a room (the rest have no other way: a store behind an office), 6.8 s longer on average, at most 112 s. All indoor buildings (sample of
-8,030 pairs): 28 % fewer rooms passed, 5.7 s longer on average, at most 198 s. A price per metre was tried first and dropped: whoever had to cross a
-room left it by the nearest door and walked round the building.
-Question to Stefan: L2 has no corridor between P2-29 / the east stairs and corridor P2-62 in the plan, only laboratory P2-28; is a door missing?
+PASS_ROOM_S), however far one walks in it; shown times stay walking times. All indoor buildings (sample of 8,030 pairs): 28 % fewer rooms passed, 5.7 s longer
+on average, at most 198 s. A price per metre was tried first and dropped: whoever had to cross a room left it by the nearest door and walked round
+the building.
 
-Open: hosting (repo or Cloudflare R2), stairs (panoramas only on level floor), the scanner's own photos instead of
-rendered panoramas.
+Acceptance: `node tests/scan_check.mjs` passes on the real scan; alignment: at least 60 % of the wall points within 12 cm; no web file over 5 MB;
+no point outside public rooms; every published picture looked at; ui_check and live_check unchanged; smooth on Stefan's phone (his check).
+Publishing P Building's corridors: approved by Stefan, 2026-12-23.
+
+Open: level 2 has no photos yet (its pictures are drawn from the points until the photos of the two-floor scan are exported), stairs (pictures only on
+level floor).

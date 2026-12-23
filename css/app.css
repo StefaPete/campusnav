@@ -111,6 +111,11 @@ header .sub { color: var(--muted); font-size: 13px; }
   white-space: nowrap; }
 .hide-labels .label { display: none; }
 .label.unassigned { color: #8a6f6f; font-style: italic; }
+.label.over { display: block; padding: 3px 8px; border-radius: 6px; background: #fff; color: #1d2430; font-size: 13px; font-weight: 700; text-shadow: none;
+  box-shadow: 0 1px 5px rgb(0 0 0 / 35%); } /* photo view: the room under the pointer */
+.endmark { width: 16px; height: 16px; box-sizing: border-box; border: 3px solid var(--route); border-radius: 50%; background: #fff; pointer-events: none;
+  box-shadow: 0 0 0 2px #fff, 0 1px 5px rgb(0 0 0 / 40%); } /* photo view: the route's two ends */
+.endmark.to { background: var(--route); }
 .card h3 { margin: 0 0 2px; font-size: 15px; }
 .card p { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
 .card .btns { display: flex; gap: 6px; }
@@ -225,6 +230,9 @@ header .sub { color: var(--muted); font-size: 13px; }
 .wdest[hidden], .wnote[hidden] { display: none; }
 .wnote { position: absolute; left: 10px; right: 10px; bottom: 50px; margin: 0; padding: 8px 10px; border-radius: 8px; background: #fff; font-size: 13px;
   box-shadow: 0 1px 6px rgb(0 0 0 / 25%); }
+.wnote.none:not([hidden]) { inset: 0; border-radius: 0; box-shadow: none; background: #e4e7e9; display: flex; flex-wrap: wrap; align-content: center; justify-content: center;
+  align-items: center; gap: 6px; } /* no picture at this place: the last one is covered */
+.wstep, .wrow { z-index: 1; }
 .wnote button { margin-left: 6px; border: 1px solid var(--line); background: #fff; border-radius: 6px; padding: 4px 8px; font-weight: 600; }
 .wrow { position: absolute; left: 8px; right: 8px; bottom: 8px; display: flex; align-items: center; gap: 8px; pointer-events: none; }
 .wrow button { border: 1px solid var(--line); background: #fff; border-radius: 8px; padding: 5px 10px; font-size: 13px; min-height: 32px; pointer-events: auto; }

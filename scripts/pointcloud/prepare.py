@@ -14,6 +14,7 @@ import laspy
 import numpy as np
 
 TILE = 16.0  # m; voxels are merged tile by tile
+NO_COLOUR = 8192  # Aura gives points its camera did not see this red, green and blue; they count for the shape only
 
 
 def merge(p, c, w, voxel):
@@ -56,7 +57,8 @@ class Tiles:
         return sum(len(v[0]) for v in self.done.values()) + self.waiting
 
 
-def prepare(f, out, voxel, max_range, part_mb):
+def gather(f, voxel, max_range):
+    """Reads a scan as exported and merges it: (tiles, points in the file, points used, CRS)."""
     t0, tiles, raw, kept = time.time(), Tiles(voxel), 0, 0
     with laspy.open(f) as r:
         h = r.header
@@ -72,7 +74,8 @@ def prepare(f, out, voxel, max_range, part_mb):
             k = (rgb.max(1) > 0) & (dist <= max_range)
             if k.any():
                 p = np.stack([np.asarray(ch.x)[k], np.asarray(ch.y)[k], np.asarray(ch.z)[k]], 1).astype(np.float64)
-                q = merge(p, rgb[k], 1 / (0.5 + dist[k]) ** 2, voxel)
+                w = 1 / (0.5 + dist[k]) ** 2 * np.where((rgb[k] == NO_COLOUR).all(1), 1e-6, 1).astype(np.float32)
+                q = merge(p, rgb[k], w, voxel)
                 kept += int(k.sum())
                 tiles.add(*q)
             if tiles.waiting > 25_000_000:
@@ -81,6 +84,12 @@ def prepare(f, out, voxel, max_range, part_mb):
                 print(f'  {raw / total:4.0%}  {tiles.count() / 1e6:6.1f} M points so far, {time.time() - t0:.0f} s', flush=True)
         crs = h.parse_crs()
     tiles.settle()
+    return tiles, raw, kept, crs
+
+
+def prepare(f, out, voxel, max_range, part_mb):
+    t0 = time.time()
+    tiles, raw, kept, crs = gather(f, voxel, max_range)
     n = tiles.count()
     out.mkdir(parents=True, exist_ok=True)
     stem = f.stem

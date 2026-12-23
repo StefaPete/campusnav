@@ -1,23 +1,27 @@
 // Round 16: the camera window: what a walker would see on the route, with the route drawn on the floor (WebGL 2, no library).
-// The view is made from panoramas that stand every ~2 m along the corridors (scripts/pointcloud/build_cloud.py), each with its depth: a
-// panorama is a relief around its viewpoint, so the picture moves correctly between two of them; the two nearest are blended.
+// The view is made from the scanner's 360 degree photos (where there are none: pictures drawn from the scan) that stand every 1 - 2 m along
+// the way (scripts/pointcloud/), each with its depth: a relief around its viewpoint, so the picture moves correctly between two of them;
+// the two nearest are blended.
 import { mul, program } from './cloud.js';
 import { cameraAt, panosFor, pointAt } from './walk.js';
 
 const VS = `#version 300 es
-uniform mat4 u_m; uniform vec3 u_at; uniform sampler2D u_d; uniform vec4 u_g; // columns, rows, max elevation (rad), log depth range
+uniform mat4 u_m; uniform vec3 u_at; uniform sampler2D u_d; uniform vec4 u_g; uniform float u_cut; // u_g: columns, rows, max elevation (rad), log depth range
 in vec2 a_i; out vec2 v_t; out float v_cut;
 float inv(ivec2 i) { i.x = (i.x + int(u_g.x)) % int(u_g.x); i.y = clamp(i.y, 0, int(u_g.y) - 1); return exp(-texelFetch(u_d, i, 0).r * u_g.w) / 0.3; }
 void main() {
   ivec2 i = ivec2(a_i); float q = inv(i);
-  vec2 bend = abs(vec2(inv(i + ivec2(1, 0)) + inv(i - ivec2(1, 0)), inv(i + ivec2(0, 1)) + inv(i - ivec2(0, 1))) - 2.0 * q) / q;
-  v_cut = max(bend.x, bend.y) > 0.3 ? 1.0 : 0.0; // edge of something near before something far (flat surfaces: 1 / depth is linear)
+  float a = inv(i + ivec2(1, 0)), b = inv(i - ivec2(1, 0)), c = inv(i + ivec2(0, 1)), d = inv(i - ivec2(0, 1));
+  vec2 bend = abs(vec2(a + b, c + d) - 2.0 * q) / q;
+  float m = max(bend.x, bend.y); // edge of something near before something far (flat surfaces: 1 / depth is linear)
+  v_cut = m > 1.0 ? 40.0 : m > 0.25 ? 1.0 : 0.0; // the larger the value, the less of the stretched triangles stays
+  if (v_cut > 0.5 && u_cut < 0.5) q = min(q, min(min(a, b), min(c, d))); // not cut out: the edge goes with what is behind, it does not smear
   v_t = vec2((a_i.x + 0.5) / u_g.x, (a_i.y + 0.5) / u_g.y);
   float az = v_t.x * 6.2831853, el = u_g.z * (1.0 - 2.0 * v_t.y);
   gl_Position = u_m * vec4(u_at + vec3(sin(az) * cos(el), cos(az) * cos(el), sin(el)) / q, 1.0);
 }`;
 const FS = `#version 300 es
-precision mediump float; uniform sampler2D u_s; uniform float u_a, u_cut; in vec2 v_t; in float v_cut; out vec4 o;
+precision mediump float; uniform sampler2D u_s; uniform float u_a; uniform highp float u_cut; in vec2 v_t; in float v_cut; out vec4 o;
 void main() { if (v_cut * u_cut > 0.35) discard; o = vec4(texture(u_s, v_t).rgb, u_a); }`;
 const PATH_VS = `#version 300 es
 uniform mat4 u_v, u_p; in vec4 a_q; out vec2 v_q;
@@ -32,7 +36,9 @@ void main() {
   o = vec4(k, a * 0.9 * (1.0 - smoothstep(0.97, 1.0, abs(v_q.y))));
 }`;
 
-const RAD = Math.PI / 180, KEEP = 14, FADE_M = 0.45;
+const RAD = Math.PI / 180, FADE_M = 0.3;
+const PHONE = window.matchMedia('(pointer: coarse)').matches;
+const KEEP = PHONE ? 9 : 16, MOST = PHONE ? 3 : 5; // pictures held in memory (about 10 MB each); drawn at once
 const EYE_DOWN = 7; // degrees: the view looks slightly down, so the route on the floor is in the picture
 
 export function createWalkView(canvas, scan, { onState = () => {}, onLabel = () => {} } = {}) {
@@ -40,8 +46,8 @@ export function createWalkView(canvas, scan, { onState = () => {}, onLabel = () 
   if (!gl) return null;
   const mesh = program(gl, VS, FS, ['a_i']), path = program(gl, PATH_VS, PATH_FS, ['a_q']);
   const cache = new Map(); // file -> {ti, td (picture and depth textures), w, h, used, ready}
-  const eye = scan.pano.eye_m, up = scan.pano.up_deg * RAD, [dLo, dHi] = scan.pano.depth, logR = Math.log(dHi / dLo);
-  let grid = null, line = null, pose = null, cam = null, ribbon = null, look = { yaw: 0, pitch: 0 }, raf = 0, dead = false, tick = 0, blank = true;
+  const up = scan.pano.up_deg * RAD, [dLo, dHi] = scan.pano.depth, logR = Math.log(dHi / dLo);
+  let grid = null, line = null, pose = null, cam = null, ribbon = null, look = { yaw: 0, pitch: 0 }, raf = 0, dead = false, tick = 0, blank = true, waiting = 0;
 
   function gridFor(w, h) { // one vertex per depth value, closed around
     if (grid?.w === w && grid.h === h) return grid;
@@ -73,7 +79,7 @@ export function createWalkView(canvas, scan, { onState = () => {}, onLabel = () 
     if (c) { c.used = ++tick; return c; }
     c = { used: ++tick, ready: false };
     cache.set(p.f, c);
-    Promise.all([bitmap(`${scan.dir}${p.f}.jpg`), bitmap(`${scan.dir}${p.f}.png`)]).then(([im, dep]) => {
+    Promise.all([bitmap(`${scan.dir}${p.f}.webp`), bitmap(`${scan.dir}${p.f}.png`)]).then(([im, dep]) => {
       if (dead) return;
       const cv = new OffscreenCanvas(dep.width, dep.height), cx = cv.getContext('2d', { willReadFrequently: true });
       cx.drawImage(dep, 0, 0);
@@ -113,12 +119,15 @@ export function createWalkView(canvas, scan, { onState = () => {}, onLabel = () 
     gl.bindVertexArray(null);
   }
 
+  // near the stairs, the lift or the destination's door the camera stays in the corridor and looks at it (towards)
+  function heading() {
+    const to = pose.towards;
+    return (to && Math.hypot(to.x - cam.x, to.y - cam.y) > 0.6 ? Math.atan2(to.x - cam.x, to.y - cam.y) / RAD : pose.heading ?? 0) + look.yaw;
+  }
   function matrices() {
-    // near the stairs, the lift or the destination's door the camera stays in the corridor and looks at it (towards)
-    const to = pose.towards, turn = to && Math.hypot(to.x - cam.x, to.y - cam.y) > 0.6 ? Math.atan2(to.x - cam.x, to.y - cam.y) / RAD : pose.heading ?? 0;
-    const h = (turn + look.yaw) * RAD, t = (look.pitch - EYE_DOWN) * RAD;
+    const h = heading() * RAD, t = (look.pitch - EYE_DOWN) * RAD;
     const f = [Math.sin(h) * Math.cos(t), Math.cos(h) * Math.cos(t), Math.sin(t)], r = [Math.cos(h), -Math.sin(h), 0];
-    const u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]], e = [cam.x, cam.y, eye];
+    const u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]], e = [cam.x, cam.y, cam.z];
     const dot = (a) => -(a[0] * e[0] + a[1] * e[1] + a[2] * e[2]);
     const V = [r[0], u[0], -f[0], 0, r[1], u[1], -f[1], 0, r[2], u[2], -f[2], 0, dot(r), dot(u), -dot(f), 1];
     const asp = canvas.width / canvas.height, tan = Math.tan((asp > 1.3 ? 31 : 37) * RAD), n = 0.05, z = 90;
@@ -133,29 +142,31 @@ export function createWalkView(canvas, scan, { onState = () => {}, onLabel = () 
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
     const panos = scan.levels[pose.level]?.panos ?? [];
     cam = cameraAt(panos, pose);
+    cam.heading = heading();
     const best = panosFor(panos, cam);
     if (!best.length) {
       if (blank) { gl.clearColor(0.81, 0.825, 0.835, 1); gl.clear(gl.COLOR_BUFFER_BIT); }
       onLabel(null); onState('none'); return;
     }
     best.forEach((b) => load(b.p));
+    waiting = best.filter((b) => !cache.get(b.p.f).ready && !cache.get(b.p.f).failed).length;
     for (const a of [2, 4, 6]) { // ahead on the route: loaded before they are needed
       const q = pointAt(line, pose.d + a);
       if (q.level === pose.level) panosFor(panos, cameraAt(panos, { ...q, heading: pose.heading }), { most: 1 }).forEach((b) => load(b.p));
     }
-    const ready = panosFor(panos, cam, { maxM: 5, most: 5 }).filter((b) => cache.get(b.p.f)?.ready);
+    const ready = panosFor(panos, cam, { maxM: pose.level ? 5 : 8, most: MOST }).filter((b) => cache.get(b.p.f)?.ready);
     if (!ready.length) { onState(best.every((b) => cache.get(b.p.f)?.failed) ? 'error' : 'loading'); return; }
     const { V, P } = matrices(), m = new Float32Array(mul(P, V));
     gl.viewport(0, 0, w, h);
     gl.clearColor(0.81, 0.825, 0.835, 1); gl.clearDepth(1);
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.disable(gl.CULL_FACE); gl.disable(gl.BLEND);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    const [A, B, C] = ready, share = B ? Math.min(1, 0.5 + (B.cost - A.cost) / (2 * FADE_M)) : 1;
+    const [A, B] = ready, share = B ? Math.min(1, 0.5 + (B.cost - A.cost) / (2 * FADE_M)) : 1;
     const relief = (b, alpha, cut) => {
       const c = cache.get(b.p.f), g = gridFor(c.w, c.h);
       gl.useProgram(mesh.p);
       gl.uniformMatrix4fv(mesh.u.u_m, false, m);
-      gl.uniform3f(mesh.u.u_at, b.p.x, b.p.y, eye);
+      gl.uniform3f(mesh.u.u_at, b.p.x, b.p.y, b.p.z);
       gl.uniform4f(mesh.u.u_g, g.w, g.h, up, logR);
       gl.uniform1f(mesh.u.u_a, alpha); gl.uniform1f(mesh.u.u_cut, cut ? 1 : 0);
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, c.td); gl.uniform1i(mesh.u.u_d, 1);
@@ -163,8 +174,8 @@ export function createWalkView(canvas, scan, { onState = () => {}, onLabel = () 
       gl.bindVertexArray(g.vao);
       gl.drawElements(gl.TRIANGLES, g.n, gl.UNSIGNED_INT, 0);
     };
-    // where A looks past an edge and has no picture: B, then C, last A's own stretched one
-    if (B) for (const [b, cut] of [[A, false], ...(C ? [[C, true]] : []), [B, true]]) { relief(b, 1, cut); gl.clear(gl.DEPTH_BUFFER_BIT); }
+    // where A looks past an edge and has no picture: B, then the others, last A's own stretched one
+    if (B) for (const [b, cut] of [[A, false], ...ready.slice(1).reverse().map((b) => [b, true])]) { relief(b, 1, cut); gl.clear(gl.DEPTH_BUFFER_BIT); }
     const cut = !!B && A.r > 0.12;
     if (share < 1) { gl.colorMask(false, false, false, false); relief(A, 1, cut); gl.colorMask(true, true, true, true); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); }
     relief(A, share, cut);
@@ -181,7 +192,7 @@ export function createWalkView(canvas, scan, { onState = () => {}, onLabel = () 
     const near = end.level === pose.level && end.d - pose.d < 5 && r[3] > 0.6 && Math.abs(r[0]) < r[3] * 0.95 && Math.abs(r[1]) < r[3] * 0.95;
     onLabel(near ? [(r[0] / r[3] + 1) / 2, (1 - r[1] / r[3]) / 2] : null);
     blank = false;
-    onState('ok', { from: A.p.f, off: A.r });
+    onState('ok', { from: A.p.f, off: A.r, photo: A.p.h !== undefined });
   }
   const request = () => { if (!raf && !dead) raf = requestAnimationFrame(draw); };
   const seen = new ResizeObserver(request);
@@ -200,6 +211,7 @@ export function createWalkView(canvas, scan, { onState = () => {}, onLabel = () 
     setLine(l) { line = l; ribbon && (ribbon.level = null); pose = null; blank = true; look = { yaw: 0, pitch: 0 }; },
     show(p) { if (pose && Math.abs(p.d - pose.d) > 0.4) look = { yaw: 0, pitch: 0 }; pose = { ...p, heading: p.heading ?? pose?.heading ?? 0 }; request(); },
     get look() { return look; },
+    get waiting() { return waiting; }, // pictures of this place still loading (tests)
     destroy() { dead = true; cancelAnimationFrame(raf); seen.disconnect(); gl.getExtension('WEBGL_lose_context')?.loseContext(); },
   };
 }

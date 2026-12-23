@@ -10,7 +10,7 @@ import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-const [CODE = 'P', FROM = 'P1-34', TO = 'P2-41'] = process.argv.slice(2);
+const [CODE = 'P', FROM = 'P1-34', TO = 'P2-17'] = process.argv.slice(2);
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const SHOTS = process.argv[5] ?? join(ROOT, 'gis/footprints/qa/app/scan_latest/'); // gitignored
 const manifest = join(ROOT, 'data/pointcloud', CODE, 'manifest.json');
@@ -25,7 +25,7 @@ const check = (name, ok, detail = '') => results.push({ name, ok: !!ok, detail: 
 
 // ---------- files ----------
 const man = JSON.parse(readFileSync(manifest, 'utf8')), dir = join(ROOT, 'data/pointcloud', CODE);
-const files = Object.values(man.levels).flatMap((l) => [...l.tiles.map((t) => t.f), ...(l.floor ? [l.floor.f] : []), ...l.panos.flatMap((p) => [`${p.f}.jpg`, `${p.f}.png`])]);
+const files = Object.values(man.levels).flatMap((l) => [...l.tiles.map((t) => t.f), ...(l.floor ? [l.floor.f] : []), ...l.panos.flatMap((p) => [`${p.f}.webp`, `${p.f}.png`])]);
 const sizes = files.map((f) => (existsSync(join(dir, f)) ? statSync(join(dir, f)).size : -1));
 check('every file of the manifest exists', sizes.every((s) => s > 0), `${files.length} files, ${(sizes.reduce((a, b) => a + b, 0) / 1e6).toFixed(1)} MB`);
 check('no file over 5 MB (public repo rule)', Math.max(...sizes) < 5e6, `largest ${(Math.max(...sizes) / 1e6).toFixed(2)} MB`);
@@ -84,7 +84,7 @@ try {
   await sleep(2500);
   check('view switch 2D / 3D / Photo replaces the 3D button', await lit('#viewsw') && !(await lit('#tilt')));
   const len = await ev('campusnav.walk.prof.length'), seen = [];
-  for (let d = 0; d <= len; d += Math.max(4, len / 12)) { await slide(d); await sleep(900); seen.push([Math.round(d), await ev(`document.getElementById('walk-note').hidden`), Math.round(await picture())]); }
+  for (let d = 0; d <= len; d += Math.max(4, len / 12)) { await slide(d); await sleep(500); await until('!campusnav.walk.view.waiting', 8000); await sleep(400); seen.push([Math.round(d), await ev(`document.getElementById('walk-note').hidden`), Math.round(await picture())]); }
   check('camera window: pictures along the route', seen.filter(([, ok, sd]) => ok && sd > 8).length >= seen.length * 0.7, seen.map(([d, ok, sd]) => `${d} m ${ok ? sd : 'none'}`).join(', '));
   await slide(len * 0.3); await sleep(1500);
   await shot('camera');
@@ -96,6 +96,12 @@ try {
   const st = await ev(`campusnav.scans.get('${CODE}').layer.stats()`);
   check('photo view: tiles loaded, none failed', st.points > 0 && !st.failed, st);
   await sleep(1500); await shot('photo');
+  const numbers = () => ev(`[...document.querySelectorAll('.label')].map((e) => e.textContent)`), none = await numbers();
+  const [mx, my] = await ev(`(() => { const s = campusnav.scans.get('${CODE}'), q = campusnav.map.project(s.anchor); return [q.x, q.y]; })()`);
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: mx, y: my }); await sleep(600);
+  const one = await numbers();
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 20, y: 20 }); await sleep(600);
+  check('photo view: no room numbers but the one under the pointer', !none.length && one.length === 1 && one[0].startsWith(CODE) && !(await numbers()).length, [none, one]);
   await ev(`document.querySelector('[data-view="2d"]').click()`); await sleep(1200);
   check('back to 2D: flat, scan layer removed', await ev(`campusnav.map.getPitch() < 1 && !campusnav.map.getLayer('photo-${CODE}')`));
   await size(390, 844, true);

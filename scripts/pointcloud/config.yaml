@@ -1,25 +1,44 @@
-# Round 16: coloured point cloud of an indoor building -> web files (scripts/pointcloud/build_cloud.py)
+# Round 16: coloured laser scans of an indoor building -> web files (scripts/pointcloud/build_cloud.py)
 building: P
-raw_dir: gis/plans/P_scan            # *.laz / *.las, never published (gis/plans/ is gitignored)
-out_dir: data/pointcloud/P           # web files (gitignored until publishing the scan is agreed)
-plan:                                # the app's own floor plan: rooms, walls, levels, graph
+raw_dir: gis/plans/P_scan            # scans, photos, trajectories: never published (gis/plans/ is gitignored)
+out_dir: data/pointcloud/P           # web files
+# points come from the first scan; photos (360 degree pictures with their places, as exported by Emesent Aura) from every scan that has them.
+# files: .laz as exported, or its parts from prepare.py (large scans); path: the scanner's trajectory
+date: Dec 2026                       # shown with the photos in the camera window
+scans:
+  - {name: floors12, files: _prep/Maurice1_06_laz1_4_colourised_part*.laz, path: ML_P_06_2floors/Maurice1_06_traj.xyz}
+  - {name: floor1, files: _prep/Maurice1_05_laz1_4_colourised_part*.laz, photos: ML_P_05_1stFloor/frames}
+  - {name: small, files: ML_P_04_small/ML_P_small_04_colourised.laz, photos: ML_P_04_small/frames}
+# finds people in the photos, so that they can be taken out: https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_m.onnx
+people_model: _work/yolox_m.onnx
+posters: [[23.9, 1.5], [8.1, -2.2], [-17.9, -12.3]]   # people on posters there (app's local metres) are left as they are
+# an arm in the picture; remains of people who stood there while the scanner passed (they are in the points)
+skip_photos: [floor1/frame_002657.jpg, small/frame_001461.jpg, small/frame_001498.jpg, small/frame_001529.jpg]
+plan:                                # the app's own floor plan: rooms, walls, levels, walking network, building outlines
   rooms: data/rooms.geojson
   walls: data/walls.geojson
   levels: data/levels.json
   graph: data/graph.json
-work_crs: EPSG:7854                  # used when a file has no CRS; other CRSs are transformed to it
-floors_ahd: {1: 18.0, 2: 22.0, 3: 26.0}   # expected floor heights; the real ones are measured in the scan (within floor_search_m)
-floor_search_m: 1.2
-max_shift_m: 4.0                     # alignment to the plan: larger shifts stop the build
-max_turn_deg: 3.0
-keep_categories: [circulation, stair]     # privacy: only points in these rooms (+ keep_buffer_m) are published
+  outlines: data/campus/MAWSON_LAKES/buildings_public.geojson
+work_crs: EPSG:7854
+floors_m: {1: 18.0, 2: 22.0, 3: 26.0}     # only their differences count; the real heights are measured in the scan
+voxel_m: 0.015                       # points closer than this are merged first
+max_range_m: 30                      # points measured from farther away are left out (no colour)
+min_fit: 0.5                         # share of the scan's wall points within 12 cm of the plan's walls; less stops the build
+# privacy: indoors only these rooms (+ buffer: wall faces, door leaves) are published
+keep_categories: [circulation, stair]
 keep_rooms: []                       # further room ids to publish, e.g. L2-P2-41
 # rooms to leave out although their category is kept: airlocks and access rooms of the toilets
 drop_rooms: [L1-P1-03, L1-P1-04, L1-P1-05, L1-P1-31, L1-P1-31A, L1-P1-32, L2-P2-31, L2-P2-56, L2-P2-57, L2-P2-58]
-keep_buffer_m: 0.32                  # takes in the wall faces and door leaves around those rooms
-full_voxel_m: 0.012                  # points closer than this are merged first
-cut_m: 2.3                           # photo view: nothing above this height over the floor (ceilings would hide the floor)
-lod_m: [0.09, 0.045, 0.024]          # point spacing of the photo view's levels of detail (each adds to the one before)
-tile_m: 16
-ortho_m: 0.02                        # pixel size of the floor photo
-pano: {eye_m: 1.6, step_m: 2.0, width: 2048, up_deg: 60, depth_width: 256, max_range_m: 45, quality: 80, clearance_m: 0.45}
+# names of people on door plates (names.py): a plate, at this height over the floor, keeps its room number (number_part: its share at the left end).
+# hide: other places that must not be readable (level, x, y in the app's local metres, height over the floor, radius)
+names: {height_m: [1.46, 1.59], number_part: 0.26, hide: []}
+open_air_categories: [external]      # rooms of the plan that belong to the surroundings
+keep_buffer_m: 0.32
+cut_m: 2.3                           # photo view: indoors nothing above this height over the floor (ceilings would hide the floor)
+# lod_m: spacing of the points per level of detail; floor_px_m: pixel size of the floor's / the ground's picture
+indoor: {tile_m: 16, lod_m: [0.09, 0.045, 0.022], floor_px_m: 0.015}
+outdoor: {tile_m: 32, lod_m: [0.32, 0.16, 0.08], floor_px_m: 0.04, reach_m: 45, top_m: 16}   # surroundings, up to reach_m from the building
+# camera window: a photo at most every step_m per direction; elsewhere pictures drawn from the points, drawn_step_m apart, eye_m over the floor
+pano: {width: 3072, up_deg: 60, depth_width: 512, step_m: 1.2, drawn_step_m: 2.0, clearance_m: 0.45, eye_m: 1.5, quality: 74,
+       min_cover: 0.7}  # drawn pictures with points in less of their area are left out

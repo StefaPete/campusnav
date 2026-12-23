@@ -303,19 +303,22 @@ python scripts\plans\indoor_web.py                       # app files of all list
 only; tier-2 rooms as generic blocks without id or name). The app merges every
 building's graph into the City West walking network through its entrances.
 
-## Laser scan of a building (Round 16, local only)
+## Laser scan of a building (Round 16)
 
-Put the coloured .laz files (one per floor or all in one) in `gis\plans\P_scan\`, then:
+Coloured SLAM or terrestrial scans (.laz) and the scanner's 360 degree photos go to `gis\plans\P_scan\` (never published). The scan needs no map
+coordinates: its place is found by fitting its walls to the app's floor plan. A second environment holds the packages:
 
 ```
-python scripts\pointcloud\build_cloud.py
-node tests\scan_check.mjs P
+conda create -n campusnav-scan -c conda-forge python=3.12 geopandas scipy pyyaml laspy lazrs-python numba pillow opencv onnxruntime
+python scripts\pointcloud\prepare.py gis\plans\P_scan\<folder>\<scan>.laz    # only for scans over a few hundred MB: 1.5 cm copy in parts
+python scripts\pointcloud\build_cloud.py                                      # writes data\pointcloud\P\
+node tests\scan_check.mjs P                                                  # checks both views in a browser
 ```
 
-The first command writes `data\pointcloud\P\` and prints the measured floor heights, the alignment to the floor plan and the sizes; the second
-checks both views in a browser. Look at it with `?scan=P` in the local app's address. Without a real scan: `python
-scripts\pointcloud\synthetic.py`, then `build_cloud.py --raw gis\plans\P_scan_synthetic --synthetic`. Settings:
-`scripts\pointcloud\config.yaml` (which rooms are published, point spacing, panorama size).
+`scripts\pointcloud\config.yaml` lists the scans and says which rooms are published, at which height door plates (staff names) are, the point spacing and
+the picture size; the model that finds people in the photos is downloaded once (address in the config). `build_cloud.py` prints how well the scan fits, the floor heights and the sizes, and
+writes contact sheets of every picture to `gis\plans\P_scan\_work\check\`: look at them before publishing (people, number plates, private rooms).
+Try a scan in the app with `?scan=P`; it goes live with `"scans": ["P"]` in `data\campuses.json`.
 
 ## Licence
 MIT - see [LICENSE](LICENSE). MapLibre GL JS: BSD-3-Clause, see

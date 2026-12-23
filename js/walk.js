@@ -73,22 +73,27 @@ export function sees(p, at) {
   return !n || r < 0.3 || p.s[Math.floor(((Math.atan2(dx, dy) / (2 * Math.PI) + 1) % 1) * n) % n] / 10 > r - 0.1;
 }
 
-// the panoramas to draw at a pose, best first: near, in view of it, rather behind than ahead
-// (walking forward towards the picture's surfaces looks right; from ahead, what is in between is missing)
-export function panosFor(panos, pose, { maxM = 3.5, most = 3 } = {}) {
+// how far from the route a picture may stand: outdoors everything is farther away, so more
+const reach = (pose) => (pose.level === 0 ? 6 : 3.5);
+// the panoramas to draw at a pose, best first: near, in view of it, rather behind than ahead (walking forward towards the picture's
+// surfaces looks right; from ahead, what is in between is missing), and taken looking the same way (p.h: behind the photographer the
+// scanner itself hid the view, that part comes from other photos)
+export function panosFor(panos, pose, { maxM = reach(pose), most = 3 } = {}) {
   const h = ((pose.heading ?? 0) * Math.PI) / 180, fx = Math.sin(h), fy = Math.cos(h);
   return panos.map((p) => {
     const dx = p.x - pose.x, dy = p.y - pose.y, r = Math.hypot(dx, dy);
-    return { p, r, cost: r + Math.max(0, dx * fx + dy * fy) * 0.35 };
+    const back = p.h === undefined ? 0 : (1 - Math.cos((p.h * Math.PI) / 180 - h)) / 2;
+    return { p, r, cost: r + Math.max(0, dx * fx + dy * fy) * 0.35 + back * 1.8 };
   }).filter((c) => c.r <= maxM).sort((a, b) => a.cost - b.cost).filter((c) => sees(c.p, pose)).slice(0, most);
 }
 
 // where the camera stands: the walker's place drawn to the line of panoramas, i.e. to the middle of the corridor (routes hug walls and
 // doors); a weighted mean of the panoramas in view, so it moves evenly with the walker
 export function cameraAt(panos, pose) {
-  let x = 0, y = 0, w = 0;
-  for (const { p, r } of panosFor(panos, pose, { maxM: 4, most: 8 })) { const k = Math.exp(-((r / 1.25) ** 2)); x += k * p.x; y += k * p.y; w += k; }
-  return w ? { ...pose, x: x / w, y: y / w } : pose;
+  let x = 0, y = 0, z = 0, w = 0;
+  const soft = pose.level === 0 ? 2.2 : 1.25;
+  for (const { p, r } of panosFor(panos, pose, { maxM: reach(pose) + 0.5, most: 8 })) { const k = Math.exp(-((r / soft) ** 2)); x += k * p.x; y += k * p.y; z += k * p.z; w += k; }
+  return w ? { ...pose, x: x / w, y: y / w, z: z / w } : pose;
 }
 
 // next distance from d on (dir 1) or back (dir -1), at most maxM away, with a panorama to show, or null

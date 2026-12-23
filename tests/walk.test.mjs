@@ -4,13 +4,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { cameraAt, floorEnd, nearestAlong, nextScanned, panosFor, pointAt, poseAt, sees, shownAt, stepAt, stepStarts, walkLine } from '../js/walk.js';
-import { STRIDE, unpackTile, wantedTiles } from '../js/cloud.js';
+import { STRIDE, joinGround, unpackTile, wantedTiles } from '../js/cloud.js';
 
 // 10 m east, 10 m north on L1, stairs (no distance), 10 m back south on L2
 const P = (x, y, d, level, seg = 'indoor') => ({ x, y, lon: x, lat: y, d, level, seg });
 const LINE = [P(0, 0, 0, 1, 'start'), P(10, 0, 10, 1), P(10, 10, 20, 1), P(10, 10, 20, 2, 'stairs'), P(10, 0, 30, 2)];
 const open = Array(48).fill(300);
-const pano = (f, x, y, s = open) => ({ f, x, y, s });
+const pano = (f, x, y, s = open, h = undefined) => ({ f, x, y, z: 1.4, s, h });
 
 test('walkLine: local metres around the anchor, a missing level is outdoors', () => {
   const [a] = walkLine({ pts: [{ d: 0, seg: 'start', lon: 138.001, lat: -34.999 }] }, { anchor: [138, -35], kx: 90000, ky: 111000 });
@@ -55,7 +55,18 @@ test('panosFor / cameraAt: nearest first, camera in the middle of the corridor a
   assert.ok(xs.every((c) => Math.abs(c.y) < 1e-9));
   for (let i = 1; i < xs.length; i++) { const v = xs[i].x - xs[i - 1].x; assert.ok(v > 0.3 && v < 0.7, `step ${v}`); }
 });
-test('shownAt: holds the door in an unscanned room, nothing outdoors or far from the scan', () => {
+test('panosFor: a photo looking the walker\'s way comes before a nearer one looking back; outdoors pictures reach farther', () => {
+  const ps = [pano('back', 0.4, 0, open, 270), pano('ahead', -1, 0, open, 90)];
+  assert.equal(panosFor(ps, { x: 0, y: 0, level: 1, heading: 90 })[0].p.f, 'ahead');
+  assert.equal(panosFor(ps, { x: 0, y: 0, level: 1, heading: 270 })[0].p.f, 'back');
+  assert.equal(panosFor([pano('a', 5, 0)], { x: 0, y: 0, level: 1, heading: 90 }).length, 0);
+  assert.equal(panosFor([pano('a', 5, 0)], { x: 0, y: 0, level: 0, heading: 90 }).length, 1);
+});
+test('joinGround: the lowest floor and the surroundings share their pictures, upper floors do not', () => {
+  const s = joinGround({ levels: { 0: { panos: ['out'] }, 1: { panos: ['in'] }, 2: { panos: ['up'] } } });
+  assert.deepEqual([s.levels[0].panos, s.levels[1].panos, s.levels[2].panos], [['in', 'out'], ['in', 'out'], ['up']]);
+});
+test('shownAt: holds the door in an unscanned room, nothing far from the scan', () => {
   const levels = { 1: { panos: [pano('a', 8, 0), pano('b', 10, 2)] } };
   assert.equal(shownAt(LINE, levels, 9), 9);
   const s = shownAt(LINE, levels, 1);
@@ -78,11 +89,14 @@ test('unpackTile: reads what the pipeline writes', () => {
   assert.equal(buf.byteLength, f.n * STRIDE);
   f.points.forEach((p, i) => assert.deepEqual([...q.slice(i * 6, i * 6 + 3), ...c.slice(i * STRIDE + 8, i * STRIDE + 12)], p));
 });
-test('wantedTiles: coarse first, fine only when zoomed in, never over the point budget', () => {
+test('wantedTiles: coarse first, fine only when its points would show, the floor before the surroundings, within the point budget', () => {
   const tiles = [0, 1, 2].flatMap((lod) => [0, 16, 64].map((x) => ({ f: `${lod}_${x}`, lod, x, y: 0, n: 100 * 4 ** lod })));
-  const get = (zoom, budget) => wantedTiles([{ level: 1, tiles }], { zoom, at: [8, 8], budget, tile: 16 }).map((w) => w.t.f);
-  assert.deepEqual(get(18, 1e9), ['0_0', '0_16', '0_64']);
-  assert.deepEqual(get(19.5, 1e9), ['0_0', '0_16', '0_64', '1_0', '1_16', '1_64']);
-  assert.ok(!get(21, 1e9).includes('2_64') && get(21, 1e9).includes('2_16')); // finest only near the view centre
-  assert.deepEqual(get(21, 800), ['0_0', '0_16', '0_64', '1_0']);
+  const floor = { level: 1, tiles, lod_m: [0.09, 0.045, 0.022], tile_m: 16 };
+  const get = (ppm, budget) => wantedTiles([floor], { ppm, at: [8, 8], budget }).map((w) => w.t.f);
+  assert.deepEqual(get(5, 1e9), ['0_0', '0_16', '0_64']);
+  assert.deepEqual(get(12, 1e9), ['0_0', '0_16', '0_64', '1_0', '1_16', '1_64']);
+  assert.ok(!get(30, 1e9).includes('2_64') && get(30, 1e9).includes('2_16')); // finest only near the view centre
+  assert.deepEqual(get(30, 800), ['0_0', '0_16', '0_64', '1_0']);
+  const out = { level: 0, lod_m: [0.24, 0.12, 0.06], tile_m: 32, tiles: [{ f: 'out0', lod: 0, x: 0, y: 0, n: 1 }, { f: 'out1', lod: 1, x: 0, y: 0, n: 1 }] };
+  assert.deepEqual(wantedTiles([out, floor], { ppm: 12, at: [8, 8], budget: 1e9 }).map((w) => w.t.f), ['0_0', '0_16', '0_64', 'out0', '1_0', '1_16', '1_64', 'out1']);
 });

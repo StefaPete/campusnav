@@ -1,4 +1,4 @@
-"""Shared by the point cloud scripts: config, the app's plan in the work CRS, the app's local metre frame."""
+"""Shared by the point cloud scripts: config, the app's floor plan in the app's own local metres."""
 import json
 import math
 from pathlib import Path
@@ -6,6 +6,8 @@ from pathlib import Path
 import geopandas as gpd
 import numpy as np
 import yaml
+from shapely import contains_xy, prepare
+from shapely.affinity import affine_transform
 
 ROOT = Path(__file__).resolve().parents[2]
 M_PER_DEG = 6371008.8 * math.pi / 180  # as js/router.js
@@ -15,43 +17,58 @@ def load_config(path=None):
     return yaml.safe_load(Path(path or Path(__file__).with_name('config.yaml')).read_text(encoding='utf-8'))
 
 
-def load_plan(cfg):
-    p = cfg['plan']
-    rooms = gpd.read_file(ROOT / p['rooms']).to_crs(cfg['work_crs'])
-    walls = gpd.read_file(ROOT / p['walls']).to_crs(cfg['work_crs'])
-    levels = json.loads((ROOT / p['levels']).read_text(encoding='utf-8'))
-    graph = json.loads((ROOT / p['graph']).read_text(encoding='utf-8'))
-    return rooms, walls, levels, graph
+def rot(a):
+    return np.array([[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]])
 
 
-def keep_zone(rooms, cfg, level, buffer=None):
-    r = rooms[(rooms.level == level) & (rooms.category.isin(cfg['keep_categories']) | rooms.room_id.isin(cfg['keep_rooms']))
-              & ~rooms.room_id.isin(cfg['drop_rooms'])]
-    return r.union_all().buffer(cfg['keep_buffer_m'] if buffer is None else buffer) if len(r) else None
+class Plan:
+    """Rooms, walls and building outlines in metres east / north of the building's centre, the way the app measures (degrees x a constant)."""
 
-
-class Frame:
-    """Local metres east / north of the building's centre, the way the app measures (degrees x a constant)."""
-
-    def __init__(self, bounds, crs):
-        from pyproj import Transformer
-        self.lon0, self.lat0 = round((bounds[0] + bounds[2]) / 2, 7), round((bounds[1] + bounds[3]) / 2, 7)
+    def __init__(self, cfg):
+        read = lambda k: (ROOT / cfg['plan'][k]).read_text(encoding='utf-8')
+        self.cfg, b = cfg, json.loads(read('levels'))['bounds']
+        self.lon0, self.lat0 = round((b[0] + b[2]) / 2, 7), round((b[1] + b[3]) / 2, 7)
         self.kx, self.ky = M_PER_DEG * math.cos(math.radians(self.lat0)), M_PER_DEG
-        self.t = Transformer.from_crs(crs, 4326, always_xy=True)
-        # over a building the change from grid to local metres is linear to < 1 mm: fit it once, apply it to millions of points
-        inv = Transformer.from_crs(4326, crs, always_xy=True)
-        self.origin = np.array(inv.transform(self.lon0, self.lat0))
-        g = self.origin + np.array([[a, b] for a in (-60, 0, 60) for b in (-60, 0, 60)], float)
-        A = np.c_[g - self.origin, np.ones(len(g))]
-        self.M, *_ = np.linalg.lstsq(A, self.exact(g), rcond=None)
-        assert np.abs(A @ self.M - self.exact(g)).max() < 0.002
+        local = lambda k: self._local(gpd.read_file(ROOT / cfg['plan'][k]))
+        self.rooms, self.walls, self.outlines = local('rooms'), local('walls'), local('outlines')
+        self.graph = json.loads(read('graph'))
+        self.outline = self.inside(buffer=0.3)
 
-    def exact(self, xy):
-        lon, lat = self.t.transform(xy[:, 0], xy[:, 1])
-        return np.c_[(np.asarray(lon) - self.lon0) * self.kx, (np.asarray(lat) - self.lat0) * self.ky]
+    def _local(self, g):
+        g = g.to_crs(4326)
+        g['geometry'] = g.geometry.map(lambda s: affine_transform(s, [self.kx, 0, 0, self.ky, -self.lon0 * self.kx, -self.lat0 * self.ky]))
+        return g.set_crs(None, allow_override=True)
 
-    def local(self, xy):
-        return (xy - self.origin) @ self.M[:2] + self.M[2]
+    def nodes(self):
+        n = np.array([[a, b, l] for a, b, l, *_ in self.graph['nodes']], float)
+        return np.c_[(n[:, 0] - self.lon0) * self.kx, (n[:, 1] - self.lat0) * self.ky, n[:, 2]]
 
-    def from_lonlat(self, lon, lat):
-        return np.c_[(np.asarray(lon) - self.lon0) * self.kx, (np.asarray(lat) - self.lat0) * self.ky]
+    def public(self, level, buffer=None):
+        """The rooms whose inside may be published."""
+        c, r = self.cfg, self.rooms
+        r = r[(r.level == level) & (r.category.isin(c['keep_categories']) | r.room_id.isin(c['keep_rooms'])) & ~r.room_id.isin(c['drop_rooms'])]
+        return r.union_all().buffer(c['keep_buffer_m'] if buffer is None else buffer) if len(r) else None
+
+    def inside(self, level=None, buffer=0.15):
+        """The building without its open-air parts, one floor or all."""
+        r = self.rooms[~self.rooms.category.isin(self.cfg['open_air_categories'])]
+        return (r if level is None else r[r.level == level]).union_all().buffer(0.4).buffer(buffer - 0.4)
+
+
+class Zone:
+    """Fast test 'is this point in the polygon?' for many millions of points: a picture of the polygon, 5 cm per pixel."""
+
+    def __init__(self, poly, px=0.05):
+        x0, y0, x1, y1 = poly.bounds
+        self.x0, self.y0, self.px = x0 - px, y0 - px, px
+        w, h = int((x1 - x0) / px) + 3, int((y1 - y0) / px) + 3
+        X, Y = np.meshgrid(self.x0 + (np.arange(w) + 0.5) * px, self.y0 + (np.arange(h) + 0.5) * px)
+        prepare(poly)
+        self.im = contains_xy(poly, X, Y)
+
+    def __call__(self, x, y):
+        i, j = np.floor((x - self.x0) / self.px).astype(np.int32), np.floor((y - self.y0) / self.px).astype(np.int32)
+        k = (i >= 0) & (j >= 0) & (i < self.im.shape[1]) & (j < self.im.shape[0])
+        out = np.zeros(np.shape(x), bool)
+        out[k] = self.im[j[k], i[k]]
+        return out
