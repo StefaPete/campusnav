@@ -1914,11 +1914,12 @@ coordinates; that does not matter.
   Building is 0.5 % too long east-west and its cross walls are turned by 0.9 degrees against reality (all three scans agree); the scan is stretched
   the same way, so that rooms, routes and pictures coincide. Median distance to the plan's walls 3 - 4 cm.
 - `build_cloud.py` (config.yaml beside it) -> `data/pointcloud/<code>/`: per floor, public rooms only: point tiles in three levels of detail (9 /
-  4.5 / 2.2 cm); level 0: the surroundings up to 45 m away (32 / 16 / 8 cm, ground picture 4 cm), heights over the
-  ground because the map is flat; canopies at the building left out, leaves cleaned of the sky's colour.
+  4.5 / 2.2 cm), without loose points seen through glass or from far away; level 0: the building from outside and its surroundings up to 45 m away
+  (32 / 16 / 8 cm, ground picture 4 cm), heights over the ground because the map is flat, leaves cleaned of the sky's colour; behind the scanned
+  facade, which has gaps and no roof, a plain body: the floors' outlines, as high and in the colour the scan measured.
 - `floors.py`: picture of the whole floor from above, all rooms (Stefan, 2026-12-24: no artificial fill, the scan's own floor): rooms the scanner
   was in as scanned (only the floor's surface, nothing that stands on it); in the others the floor in front of their door goes on (its measured
-  colour, the scan's carpet structure). Below an upper floor the picture of level 1 is seen, in the shade.
+  colour, the scan's carpet structure).
 - `photos.py`: the scanner's 360 degree photos as pictures for the camera window: turned with their pose, a common error of the camera's mounting
   and each photo's own small one taken out by laying photo edges on point edges; what the scanner's body or a person hides (a quarter of each
   photo) is filled from the neighbouring photos through the points' distances, nearest photo first, each piece's tone led over to what is there
@@ -1929,12 +1930,18 @@ coordinates; that does not matter.
   1.46 - 1.59 m over the floor; found in one picture, known in all). People who stood outside during one scan are taken out of its points by
   comparing it with the first scan (config `passers`).
 - (a) `js/cloud.js`: MapLibre custom layer, no library. Points facing away from the viewer are left out, so near walls do not hide the
-  corridor; of the surroundings, what stands between the viewer and the building's floor is left out. Switch 2D / 3D / Photo instead of the 3D
-  button while a scanned building is entered. In the photo view rooms have no category colours and no numbers (Stefan, 2026-12-23): the number
-  of the room under the pointer (touch: tapped) is shown; start and destination are markers at the height of their floor.
+  corridor. Switch 2D / 3D / Photo instead of the 3D button on a campus with a scanned building.
+  From outside or inside (Stefan, 2026-12-24): the photo view shows the building from outside with its surroundings, at any zoom, also close up;
+  nothing switches by itself. Pointing at the building (touch: a tap) opens its card with "Enter building"; only this, or choosing a room in the
+  search, shows the scanned floor, then alone on the plain map. Outside again: zoom out past the building view (17.5), right click / long press in
+  the building and "Exit building" (new, below "Route from here" / "Route to here"; also in 2D and 3D), or the x of the floor row. A building
+  that the app itself had entered (start view, route) is entered again when the photo view is switched off.
+  Inside, rooms have no category colours and no numbers (Stefan, 2026-12-23): the number of the room under the pointer (touch: tapped) is shown;
+  start and destination are markers at the height of their floor.
 - (b) `js/walkview.js` (drawing), `js/walk.js` (geometry, no DOM): the best photos (near, looking the walker's way) are drawn as reliefs and
   blended, the route lies on the floor, the current step above. In rooms without a scan it waits at the door for up to 7 m; outdoors it works
-  within 6 m of a photo. GPS: fixes better than 25 m, snapped to the route; indoors the slider.
+  within 6 m of a photo. GPS: fixes better than 25 m, snapped to the route; indoors the slider. Phones: the sheet is as tall as picture, profile and
+  slider together need; the map keeps at least 40 % of the screen (without the camera window 50 %, as before).
 - A building gets its scan with `"scans": ["P"]` in data/campuses.json; `?scan=P` tries it before that. Without a scan nothing changes and
   nothing is requested.
 
@@ -1952,8 +1959,8 @@ on average, at most 198 s. A price per metre was tried first and dropped: whoeve
 the building.
 
 Acceptance: `node tests/scan_check.mjs` passes on the real scan; alignment: at least 60 % of the wall points within 12 cm; no web file over 5 MB;
-no point outside public rooms; every published picture looked at; ui_check and live_check unchanged; smooth on Stefan's phone (his check).
-Publishing P Building's corridors: approved by Stefan, 2026-12-23.
+no point outside public rooms; every published picture looked at; ui_check and live_check pass; smooth on Stefan's phone (his check).
+Publishing P Building's corridors: approved by Stefan, 2026-12-23; published after his look at the final build, 2026-12-24.
 
 Open: level 2 has no photos yet (its pictures are drawn from the points until the photos of the two-floor scan are exported), stairs (pictures only on
 level floor).

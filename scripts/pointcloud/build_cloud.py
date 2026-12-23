@@ -23,7 +23,7 @@ from numba import njit
 from PIL import Image
 from scipy import ndimage
 from scipy.spatial import cKDTree
-from shapely import contains_xy, prepare
+from shapely import contains_xy, line_locate_point, points as shapely_points, prepare
 from shapely.geometry import LineString
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python -I leaves the script's folder out
@@ -137,9 +137,10 @@ class Ground:
 
 
 # ---------- photo view ----------
-def facing(p, eyes):
+def facing(p, eyes, hold=0):
     """1..255: where an upright surface faces (clockwise from north, towards the nearest place the scanner was at); 0: seen from all sides
-    (floors, tables, leaves). Also: is it a flat, level surface? is it a cloud of points in all directions (leaves)?"""
+    (floors, tables, leaves). hold: so near to a wall everything goes with it: edges, frames, handles. Also: is it a flat, level surface? is it a
+    cloud of points in all directions (leaves)?"""
     out, level, leaf = np.zeros(len(p), np.uint8), np.zeros(len(p), bool), np.zeros(len(p), bool)
     tree, seen = cKDTree(p), cKDTree(eyes[:, :2])
     for a in range(0, len(p), 200_000):
@@ -167,7 +168,43 @@ def facing(p, eyes):
         x, y, m = (np.sin(t) * w).sum(1), (np.cos(t) * w).sum(1), w.sum(1)
         ok = (m >= 5) & (np.hypot(x, y) > 0.75 * m)
         out[k[ok]] = 1 + np.minimum(254, np.mod(np.arctan2(x, y), 2 * np.pi)[ok] / (2 * np.pi) * 255).astype(np.uint8)
+    if hold:
+        k, wall = np.flatnonzero(out == 0), np.flatnonzero(out)
+        # all points of a wall face the same way, without the noise; narrow faces across it (door reveals, frames) go with it: most of the half
+        # metre around them faces another way
+        i = np.floor((p[wall] - p.min(0)) / 0.1).astype(np.int32)
+        n = i.max(0) + 1
+        at, t = np.ravel_multi_index(i.T, n), (out[wall] - 1.0) / 255 * 2 * np.pi
+        v = [np.sin(t), np.cos(t), np.ones(len(t))]
+        x, y, m = (ndimage.uniform_filter(np.bincount(at, w, n.prod()).reshape(n).astype(np.float32), 5, mode='constant').ravel()[at] for w in v)
+        r = np.maximum(np.hypot(x, y), 1e-9)
+        one = (r > 0.85 * m) | (r > 0.6 * m) & (v[0] * x + v[1] * y < 0.5 * r)
+        out[wall[one]] = 1 + np.minimum(254, np.mod(np.arctan2(x[one], y[one]), 2 * np.pi) / (2 * np.pi) * 255).astype(np.uint8)
+        d, i = cKDTree(p[wall]).query(p[k], distance_upper_bound=hold, workers=-1)
+        near = d < np.where(level[k], 0.6 * hold, hold)  # of level things only narrow ledges
+        out[k[near]] = out[wall[i[near]]]
     return out, level, leaf
+
+
+def no_scraps(p, az, voxel, least=0.1):
+    """Walls that face away are not drawn; what would then stand there alone in pieces under 'least' square metres (a rail, a corner, noise) gets
+    the direction of the nearest wall that is not drawn either. Tried for viewers all around, twice. Returns the directions, and False for loose
+    points: pieces without any wall within half a metre."""
+    i = np.floor((p - p.min(0)) / 0.1).astype(np.int32)
+    n = i.max(0) + 1
+    at, keep = np.ravel_multi_index(i.T, n), np.ones(len(p), bool)
+    for b in np.arange(32) * 7 % 16 / 16 * 2 * np.pi:
+        seen = keep & ((az == 0) | (np.cos((np.maximum(az, 1) - 1.0) / 255 * 2 * np.pi - b) > 0))
+        c = np.bincount(at[seen], minlength=n.prod()).reshape(n)
+        lab, m = ndimage.label(c > 0, np.ones((3, 3, 3)))
+        size = np.bincount(lab.ravel(), c.ravel(), m + 1) * voxel ** 2
+        k, wall = np.flatnonzero(seen), np.flatnonzero(keep & ~seen)
+        k = k[size[lab.ravel()[at[k]]] < least]
+        if len(k) and len(wall):
+            d, i = cKDTree(p[wall]).query(p[k], distance_upper_bound=0.5, workers=-1)
+            az[k[np.isfinite(d)]] = az[wall[i[np.isfinite(d)]]]
+            keep[k[~np.isfinite(d)]] = False
+    return az, keep
 
 
 def lods(p, spacings):
@@ -250,35 +287,37 @@ def brighter(c):
     return np.round(255 * np.clip(np.arange(256) / max(120.0, top), 0, 1) ** 0.72).astype(np.uint8)
 
 
+def solid(p, voxel, cell, least, low=np.inf, share=0.3):
+    """Not the loose points (seen through glass or from far away, reflections, passers-by): around a place, 3 cells wide, there must be at least
+    this share of the points a scanned surface has there; what hangs together must be at least so many square metres big, and reach down to 'low'."""
+    i = np.floor((p - p.min(0)) / cell).astype(np.int32)
+    n = i.max(0) + 1
+    at = np.ravel_multi_index(i.T, n)
+    c = np.bincount(at, minlength=n.prod()).reshape(n).astype(np.float32)
+    lab, m = ndimage.label((c > 0) & (ndimage.uniform_filter(c, 3, mode='constant') * 27 >= share * (3 * cell / voxel) ** 2), np.ones((3, 3, 3)))
+    big = np.bincount(lab.ravel(), c.ravel(), m + 1) * voxel ** 2 >= least
+    big[1:] &= np.array([b[2].start * cell for b in ndimage.find_objects(lab)]) + p[:, 2].min() < low
+    big[0] = False
+    return big[lab.ravel()[at]]
+
+
 def indoor_level(level, q, c, floor, plan, cfg, eyes, out):
     """q: points of the level's public rooms, height over its floor (levelled); floor: points of the floor in all rooms, their colours."""
     o, z, curve = cfg['indoor'], (-0.5, 5.0), brighter(c)
     c = curve[c]
     k = (q[:, 2] > 0.05) & (q[:, 2] < cfg['cut_m'])
     t, tc = thin(q[k], c[k], o['lod_m'][-1] * 0.7)
-    az = facing(t, eyes)[0]
+    k = solid(t, o['lod_m'][-1] * 0.7, 0.1, 0.3, low=1.2)  # what hangs from the ceiling would float, cut off at cut_m
+    log(f'L{level}: {(~k).mean():.1%} of the points left out: loose ones')
+    t, tc = t[k], tc[k]
+    az, k = no_scraps(t, facing(t, eyes, 0.2)[0], o['lod_m'][-1] * 0.7)
+    t, tc, az = t[k], tc[k], az[k]
     p, pc = floor
     p[:, 2] -= Ground(p[::2], 0.5, 1.5, 1.0).under(p)
     k = np.abs(p[:, 2]) < 0.045
     picture, about = floor_picture(level, p[k], curve[pc[k]], plan, read_doors(ROOT / cfg['plan']['doors'], plan), eyes, o['floor_px_m'], out)
     log(f'L{level}: floor of {about["as_scanned"]} of {about["rooms"]} rooms as scanned ({about["their_share_of_the_area"]:.0%} of the area), in the others the one at their door goes on')
     return {'z': z, 'lod_m': o['lod_m'], 'tile_m': o['tile_m'], 'tiles': write_tiles(level, t, tc, az, z, o, out), 'floor': picture}
-
-
-def under(ground, floor, out):
-    """Beside or below an upper floor one looks down onto the lowest one: its picture, in the shade, closes the building's hole in the ground's."""
-    a, b = (np.array(Image.open(out / v['f'])) for v in (ground, floor))
-    x = ground['x0'] + (np.arange(a.shape[1]) + 0.5) * (ground['x1'] - ground['x0']) / a.shape[1]
-    y = ground['y1'] - (np.arange(a.shape[0]) + 0.5) * (ground['y1'] - ground['y0']) / a.shape[0]
-    i = np.floor((x - floor['x0']) / (floor['x1'] - floor['x0']) * b.shape[1]).astype(int)
-    j = np.floor((floor['y1'] - y) / (floor['y1'] - floor['y0']) * b.shape[0]).astype(int)
-    m = np.zeros_like(a)
-    v, u = np.flatnonzero((j >= 0) & (j < b.shape[0])), np.flatnonzero((i >= 0) & (i < b.shape[1]))
-    m[np.ix_(v, u)] = b[np.ix_(j[v], i[u])]
-    k = (a[..., 3] == 0) & (m[..., 3] > 0)
-    a[k] = np.r_[0.55, 0.55, 0.55, 1] * m[k]
-    Image.fromarray(a).save(out / ground['f'], quality=82, method=6)
-    ground['bytes'] = (out / ground['f']).stat().st_size
 
 
 def leaves(p, c, plant, high):
@@ -301,12 +340,31 @@ def leaves(p, c, plant, high):
     return out
 
 
-def surroundings(p, c, plan, cfg, eyes, out):
-    """Ground, trees, street furniture and other buildings around the building: level 0. The map is flat, so heights are over the ground."""
+def body(p, c, az, plan, heights):
+    """What the app draws behind the scanned facade, which has gaps and no roof: per floor its outline from lo to hi (the uppermost up to the usual
+    top of the walls), and the colour of the walls."""
+    ring = max(getattr(plan.outline, 'geoms', [plan.outline]), key=lambda g: g.area).exterior
+    k = np.flatnonzero((az > 0) & (p[:, 2] > 0.5) & Zone(ring.buffer(0.5))(p[:, 0], p[:, 1]))
+    at = np.floor(line_locate_point(ring, shapely_points(p[k, :2]))).astype(int)
+    top = [np.percentile(p[k[at == i], 2], 98) for i in np.unique(at) if (at == i).sum() > 50]
+    ls, parts = sorted(heights), []
+    for l, up in zip(ls, [*(heights[l] for l in ls[1:]), float(np.median(top))]):
+        g = plan.storey(l).simplify(0.05)
+        parts += [{'lo': round(float(heights[l]), 2), 'hi': round(up, 2), 'ring': np.round(np.array(q.exterior.coords), 2).tolist()} for q in getattr(g, 'geoms', [g])]
+    return {'rgb': [int(v) for v in np.median(c[k], 0)], 'parts': parts}
+
+
+def surroundings(p, c, plan, cfg, heights, eyes, out):
+    """The building from outside, ground, trees, street furniture and other buildings around it: level 0. The map is flat, so heights are over
+    the ground."""
     o, z = cfg['outdoor'], (-0.5, cfg['outdoor']['top_m'] + 0.5)
     near = Zone(plan.outline.buffer(o['reach_m']), 0.25)
-    inside = Zone(plan.inside())
-    k = select(p, c, lambda b: near(b[:, 0], b[:, 1]) & ~inside(b[:, 0], b[:, 1]) & (b[:, 2] > -4) & (b[:, 2] < o['top_m'] + 2))
+    rooms = [(h - 0.4, Zone(plan.storey(l, 0.0))) for l, h in sorted(heights.items())]  # the outer wall with its windows belongs to the outside
+
+    def outside(b):
+        """Not in the rooms of the floor at that height: an upper floor may stand out over the one below."""
+        return ~np.select([b[:, 2] >= z0 for z0, _ in rooms[:0:-1]], [r(b[:, 0], b[:, 1]) for _, r in rooms[:0:-1]], rooms[0][1](b[:, 0], b[:, 1]))
+    k = select(p, c, lambda b: near(b[:, 0], b[:, 1]) & outside(b) & (b[:, 2] > -4) & (b[:, 2] < o['top_m'] + 2))
     q, qc = p[k], c[k]
     t, tc = thin(q, qc, o['lod_m'][-1] * 0.7)
     ground = Ground(t[t[:, 2] < 2.5], 0.25, 3.0, 0.6)
@@ -317,19 +375,14 @@ def surroundings(p, c, plan, cfg, eyes, out):
     t[:, 2] -= ground(t[:, 0], t[:, 1])
     k = (t[:, 2] > 0.1) & (t[:, 2] < o['top_m'])
     t, tc = t[k], tc[k]
-    # loose points in the air: people walking by, birds, reflections
-    d = cKDTree(t).query(t, k=9, workers=-1)[0][:, 8]
-    t, tc = t[d < 0.22], tc[d < 0.22]
-    az, flat, leaf = facing(t, eyes)
+    k = solid(t, o['lod_m'][-1] * 0.7, 0.2, 1.5)
+    log(f'surroundings: {(~k).mean():.1%} of the points left out: loose ones')
+    t, tc = t[k], tc[k]
+    az, flat, leaf = facing(t, eyes[~Zone(plan.inside())(eyes[:, 0], eyes[:, 1])])  # walls face the way outside, not the scanner behind them
     tc = leaves(t, tc, leaf & (t[:, 2] > 0.6), (az == 0) & ~flat & (t[:, 2] > 1.5))
-    # canopies and eaves at the building were only seen from below and would hide the way under them
-    roof = flat & (t[:, 2] > 2.2) & Zone(plan.outline.buffer(9))(t[:, 0], t[:, 1])
-    if roof.sum() > 50:
-        d = cKDTree(t[roof]).query(t, distance_upper_bound=0.45, workers=-1)[0]
-        roof |= np.isfinite(d) & (t[:, 2] > 2.2)
-    log(f'surroundings: {len(t) / 1e6:.2f} M points, {roof.sum() / 1e3:.0f} k of canopies left out')
-    t, tc, az = t[~roof], tc[~roof], az[~roof]
-    return {'z': z, 'lod_m': o['lod_m'], 'tile_m': o['tile_m'], 'tiles': write_tiles(0, t, tc, az, z, o, out), 'floor': photo, 'panos': []}, ground
+    log(f'surroundings: {len(t) / 1e6:.2f} M points')
+    return {'z': z, 'lod_m': o['lod_m'], 'tile_m': o['tile_m'], 'tiles': write_tiles(0, t, tc, az, z, o, out), 'floor': photo, 'body': body(t, tc, az, plan, heights),
+            'panos': []}, ground
 
 
 # ---------- pictures drawn from the points ----------
@@ -671,7 +724,7 @@ def main():
     if 'view' in done:
         ground = pickle.loads((work / 'ground.pkl').read_bytes())
     else:
-        levels['0'], g = surroundings(q, c, plan, cfg, path, out)
+        levels['0'], g = surroundings(q, c, plan, cfg, heights, path, out)
         ground = {0: g}
         log(f'surroundings: {sum(t["bytes"] for t in levels["0"]["tiles"]) / 1e6:.1f} MB in {len(levels["0"]["tiles"])} tiles, ground picture {levels["0"]["floor"]["bytes"] / 1e6:.1f} MB')
     public = {}
@@ -694,7 +747,6 @@ def main():
             log(f'L{level}: {len(p) / 1e6:.1f} M points in public rooms -> {sum(t["n"] for t in e["tiles"]) / 1e6:.2f} M in {len(e["tiles"])} tiles, '
                 f'{sum(t["bytes"] for t in e["tiles"]) / 1e6:.1f} MB; floor picture {e["floor"]["bytes"] / 1e6:.1f} MB')
     if 'view' not in done:
-        under(levels['0']['floor'], levels[min(k for k in levels if k != '0')]['floor'], out)
         (work / 'ground.pkl').write_bytes(pickle.dumps(ground))
         finished('view')
 

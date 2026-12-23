@@ -1,8 +1,7 @@
-// Round 16: 3D photo view. The entered building's corridors as their coloured laser scan, a MapLibre custom layer without any library.
+// Round 16: 3D photo view. A building as its coloured laser scan, a MapLibre custom layer without any library.
 // Data: data/pointcloud/<code>/manifest.json (scripts/pointcloud/build_cloud.py): per floor a picture of the floor surface and point
-// tiles in additive levels of detail; level 0: the surroundings (ground, trees, neighbours). Points of upright surfaces know which way
-// they face: those facing away from the viewer are not drawn, so near walls never hide the corridor behind them. Of the surroundings,
-// whatever stands between the viewer and the building's floor is left out.
+// tiles in additive levels of detail; level 0: the building from outside and its surroundings (ground, trees, neighbours). Points of
+// upright surfaces know which way they face: those facing away from the viewer are not drawn, so near walls never hide the corridor.
 
 export async function loadScan(code, base) {
   const dir = new URL(`pointcloud/${code}/`, base).href;
@@ -34,30 +33,25 @@ export async function fetchTile(url, n) {
   return unpackTile(new Uint8Array(await new Response(s).arrayBuffer()), n);
 }
 
-// tiles to load, most useful first: coarse before fine, the floor before the surroundings, near the view centre first; a finer level only
-// when the coarser one's points would stand more than about a pixel apart (ppm: pixels per metre); within a point budget
-export function wantedTiles(floors, { ppm, at, budget }) {
-  const all = floors.flatMap(({ level, tiles, lod_m: gap, tile_m: s }) => tiles.filter((t) => !t.lod || gap[t.lod - 1] * ppm > 0.8)
-    .map((t) => ({ t, level, d: Math.hypot(Math.max(0, Math.abs(t.x + s / 2 - at[0]) - s / 2), Math.max(0, Math.abs(t.y + s / 2 - at[1]) - s / 2)) })))
+// tiles to load, most useful first: coarse before fine, near the view centre first; a finer level only when the coarser one's points would
+// stand more than about a pixel apart (ppm: pixels per metre); within a point budget
+export function wantedTiles({ tiles, lod_m: gap, tile_m: s }, { ppm, at, budget }) {
+  const all = tiles.filter((t) => !t.lod || gap[t.lod - 1] * ppm > 0.8)
+    .map((t) => ({ t, d: Math.hypot(Math.max(0, Math.abs(t.x + s / 2 - at[0]) - s / 2), Math.max(0, Math.abs(t.y + s / 2 - at[1]) - s / 2)) }))
     .filter((w) => w.t.lod < 2 || w.d < 45);
-  const rank = (w) => w.t.lod + (w.level === 0 ? 0.5 : 0);
-  all.sort((a, b) => rank(a) - rank(b) || a.d - b.d);
+  all.sort((a, b) => a.t.lod - b.t.lod || a.d - b.d);
   let sum = 0;
-  return all.filter((w) => (sum += w.t.n) <= budget || w.t.lod === 0);
+  return all.filter((w) => (sum += w.t.n) <= budget || w.t.lod === 0).map((w) => w.t);
 }
 
 const VS = `#version 300 es
-uniform mat4 u_m; uniform vec4 u_tile, u_box, u_half; uniform vec2 u_z; uniform vec3 u_eye; uniform float u_px, u_size;
+uniform mat4 u_m; uniform vec4 u_tile; uniform vec2 u_z; uniform vec3 u_eye; uniform float u_px, u_size, u_lift;
 in vec3 a_p; in vec4 a_c; out vec3 v_c; flat out float v_s;
 void main() {
   vec3 p = vec3(u_tile.xy + a_p.xy * u_tile.z, u_z.x + a_p.z * u_z.y), e = u_eye - p;
   float n = a_c.a * 255.0;
-  if (u_half.x > 0.0 && p.z > u_half.z && e.z > 0.0) { // surroundings: does the line of sight through the point meet the building's floor?
-    vec2 g = p.xy - e.xy * (p.z - u_half.z) / e.z - u_box.xy;
-    if (abs(dot(g, u_box.zw)) < u_half.x && abs(dot(g, vec2(-u_box.w, u_box.z))) < u_half.y) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0; return; }
-  }
   if (n > 0.5) { float az = (n - 1.0) / 255.0 * 6.2831853; if (dot(vec2(sin(az), cos(az)), e.xy) < 0.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0; return; } }
-  p += e * min(0.5, 0.06 / length(e)); // before the plan's walls, which lie in the same faces
+  p += e * min(0.5, u_lift / length(e)); // before the walls of the plan or of the building's body, which lie in the same faces
   gl_Position = u_m * vec4(p, 1.0);
   v_s = clamp(u_size * u_px / gl_Position.w, 1.5, 48.0);
   gl_PointSize = v_s; v_c = a_c.rgb;
@@ -95,17 +89,15 @@ export const mul = (a, b) => { // column-major 4 x 4, double precision
 };
 
 const DEG = Math.PI / 180, LOADS = 6;
-// scan: loadScan(); floorsShown(): [{level, base (m above ground)}]; eye(): viewer in the scan's local metres
-export function photoLayer(scan, { id, floorsShown, eye, budget }) {
+// scan: loadScan(); shown(): {level, base (m above ground)} or null; eye(): viewer in the scan's local metres
+export function photoLayer(scan, { id, shown, eye, budget }) {
   const lat = scan.anchor[1], k = 1 / (360 * scan.kx); // local metre in map units (mercator 0..1), the same in x, y and height
   const ax = scan.anchor[0] / 360 + 0.5, ay = 0.5 - Math.log(Math.tan(Math.PI / 4 + (lat * DEG) / 2)) / (2 * Math.PI);
   const tiles = new Map(), photos = new Map(), queue = [];
-  const [a, b, c2, d2] = scan.box, side = (p, q) => Math.hypot(q[0] - p[0], q[1] - p[1]), w0 = side(a, b); // the building's rectangle
-  const box = [(a[0] + c2[0]) / 2, (a[1] + c2[1]) / 2, (b[0] - a[0]) / w0, (b[1] - a[1]) / w0], half = [w0 / 2, side(a, d2) / 2];
   let map, gl, dots, floor, quad, busy = 0, failed = 0, points = 0;
   const layer = {
     id, type: 'custom', renderingMode: '3d',
-    stats: () => ({ points, loaded: [...tiles.values()].filter((t) => t.vao).length, waiting: queue.length + busy, failed }),
+    stats: () => ({ level: shown()?.level ?? null, points, loaded: [...tiles.values()].filter((t) => t.vao).length, waiting: queue.length + busy, failed }),
     onAdd(m, g) {
       map = m; gl = g;
       dots = program(gl, VS, FS, ['a_p', 'a_c']);
@@ -120,54 +112,48 @@ export function photoLayer(scan, { id, floorsShown, eye, budget }) {
     },
     onRemove() { for (const t of tiles.values()) if (t.vao) { gl.deleteVertexArray(t.vao); gl.deleteBuffer(t.vbo); } tiles.clear(); photos.clear(); },
     render(g, args) {
-      const shown = floorsShown().filter((f) => scan.levels[f.level]);
-      if (!shown.length) return;
+      const f = shown(), level = f && scan.levels[f.level];
+      if (!level) return;
       const c = map.getCenter(), zoom = map.getZoom(), at = [(c.lng - scan.anchor[0]) * scan.kx, (c.lat - scan.anchor[1]) * scan.ky];
-      const want = wantedTiles(shown.map((f) => ({ level: f.level, ...scan.levels[f.level] })), { ppm: 512 * 2 ** zoom * k, at, budget });
-      const top = Math.max(...shown.map((f) => f.base)); // the floor that must not be hidden
-      ask(want, shown);
+      const pxPerM = 512 * 2 ** zoom * k, want = wantedTiles(level, { ppm: pxPerM, at, budget });
+      ask(want, f.level);
       const main = args.defaultProjectionData.mainMatrix, e = eye();
       const dpr = map.getPixelRatio?.() ?? window.devicePixelRatio;
       // clip w is the distance in px at the map's scale: px per metre at the centre x the centre's w
       const cx = c.lng / 360 + 0.5, cy = 0.5 - Math.log(Math.tan(Math.PI / 4 + (c.lat * DEG) / 2)) / (2 * Math.PI);
-      const wc = main[3] * cx + main[7] * cy + main[15], pxPerM = 512 * 2 ** zoom * k;
+      const wc = main[3] * cx + main[7] * cy + main[15];
       gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.depthFunc(gl.LEQUAL); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE); gl.disable(gl.STENCIL_TEST);
-      for (const f of shown) {
-        const m = new Float32Array(mul(main, [k, 0, 0, 0, 0, -k, 0, 0, 0, 0, k, 0, ax, ay, f.base * k, 1]));
-        const ph = photos.get(f.level);
-        if (ph?.tex) {
-          gl.useProgram(floor.p);
-          gl.uniformMatrix4fv(floor.u.u_m, false, m);
-          gl.uniform4f(floor.u.u_box, ph.x0, ph.y0, ph.x1, ph.y1);
-          gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, ph.tex); gl.uniform1i(floor.u.u_s, 0);
-          gl.bindVertexArray(quad); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-        }
-        gl.useProgram(dots.p);
-        gl.uniformMatrix4fv(dots.u.u_m, false, m);
-        const { z, tile_m: size, lod_m: gap } = scan.levels[f.level];
-        gl.uniform2f(dots.u.u_z, z[0], z[1]);
-        gl.uniform4f(dots.u.u_box, ...box);
-        gl.uniform4f(dots.u.u_half, f.level === 0 && shown.length > 1 ? half[0] : 0, half[1], top + 0.1, 0);
-        gl.uniform3f(dots.u.u_eye, e[0], e[1], e[2] - f.base);
-        gl.uniform1f(dots.u.u_px, pxPerM * wc * dpr);
-        const mine = want.filter((w) => w.level === f.level && tiles.get(w.t.f)?.vao);
-        const finest = new Map(); // point size: the spacing of the finest level loaded in that tile place
-        for (const { t } of mine) finest.set(`${t.x}_${t.y}`, Math.max(finest.get(`${t.x}_${t.y}`) ?? 0, t.lod));
-        for (const { t } of mine) {
-          gl.uniform4f(dots.u.u_tile, t.x, t.y, size, 0);
-          gl.uniform1f(dots.u.u_size, gap[finest.get(`${t.x}_${t.y}`)] * 1.45);
-          gl.bindVertexArray(tiles.get(t.f).vao);
-          gl.drawArrays(gl.POINTS, 0, t.n);
-        }
+      const m = new Float32Array(mul(main, [k, 0, 0, 0, 0, -k, 0, 0, 0, 0, k, 0, ax, ay, f.base * k, 1]));
+      const ph = photos.get(f.level);
+      if (ph?.tex) {
+        gl.useProgram(floor.p);
+        gl.uniformMatrix4fv(floor.u.u_m, false, m);
+        gl.uniform4f(floor.u.u_box, ph.x0, ph.y0, ph.x1, ph.y1);
+        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, ph.tex); gl.uniform1i(floor.u.u_s, 0);
+        gl.bindVertexArray(quad); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       }
-      points = want.reduce((s, w) => s + (tiles.get(w.t.f)?.vao ? w.t.n : 0), 0);
+      gl.useProgram(dots.p);
+      gl.uniformMatrix4fv(dots.u.u_m, false, m);
+      gl.uniform2f(dots.u.u_z, ...level.z);
+      gl.uniform3f(dots.u.u_eye, e[0], e[1], e[2] - f.base);
+      gl.uniform1f(dots.u.u_px, pxPerM * wc * dpr);
+      gl.uniform1f(dots.u.u_lift, f.level ? 0.06 : 0.6);
+      const mine = want.filter((t) => tiles.get(t.f)?.vao), finest = new Map(); // point size: the spacing of the finest level loaded in that tile place
+      for (const t of mine) finest.set(`${t.x}_${t.y}`, Math.max(finest.get(`${t.x}_${t.y}`) ?? 0, t.lod));
+      for (const t of mine) {
+        gl.uniform4f(dots.u.u_tile, t.x, t.y, level.tile_m, 0);
+        gl.uniform1f(dots.u.u_size, level.lod_m[finest.get(`${t.x}_${t.y}`)] * 1.45);
+        gl.bindVertexArray(tiles.get(t.f).vao);
+        gl.drawArrays(gl.POINTS, 0, t.n);
+      }
+      points = mine.reduce((s, t) => s + t.n, 0);
       gl.bindVertexArray(null);
     },
   };
-  function ask(want, shown) {
-    for (const f of shown) if (!photos.has(f.level) && scan.levels[f.level].floor) loadPhoto(f.level);
+  function ask(want, level) {
+    if (!photos.has(level) && scan.levels[level].floor) loadPhoto(level);
     queue.length = 0; // what is not needed any more is not loaded
-    for (const w of want) if (!tiles.has(w.t.f)) queue.push(w.t);
+    queue.push(...want.filter((t) => !tiles.has(t.f)));
     pump();
   }
   function pump() {

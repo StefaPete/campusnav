@@ -257,3 +257,4 @@ header .sub { color: var(--muted); font-size: 13px; }
 .plegend { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11px; color: var(--muted); }
 .plegend i { display: inline-block; width: 12px; height: 3px; margin-right: 4px; vertical-align: middle; }
 .pmenu .btns { flex-direction: column; }
+.pmenu .exit { background: #fff; color: var(--ink); border: 2px solid var(--line); }

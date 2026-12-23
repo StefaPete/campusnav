@@ -43,6 +43,7 @@ await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
 const BASE = `http://127.0.0.1:${server.address().port}/`;
 const work = mkdtempSync(join(tmpdir(), 'campusnav-scan-')), profile = join(work, 'profile'), errors = [];
 const proc = spawn(chrome, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
+  '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4', // a desktop with a mouse
   '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: 'ignore' });
 try {
   let port;
@@ -91,17 +92,51 @@ try {
   await slide(len); await sleep(800);
   check('map shows the floor of the place on the route', await ev(`campusnav.state.entered.find((e) => e.ind.code === '${CODE}').level === campusnav.walk.pose.level`));
   await slide(0);
-  await ev(`document.querySelector('[data-view=photo]').click()`);
-  await until(`(() => { const s = campusnav.scans.get('${CODE}').layer?.stats(); return s && s.points > 0 && !s.waiting; })()`);
-  const st = await ev(`campusnav.scans.get('${CODE}').layer.stats()`);
-  check('photo view: tiles loaded, none failed', st.points > 0 && !st.failed, st);
-  await sleep(1500); await shot('photo');
-  const numbers = () => ev(`[...document.querySelectorAll('.label')].map((e) => e.textContent)`), none = await numbers();
-  const [mx, my] = await ev(`(() => { const s = campusnav.scans.get('${CODE}'), q = campusnav.map.project(s.anchor); return [q.x, q.y]; })()`);
-  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: mx, y: my }); await sleep(600);
+  // photo view: from outside at any zoom; inside only after "Enter building"; outside again by the menu, or zoomed out
+  const layer = `campusnav.scans.get('${CODE}').layer?.stats()`, inside = () => ev(`campusnav.state.entered.some((e) => e.ind.code === '${CODE}')`);
+  const ready = () => until(`(() => { const s = ${layer}; return s && s.points > 0 && !s.waiting; })()`);
+  const zoomTo = async (z) => { await ev(`void campusnav.map.jumpTo({ center: campusnav.scans.get('${CODE}').anchor, zoom: ${z} })`); await sleep(900); };
+  const middle = () => ev(`(() => { const q = campusnav.map.project(campusnav.scans.get('${CODE}').anchor); return [q.x, q.y]; })()`);
+  const mouse = (type, x, y, button = 'none') => send('Input.dispatchMouseEvent', { type, x, y, button, clickCount: button === 'none' ? 0 : 1 });
+  const point = async (x, y) => { await mouse('mouseMoved', x + 3, y); await mouse('mouseMoved', x, y); await sleep(700); };
+  const click = async (x, y, button) => { await mouse('mousePressed', x, y, button); await mouse('mouseReleased', x, y, button); await sleep(700); };
+  const buttons = (sel) => ev(`[...document.querySelectorAll('${sel} button:not(.maplibregl-popup-close-button)')].map((b) => b.textContent)`);
+  await ev(`document.querySelector('[data-view=photo]').click()`); await sleep(1000);
+  await ready();
+  const out = await ev(layer);
+  check('photo view: the building from outside with its surroundings', out.level === 0 && out.points > 0 && !out.failed && !(await inside()), out);
+  await shot('photo_outside');
+  const cards = [];
+  for (const z of [15.5, 17, 19.5]) {
+    await zoomTo(z);
+    await point(...await middle());
+    cards.push([z, await inside(), await buttons('.bcard')]);
+    await point(20, 20); await sleep(500);
+  }
+  check('photo view: at any zoom from outside, "Enter building" while the pointer is over it', cards.every(([, n, b]) => !n && b.join() === 'Enter building') && !(await buttons('.bcard')).length, cards);
+  const enter = async () => { await zoomTo(18.4); await point(...await middle()); await ev(`document.querySelector('.bcard .enter').click()`); await sleep(1500); await ready(); };
+  await enter();
+  const st = await ev(layer);
+  check('Enter building: the scanned floor alone, without the surroundings', await inside() && st.level > 0 && st.points > 0 && !st.failed, st);
+  await shot('photo');
+  const numbers = () => ev(`[...document.querySelectorAll('.label')].map((e) => e.textContent)`);
+  await point(20, 20);
+  const none = await numbers(), [mx, my] = await middle();
+  await point(mx, my);
   const one = await numbers();
-  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 20, y: 20 }); await sleep(600);
-  check('photo view: no room numbers but the one under the pointer', !none.length && one.length === 1 && one[0].startsWith(CODE) && !(await numbers()).length, [none, one]);
+  check('photo view: no room numbers but the one under the pointer', !none.length && one.length === 1 && one[0].startsWith(CODE), [none, one]);
+  await click(mx, my, 'right');
+  const menu = await buttons('.pmenu');
+  await shot('photo_menu');
+  await ev(`document.querySelector('.pmenu .exit').click()`); await sleep(800);
+  check('right click in the building: "Exit building" below the two route buttons leads outside', menu.join() === 'Route from here,Route to here,Exit building' && !(await inside()) && (await ev(layer)).level === 0, menu);
+  await enter();
+  const before = await inside();
+  await zoomTo(16.8); const far = await inside();
+  await zoomTo(19); const near = await inside();
+  check('zoomed out: outside again, and it stays so when zooming in', before && !far && !near && (await ev(layer)).level === 0, [before, far, near]);
+  await ev(`document.querySelector('[data-view="3d"]').click()`); await sleep(900);
+  check('back to 3D: the floors as before', await inside() && await ev(`!campusnav.map.getLayer('photo-${CODE}')`));
   await ev(`document.querySelector('[data-view="2d"]').click()`); await sleep(1200);
   check('back to 2D: flat, scan layer removed', await ev(`campusnav.map.getPitch() < 1 && !campusnav.map.getLayer('photo-${CODE}')`));
   await size(390, 844, true);

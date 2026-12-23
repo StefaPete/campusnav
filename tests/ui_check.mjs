@@ -1420,7 +1420,10 @@ try {
       await sleep(300);
       await pressEnter();
       await settle();
-      check(`mobile ${tag}: after a choice the sheet goes back to default`, await ev(`!document.getElementById('panel').classList.contains('max')`) && Math.abs(await share() - (side ? 0.66 : 2 / 3)) < 0.02);
+      // a route into a building with a laser scan (Round 16): the sheet is as tall as the camera window with profile and slider needs
+      const walk = () => ev(`!document.getElementById('walk').hidden`), after = await share();
+      check(`mobile ${tag}: after a choice the sheet goes back to default`, await ev(`!document.getElementById('panel').classList.contains('max')`)
+        && (!side && await walk() ? after >= 0.4 : Math.abs(after - (side ? 0.66 : 2 / 3)) < 0.02), after.toFixed(3));
       await open('?from=P1-70&to=P2-28');
       await sleep(900); await idle();
       const rt = await ev(`(() => { const p = document.getElementById('panel'), r = p.getBoundingClientRect(), m = campusnav.map;
@@ -1432,7 +1435,7 @@ try {
         const vis = pts.filter((q) => ${side} ? q.x > r.right && q.x < innerWidth && q.y > 0 && q.y < innerHeight : q.y > 0 && q.y < r.top && q.x > 0 && q.x < innerWidth).length;
         return { share: ${side} ? 1 - r.width / innerWidth : 1 - r.height / innerHeight, steps: document.querySelectorAll('#steps li').length,
           scroll: p.scrollHeight > p.clientHeight, pts: pts.length, vis }; })()`);
-      check(`mobile ${tag}: route -> map >= 50 %, steps scroll in the sheet, route in the visible map`, rt.share >= 0.5 && rt.steps >= 3 && rt.scroll && rt.pts > 0 && rt.vis >= rt.pts * 0.95, JSON.stringify(rt));
+      check(`mobile ${tag}: route -> map >= 50 % (40 % with the camera window), steps scroll in the sheet, route in the visible map`, rt.share >= (await walk() ? 0.4 : 0.5) && rt.steps >= 3 && rt.scroll && rt.pts > 0 && rt.vis >= rt.pts * 0.95, JSON.stringify(rt));
       await shot(`sheet_${tag}_route`);
       await tap('#sheet-max');
       await open('?from=P1-70');
@@ -1468,7 +1471,7 @@ try {
   check('mobile campus view z16: buildings and P marker rendered', !hasBldg || await ev(`(() => {
     const q = (l) => campusnav.map.queryRenderedFeatures({ layers: [l] });
     return q('campus-bldg-flat').length > 5 && q('campus-bldg-indoor-label').length === 1; })()`));
-  check('mobile: 3D button visible above the sheet; no Contours button at Mawson Lakes', await ev(`(() => { const r = document.getElementById('tilt').getBoundingClientRect(),
+  check('mobile: 3D button (2D / 3D / Photo with a scan) visible above the sheet; no Contours button at Mawson Lakes', await ev(`(() => { const r = document.querySelector('#tilt:not([hidden]), #viewsw:not([hidden])').getBoundingClientRect(),
     p = document.getElementById('panel').getBoundingClientRect(); return r.width > 0 && r.bottom < p.top && document.getElementById('contours').hidden; })()`));
   await shot('mobile_campus_view');
   check('mobile campus view: floor rail hidden', await ev(`document.getElementById('floorsel').hidden === true`));

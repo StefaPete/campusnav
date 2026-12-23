@@ -98,14 +98,13 @@ test('unpackTile: reads what the pipeline writes', () => {
   assert.equal(buf.byteLength, f.n * STRIDE);
   f.points.forEach((p, i) => assert.deepEqual([...q.slice(i * 6, i * 6 + 3), ...c.slice(i * STRIDE + 8, i * STRIDE + 12)], p));
 });
-test('wantedTiles: coarse first, fine only when its points would show, the floor before the surroundings, within the point budget', () => {
-  const tiles = [0, 1, 2].flatMap((lod) => [0, 16, 64].map((x) => ({ f: `${lod}_${x}`, lod, x, y: 0, n: 100 * 4 ** lod })));
-  const floor = { level: 1, tiles, lod_m: [0.09, 0.045, 0.022], tile_m: 16 };
-  const get = (ppm, budget) => wantedTiles([floor], { ppm, at: [8, 8], budget }).map((w) => w.t.f);
+test('wantedTiles: coarse first, fine only when its points would show, near the middle first, within the point budget', () => {
+  const tile = (x, lod) => ({ f: `${lod}_${x}`, x, y: 0, lod, n: 100 });
+  const floor = { tile_m: 16, lod_m: [0.09, 0.045, 0.022], tiles: [0, 1, 2].flatMap((lod) => [64, 0, 16].map((x) => tile(x, lod))) };
+  const get = (ppm, budget) => wantedTiles(floor, { ppm, at: [8, 8], budget }).map((t) => t.f);
   assert.deepEqual(get(5, 1e9), ['0_0', '0_16', '0_64']);
   assert.deepEqual(get(12, 1e9), ['0_0', '0_16', '0_64', '1_0', '1_16', '1_64']);
-  assert.ok(!get(30, 1e9).includes('2_64') && get(30, 1e9).includes('2_16')); // finest only near the view centre
-  assert.deepEqual(get(30, 800), ['0_0', '0_16', '0_64', '1_0']);
-  const out = { level: 0, lod_m: [0.24, 0.12, 0.06], tile_m: 32, tiles: [{ f: 'out0', lod: 0, x: 0, y: 0, n: 1 }, { f: 'out1', lod: 1, x: 0, y: 0, n: 1 }] };
-  assert.deepEqual(wantedTiles([out, floor], { ppm: 12, at: [8, 8], budget: 1e9 }).map((w) => w.t.f), ['0_0', '0_16', '0_64', 'out0', '1_0', '1_16', '1_64', 'out1']);
+  assert.deepEqual(get(40, 1e9).slice(6), ['2_0', '2_16']); // the finest only within 45 m of the middle
+  assert.deepEqual(get(12, 400), ['0_0', '0_16', '0_64', '1_0']);
+  assert.equal(get(12, 100).length, 3); // the coarsest level always
 });

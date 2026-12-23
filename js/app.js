@@ -143,7 +143,8 @@ function indoorOf(b, dir) {
 // (snapped to the outdoor network when routing; footprint: a building without indoor data)
 const state = { level: 1, from: null, to: null, selected: null, stepFree: false, result: null, tilt: false, indoor: null,
   indoors: P_LIST, // all indoor buildings of the selected campus
-  entered: [], // entered buildings [{ind, level}], oldest first (at most MAX_ENTERED); state.indoor / state.level: the one last used
+  entered: [], // entered buildings [{ind, level, own}], oldest first (at most MAX_ENTERED); state.indoor / state.level: the one last used
+  parked: null, // photo view: the building the app itself would have entered (start view, route), seen from outside instead
   contours: false, buildings: [], campus: CAMPUSES.has(campusesJson?.default) ? campusesJson.default : CAMPUSES.keys().next().value ?? null };
 
 let urlReady = false; // initFromUrl done: syncUrl may write the URL
@@ -272,6 +273,11 @@ map.on('load', () => {
     layout: { visibility: 'none' }, paint: { 'fill-extrusion-opacity': opacity, 'fill-extrusion-base': 0, 'fill-extrusion-height': 1, ...extra } });
   stack('rooms-3d', 'rooms', { 'fill-extrusion-color': ROOM_COLOUR }, 1);
   stack('walls-3d', 'walls', { 'fill-extrusion-color': '#8d929b' }, 1);
+  // photo view from outside: walls and roof behind the scanned facade (setBodies)
+  map.addSource('photo-body', { type: 'geojson', data: empty });
+  for (const [id, colour, lo, hi] of [['photo-walls', ['get', 'wall'], ['get', 'lo'], ['get', 'hi']], ['photo-roof', '#cbc8c1', ['get', 'hi'], ['+', ['get', 'hi'], 0.15]]]) {
+    add({ id, type: 'fill-extrusion', source: 'photo-body', paint: { 'fill-extrusion-color': colour, 'fill-extrusion-base': lo, 'fill-extrusion-height': hi } });
+  }
   map.addSource('route3d', { type: 'geojson', data: empty });
   stack('route-3d', 'route3d', { 'fill-extrusion-color': ROUTE }, 0.95);
   stack('room-hl-3d', 'rooms', { 'fill-extrusion-color': ROUTE }, 0.9);
@@ -315,7 +321,7 @@ map.on('load', () => {
   map.on('mouseenter', 'rooms-fill', () => { map.getCanvas().style.cursor = 'pointer'; });
   map.on('mouseleave', 'rooms-fill', () => { map.getCanvas().style.cursor = ''; });
   // popups only for modelled (indoor) buildings; a click on any other building does nothing (2026-12-14)
-  for (const id of ['campus-bldg-indoor', 'campus-bldg-indoor-out', 'campus-bldg-indoor-3d', 'campus-bldg-indoor-out-3d', 'campus-bldg-occ']) {
+  for (const id of ['campus-bldg-indoor', 'campus-bldg-indoor-out', 'campus-bldg-indoor-3d', 'campus-bldg-indoor-out-3d', 'campus-bldg-occ', 'photo-walls', 'photo-roof']) {
     map.on('click', id, (e) => {
       if (state.choosing || !e.features[0].properties.has_indoor) return;
       if (map.queryRenderedFeatures(e.point, { layers: ['rooms-fill'] }).length) return; // rooms first
@@ -332,7 +338,7 @@ map.on('load', () => {
     endChoose();
     setPoint(which, e.lngLat);
   });
-  map.on('contextmenu', (e) => openPointMenu(e.lngLat));
+  map.on('contextmenu', (e) => openPointMenu(e.lngLat, e.point));
   map.on('click', () => { if (Date.now() - menuAt > 700) pmenu.remove(); });
   onLongPress(openPointMenu);
   // compact attribution: MapLibre opens it on load; folded on every screen size (the (i) button, a <summary>
@@ -465,15 +471,19 @@ async function campusIndoorData(list) {
 }
 // enter a building (2026-12-15): at `level` if it has it, else the floor it shows (a new entry: its lowest); entering it again makes
 // it the newest; a third replaces the one entered first ("Left <name>"). focus: it becomes state.indoor / state.level.
-function enter(ind, level, { focus = true } = {}) {
+// own: the user's own wish (Enter building, a room searched for); only this leads inside in the photo view (Stefan, 2026-12-24)
+function enter(ind, level, { focus = true, own = false } = {}) {
   if (!ind) return;
   let e = state.entered.find((x) => x.ind === ind);
+  if (!e && !own && photoCodes().includes(ind.code)) { state.parked = { ind, level: level ?? state.parked?.level }; applyLevel(); return; }
+  if (state.parked?.ind === ind) { level ??= state.parked.level; state.parked = null; }
   if (e) state.entered.splice(state.entered.indexOf(e), 1);
   else {
-    e = { ind, level: Math.min(...ind.levels) };
+    e = { ind, level: Math.min(...ind.levels), own };
     if (state.entered.length >= MAX_ENTERED) toast(`Left ${state.entered.shift().ind.name}`);
   }
   state.entered.push(e);
+  e.own ||= own;
   if (ind.levels.includes(level)) e.level = level;
   if (focus || !state.indoor || !state.entered.some((x) => x.ind === state.indoor)) { state.indoor = ind; state.level = e.level; }
   applyLevel();
@@ -481,6 +491,7 @@ function enter(ind, level, { focus = true } = {}) {
 // exit a building: its floors hidden, its row removed
 function leave(code) {
   state.entered = state.entered.filter((e) => e.ind.code !== code);
+  state.parked = null;
   if (state.indoor?.code === code) {
     const last = state.entered[state.entered.length - 1];
     state.indoor = last?.ind ?? null;
@@ -654,10 +665,11 @@ function applyOccluders() {
   const indoor = ['to-boolean', ['get', 'has_indoor']], flat = ['in', ['get', 'occ_id'], ['literal', occ.ids]];
   const out = ['all', indoor, ['!', ['in', ['get', 'has_indoor'], ['literal', enteredCodes()]]]];
   const up = (f) => (occ.ids.length ? ['all', f, ['!', flat]] : f);
+  const block = (f) => (photoOutside().length ? ['all', f, ['!', ['in', ['get', 'has_indoor'], ['literal', photoOutside()]]]] : f); // not where the scan stands
   map.setFilter('campus-bldg-3d', up(['!', indoor]));
-  map.setFilter('campus-bldg-indoor-3d', up(indoor));
-  map.setFilter('campus-bldg-indoor-out-3d', up(out));
-  for (const id of ['campus-bldg-occ', 'campus-bldg-occ-line']) map.setFilter(id, flat);
+  map.setFilter('campus-bldg-indoor-3d', up(block(indoor)));
+  map.setFilter('campus-bldg-indoor-out-3d', up(block(out)));
+  for (const id of ['campus-bldg-occ', 'campus-bldg-occ-line']) map.setFilter(id, block(flat));
   const show = (f) => (occ.hidden.length ? ['all', f, ['!', ['in', ['get', 'occ_id'], ['literal', occ.hidden]]]] : f);
   map.setFilter('campus-bldg-label', show(PLAIN_LABELS));
   map.setFilter('campus-bldg-indoor-label-out', show(out));
@@ -814,7 +826,7 @@ map.on('click', hoverRoom);
 const endMarks = ['from', 'to'].map((role) => { const el = document.createElement('div'); el.className = `endmark ${role}`; return { marker: new maplibregl.Marker({ element: el }), shown: false }; });
 function showEnds() {
   const on = photoFloors().length > 0;
-  $('legend').parentElement.hidden = on; // the colours of the rooms
+  $('legend').parentElement.hidden = photoCodes().length > 0; // the colours of the rooms
   if (map.getLayer('ends')) map.setLayoutProperty('ends', 'visibility', on ? 'none' : 'visible');
   endMarks.forEach((m, i) => {
     const e = on ? state.ends?.[i] : null;
@@ -880,7 +892,7 @@ function floorsText(p) {
 // --autofix buildings with > 10 % low-confidence fixes (index.json approximate: true)
 const approxIndoor = (p) => p.has_indoor && state.indoors.find((i) => i.code === p.has_indoor)?.approximate === true;
 
-function openBuilding(p, lngLat) {
+function openBuilding(p, lngLat, { hover = false } = {}) {
   popup.remove();
   bpopup?.remove();
   state.selected = null;
@@ -895,9 +907,35 @@ function openBuilding(p, lngLat) {
     ${approxIndoor(p) ? '<p class="approx">Approximate indoor map</p>' : ''}
     ${src ? `<p class="src">${esc(src)}</p>` : p.bldg_no || p.bldg_name ? '' : '<p class="src">No code or name</p>'}
     ${p.has_indoor ? '<div class="btns"><button class="go enter" type="button">Enter building</button></div>' : ''}`;
-  el.querySelector('.enter')?.addEventListener('click', () => { useBuilding(p.has_indoor); enterBuilding(); });
-  bpopup = new maplibregl.Popup({ closeButton: true, maxWidth: '260px', offset: 4 }).setLngLat(lngLat).setDOMContent(el).addTo(map);
+  el.querySelector('.enter')?.addEventListener('click', () => { useBuilding(p.has_indoor, undefined, { own: true }); enterBuilding(); });
+  bpopup = new maplibregl.Popup({ closeButton: true, maxWidth: '260px', offset: 4, focusAfterOpen: !hover }).setLngLat(lngLat).setDOMContent(el).addTo(map);
   applyLevel();
+}
+
+// photo view from outside: the card with "Enter building" opens while the pointer is over the building, at any zoom, and stays while the
+// pointer is over the card (touch: a tap on the building opens it, as in the other views)
+const peek = { card: null, off: false, timer: 0 };
+function peekBuilding(e) {
+  if (!photoOutside().length || state.choosing || pmenu.isOpen()) return;
+  const f = e && map.queryRenderedFeatures(e.point, { layers: ['photo-walls', 'photo-roof'] })[0];
+  if (f) {
+    clearTimeout(peek.timer);
+    if (peek.off || bpopup?.isOpen()) return;
+    openBuilding(f.properties, e.lngLat, { hover: true });
+    const card = peek.card = bpopup;
+    // closed by hand: not again until the pointer comes back
+    card.on('close', () => { if (peek.card === card) { peek.card = null; peek.off = photoOutside().length > 0; } });
+    card.getElement().addEventListener('mouseenter', () => clearTimeout(peek.timer));
+    card.getElement().addEventListener('mouseleave', endPeek);
+  } else { if (e) peek.off = false; endPeek(); }
+}
+function endPeek() {
+  clearTimeout(peek.timer);
+  peek.timer = setTimeout(() => { const { card } = peek; peek.card = null; card?.remove(); }, 400);
+}
+if (matchMedia('(hover: hover)').matches) {
+  map.on('mousemove', peekBuilding);
+  map.on('mouseout', () => peekBuilding(null));
 }
 
 // centre in the part of the map not covered by the panel; an offset, not padding (flyTo padding persists
@@ -907,7 +945,11 @@ const visibleOffset = () => { const p = padding(); return [(p.left - p.right) / 
 // P fully in the visible map, at most BUILDING_ZOOM (phones: a little less, so P is not cut off)
 function enterBuilding() { // after useBuilding: a new entry shows its lowest (entrance) floor, an entered one keeps its floor
   bpopup?.remove();
-  map.fitBounds(state.indoor?.bounds ?? levelsJson.bounds, { padding: padding(map.getPadding()), maxZoom: BUILDING_ZOOM, duration: 800 });
+  const bounds = state.indoor?.bounds ?? levelsJson.bounds, view = { padding: padding(map.getPadding()), maxZoom: BUILDING_ZOOM };
+  const least = INDOOR_SWITCH_ZOOM + 0.1; // where its floors are shown, also if only a small part of the map is free (phones)
+  if ((map.cameraForBounds(bounds, view)?.zoom ?? 0) >= least) { map.fitBounds(bounds, { ...view, duration: 800 }); return; }
+  const [w, s, e, n] = bounds.flat();
+  map.flyTo({ center: [(w + e) / 2, (s + n) / 2], zoom: least, offset: visibleOffset(), duration: 800 });
 }
 
 function visibleCentre() { // centre of the part of the map not covered by the panel
@@ -922,13 +964,14 @@ function centre(g) { // bbox centre of a (Multi)Polygon's outer rings
 }
 
 function selectBuilding(b) {
-  if (b.props.has_indoor) { useBuilding(b.props.has_indoor); enterBuilding(); return; }
+  if (photoOutside().includes(b.props.has_indoor)) { toScan(b.props.has_indoor); openBuilding(b.props, b.center); return; } // seen from outside first
+  if (b.props.has_indoor) { useBuilding(b.props.has_indoor, undefined, { own: true }); enterBuilding(); return; }
   map.flyTo({ center: b.center, zoom: Math.min(Math.max(map.getZoom(), 17), 17.4), offset: visibleOffset() });
   openBuilding(b.props, b.center);
 }
 
 function selectRoom(room) { // enters its building at the room's floor
-  useBuilding(room.bldg, room.level);
+  useBuilding(room.bldg, room.level, { own: true });
   map.flyTo({ center: [room.lon, room.lat], zoom: Math.max(map.getZoom(), 19.3), padding: padding() });
   openCard(room, [room.lon, room.lat]);
 }
@@ -1262,18 +1305,28 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && state.ch
 // closed on map clicks by hand: the click that ends a long-press must not close it
 const pmenu = new maplibregl.Popup({ closeButton: true, closeOnClick: false, maxWidth: '240px', offset: 4 });
 let menuAt = 0;
-function openPointMenu(lngLat) {
+function openPointMenu(lngLat, point) {
   if (!outdoorOn() || Date.now() - menuAt < 800) return; // long-press may also fire contextmenu
   menuAt = Date.now();
   popup.remove();
   bpopup?.remove();
   const el = document.createElement('div');
   el.className = 'card pmenu';
+  const inside = enteredAt(point, lngLat);
   el.innerHTML = `<div class="btns"><button class="start" type="button">Route from here</button>
-    <button class="go" type="button">Route to here</button></div>`;
+    <button class="go" type="button">Route to here</button>
+    ${inside ? '<button class="exit" type="button">Exit building</button>' : ''}</div>`;
+  if (inside) el.querySelector('.exit').onclick = () => { pmenu.remove(); leave(inside); };
   el.querySelector('.start').onclick = () => { pmenu.remove(); setPoint('from', lngLat); };
   el.querySelector('.go').onclick = () => { pmenu.remove(); setPoint('to', lngLat); };
   pmenu.setLngLat(lngLat).setDOMContent(el).addTo(map);
+}
+// code of the entered building under the pointer: its floors as drawn (in 3D they stand above the ground), else its outline
+function enteredAt(point, { lng, lat }) {
+  if (!state.entered.length || map.getZoom() < INDOOR_SWITCH_ZOOM) return null;
+  const f = point && map.queryRenderedFeatures(point, { layers: ['rooms-3d', 'walls-3d', 'walls-3d-other', 'rooms-fill', 'walls-flat', 'outline-fill'] })[0];
+  const code = f ? f.properties.bldg ?? 'P' : indoorAt(lng, lat)?.code;
+  return enteredCodes().includes(code) ? code : null;
 }
 // touch long-press (550 ms, finger still): the same menu
 function onLongPress(cb) {
@@ -1283,7 +1336,7 @@ function onLongPress(cb) {
     clearTimeout(timer);
     if (e.touches.length !== 1) return;
     x0 = e.touches[0].clientX; y0 = e.touches[0].clientY;
-    timer = setTimeout(() => { const r = c.getBoundingClientRect(); cb(map.unproject([x0 - r.left, y0 - r.top])); }, 550);
+    timer = setTimeout(() => { const r = c.getBoundingClientRect(), p = [x0 - r.left, y0 - r.top]; cb(map.unproject(p), p); }, 550);
   }, { passive: true });
   c.addEventListener('touchmove', (e) => {
     if (Math.hypot(e.touches[0].clientX - x0, e.touches[0].clientY - y0) > 10) clearTimeout(timer);
@@ -1299,7 +1352,7 @@ async function placeAt({ lng, lat }) {
   const ind = indoorAt(lng, lat);
   if (ind) {
     useBuilding(ind.code); // entered: its floor; else entered at its lowest floor
-    const lv = levelOf(ind.code);
+    const lv = levelOf(ind.code) ?? Math.min(...ind.levels); // photo view from outside: the entrance floor
     roomsGeo = roomsGeo?.url === ind.roomsUrl ? roomsGeo : { url: ind.roomsUrl, fc: await fetch(ind.roomsUrl).then((r) => r.json()) };
     const f = roomsGeo.fc.features.find((x) => x.properties.level === lv && insidePolygon(x.geometry, lng, lat));
     if (f && byId.has(f.properties.room_id)) return { id: f.properties.room_id };
@@ -1511,12 +1564,15 @@ function pointInRing(x, y, ring) {
 // ---------- tilt, mobile sheet, legend ----------
 $('tilt').onclick = () => setView(state.tilt ? '2d' : '3d');
 for (const b of $('viewsw').children) b.onclick = () => setView(b.dataset.view);
-function setView(view) { // '2d', '3d', 'photo' (3D with the scan of an entered building, Round 16)
-  const tilt = view !== '2d', turn = tilt !== state.tilt;
+function setView(view) { // '2d', '3d', 'photo' (3D with the scan of a building, Round 16)
+  const tilt = view !== '2d', turn = tilt !== state.tilt, was = state.photo;
   state.photo = view === 'photo';
   state.tilt = tilt;
+  if (state.photo && !was) park(); else if (was && !state.photo) unpark();
   showPhoto();
-  if (!turn) { applyLevel(); return; }
+  const [out] = state.photo && !was ? photoOutside() : [];
+  if (out) toast(`${matchMedia('(hover: hover)').matches ? 'Point at' : 'Tap'} ${state.indoors.find((i) => i.code === out).name} to enter it`);
+  if (!turn) { applyLevel(); if (out && !inView(out)) toScan(out); return; }
   $('tilt').setAttribute('aria-pressed', state.tilt);
   $('tilt').textContent = state.tilt ? '2D' : '3D';
   const vis = (on) => (on ? 'visible' : 'none');
@@ -1531,18 +1587,22 @@ function setView(view) { // '2d', '3d', 'photo' (3D with the scan of an entered 
   if (state.tilt) map.touchPitch.enable(); else map.touchPitch.disable();
   applyLevel();
   applyTerrain();
-  map.easeTo({ pitch: state.tilt ? TILT_PITCH : 0, bearing: state.tilt ? -20 : 0, duration: 600 });
+  const view3 = { pitch: state.tilt ? TILT_PITCH : 0, bearing: state.tilt ? -20 : 0 };
+  if (out && !inView(out)) toScan(out, view3); else map.easeTo({ ...view3, duration: 600 });
 }
 
 // ---------- laser scans of buildings (Round 16) ----------
 // data/pointcloud/<code>/ (scripts/pointcloud/): 3D photo view (js/cloud.js) and the camera window on a route (js/walk.js, js/walkview.js).
 // Buildings with a published scan: campuses.json "scans"; ?scan=P tries one that is not listed yet. Without a scan nothing changes.
+// Photo view (Stefan, 2026-12-24): a building is seen from outside with its surroundings, at any zoom; its scanned floor only after "Enter
+// building", then without the surroundings; zooming out past the building view, "Exit building" or the x of its floor row lead outside again.
 function scanCodes() { return new Set([...(campusesJson?.scans ?? []), new URL(location.href).searchParams.get('scan')].filter((c) => /^[A-Z]{1,4}$/.test(c ?? ''))); }
-const photoCodes = () => (state.photo ? enteredCodes().filter((c) => scans.get(c)?.levels) : []);
-const photoFloors = () => photoCodes().filter((c) => scans.get(c).levels[levelOf(c)]); // the floor shown was scanned
+const photoCodes = () => (state.photo ? state.indoors.map((i) => i.code).filter((c) => scans.get(c)?.levels) : []);
+const photoFloors = () => photoCodes().filter((c) => scans.get(c).levels[levelOf(c)]); // entered, and the floor shown was scanned
+const photoOutside = () => photoCodes().filter((c) => levelOf(c) === undefined);
 const scanFloorColour = (c) => `rgb(${(scans.get(c).levels[levelOf(c)].floor?.rgb ?? [120, 120, 116]).join(',')})`; // until its picture is there; edges
-function wantScans() { // called when the entered buildings change
-  for (const code of enteredCodes()) {
+function wantScans() { // called when the campus or the entered buildings change
+  for (const { code } of state.indoors) {
     if (!scanCodes().has(code) || scans.has(code)) continue;
     scans.set(code, {}); // asked for
     loadScan(code, dataUrl('')).then((s) => { if (s) { scans.set(code, s); showPhoto(); renderWalk(); applyLevel(); } });
@@ -1550,7 +1610,7 @@ function wantScans() { // called when the entered buildings change
   showPhoto();
 }
 function showPhoto() {
-  const can = enteredCodes().some((c) => scans.get(c)?.levels);
+  const can = state.indoors.some((i) => scans.get(i.code)?.levels);
   $('viewsw').hidden = !can;
   $('tilt').hidden = can;
   if (!can) state.photo = false;
@@ -1561,14 +1621,47 @@ function showPhoto() {
       const gap = campusesJson?.floor_gap_m ?? DEFAULT_FLOOR_GAP_M;
       const toLocal = ([lon, lat]) => [(lon - scan.anchor[0]) * scan.kx, (lat - scan.anchor[1]) * scan.ky];
       scan.layer = photoLayer(scan, { id, budget: window.matchMedia('(pointer: coarse)').matches ? 1.2e6 : 4e6,
-        floorsShown: () => (levelOf(code) === undefined || map.getZoom() < INDOOR_SWITCH_ZOOM ? [] : [{ level: 0, base: 0 },
-          { level: levelOf(code), base: Math.max(0, levelOf(code) - Math.min(...campusLevels())) * gap + SLAB_M }]),
+        shown: () => { // the surroundings with the building from outside, or its floor
+          const l = levelOf(code);
+          return l === undefined ? { level: 0, base: 0 } : map.getZoom() < INDOOR_SWITCH_ZOOM ? null : { level: l, base: Math.max(0, l - Math.min(...campusLevels())) * gap + SLAB_M };
+        },
         eye: () => { const c = map.getCenter(), el = map.getContainer(); return cameraOf({ center: [c.lng, c.lat], zoom: map.getZoom(), pitch: map.getPitch(),
           bearing: map.getBearing(), fov: map.getVerticalFieldOfView(), width: el.clientWidth, height: el.clientHeight }, toLocal).pos; } });
       map.addLayer(scan.layer, 'route-3d');
     } else if (!on && layer) map.removeLayer(id);
   }
+  const key = photoOutside().join();
+  if (key !== bodies) { bodies = key; map.getSource('photo-body')?.setData({ type: 'FeatureCollection', features: photoOutside().flatMap(bodyOf) }); }
 }
+// what stands behind the scanned facade, which has gaps and no roof: the floors' outlines, as high as the scan measured
+let bodies = '';
+function bodyOf(code) {
+  const { anchor: [lon, lat], kx, ky, levels: { 0: { body } } } = scans.get(code);
+  const props = state.bldgData?.features.find((f) => f.properties.has_indoor === code)?.properties ?? { has_indoor: code };
+  return body.parts.map(({ lo, hi, ring }) => ({ type: 'Feature', properties: { ...props, wall: `rgb(${body.rgb.join(',')})`, lo, hi },
+    geometry: { type: 'Polygon', coordinates: [ring.map(([x, y]) => [lon + x / kx, lat + y / ky])] } }));
+}
+// photo view switched on: a building the app itself entered (start view, route) is seen from outside; switched off: it is entered again
+function park() {
+  for (const e of [...state.entered]) if (!e.own && photoCodes().includes(e.ind.code)) { leave(e.ind.code); state.parked = e; }
+}
+function unpark() {
+  const p = state.parked;
+  state.parked = null;
+  if (p && levelOf(p.ind.code) === undefined) enter(p.ind, p.level);
+}
+let zoomWas = 0;
+map.on('zoom', () => { // photo view: zoomed out past the building view: outside again
+  const z = map.getZoom(), out = zoomWas >= INDOOR_SWITCH_ZOOM && z < INDOOR_SWITCH_ZOOM;
+  zoomWas = z;
+  if (out) for (const e of [...state.entered]) if (photoCodes().includes(e.ind.code)) { leave(e.ind.code); state.parked = e; }
+});
+const boundsOf = (code) => state.indoors.find((i) => i.code === code).bounds;
+function inView(code) { // the building's middle is on the part of the map not covered by the panel
+  const [w, s, e, n] = boundsOf(code).flat(), q = map.project([(w + e) / 2, (s + n) / 2]), p = padding(), el = map.getContainer();
+  return q.x > p.left - 20 && q.x < el.clientWidth - p.right + 20 && q.y > p.top - 20 && q.y < el.clientHeight - p.bottom + 20;
+}
+function toScan(code, view = {}) { map.fitBounds(boundsOf(code), { padding: padding(map.getPadding()), maxZoom: 18.2, duration: 800, ...view }); }
 
 // ---------- camera window ----------
 const GPS_MAX_M = 25, OFF_ROUTE_M = 20; // a fix less accurate, or farther from the route, does not move the view

@@ -8,6 +8,8 @@ import numpy as np
 import yaml
 from shapely import contains_xy, prepare
 from shapely.affinity import affine_transform
+from shapely.geometry import Polygon
+from shapely.ops import unary_union
 
 ROOT = Path(__file__).resolve().parents[2]
 M_PER_DEG = 6371008.8 * math.pi / 180  # as js/router.js
@@ -53,6 +55,13 @@ class Plan:
         """The building without its open-air parts, one floor or all."""
         r = self.rooms[~self.rooms.category.isin(self.cfg['open_air_categories'])]
         return (r if level is None else r[r.level == level]).union_all().buffer(0.4).buffer(buffer - 0.4)
+
+
+    def storey(self, level, buffer=0.3):
+        """A floor as it stands there from outside: its rooms, the stairs and lifts that come up from the floor below, no holes; 0.3: with its wall."""
+        r = self.rooms[~self.rooms.category.isin(self.cfg['open_air_categories'])]
+        g = r[(r.level == level) | ((r.level == level - 1) & (r.category == 'stair'))].union_all().buffer(0.6).buffer(buffer - 0.6)
+        return unary_union([Polygon(p.exterior) for p in getattr(g, 'geoms', [g]) if p.area > 4])
 
 
 class Zone:
