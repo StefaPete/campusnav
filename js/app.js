@@ -148,6 +148,7 @@ const state = { level: 1, from: null, to: null, selected: null, stepFree: false,
   contours: false, buildings: [], campus: CAMPUSES.has(campusesJson?.default) ? campusesJson.default : CAMPUSES.keys().next().value ?? null };
 
 let urlReady = false; // initFromUrl done: syncUrl may write the URL
+let campusSet = false; // the first campus is set up (setCampus)
 const metres = ([x0, y0], [x1, y1]) => Math.hypot((x1 - x0) * graph.kx, (y1 - y0) * graph.ky);
 const outdoorOn = () => !!outdoorJson; // point routing on the selected campus
 // layout (2026-12-17): 'sheet' (<= 600 px wide: bottom sheet), 'side' (landscape phone, height <= 500 px: left panel), 'desk'
@@ -367,7 +368,7 @@ function fadeHillshade() {
 }
 
 async function initCampus() {
-  if (!CAMPUSES.size) { $('campus').hidden = true; enter(INDOOR_P); return; }
+  if (!CAMPUSES.size) { $('campus').hidden = true; campusSet = true; enter(INDOOR_P); return; }
   $('campus').hidden = CAMPUSES.size < 2; // one enabled campus: no selector
   $('campus').innerHTML = [...CAMPUSES.values()].map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
   limits = createLimits(map, { LngLat: maplibregl.LngLat, extra: campusesJson.min_zoom_extra_levels, onApply: fadeHillshade });
@@ -423,6 +424,7 @@ async function setCampus(id, { move }) {
     map.getSource('outline').setData(outlineData(indoors));
   }
   // nothing entered on a campus switch; the pilot campus opens on P (its start view), so P is entered there
+  campusSet = true;
   state.entered = [];
   state.indoor = null;
   if (indoors === P_LIST) enter(INDOOR_P, move === 'fly' ? undefined : state.level); else applyLevel();
@@ -1602,6 +1604,7 @@ const photoFloors = () => photoCodes().filter((c) => scans.get(c).levels[levelOf
 const photoOutside = () => photoCodes().filter((c) => levelOf(c) === undefined);
 const scanFloorColour = (c) => `rgb(${(scans.get(c).levels[levelOf(c)].floor?.rgb ?? [120, 120, 116]).join(',')})`; // until its picture is there; edges
 function wantScans() { // called when the campus or the entered buildings change
+  if (!campusSet) return; // another campus may be meant: nothing of the start campus is loaded for it
   for (const { code } of state.indoors) {
     if (!scanCodes().has(code) || scans.has(code)) continue;
     scans.set(code, {}); // asked for
