@@ -12,6 +12,7 @@ enabled_campuses: [CITY_EAST, CITY_WEST, MAWSON_LAKES, MAGILL, WAITE, ROSEWORTHY
 terrain_3d: {WAITE: true, CITY_EAST: true}       # 3D terrain on tilt (default false; Phase 2d: WAITE, Phase 2e: + CITY_EAST)
 outdoor_routing: {MAWSON_LAKES: true, CITY_EAST: true, CITY_WEST: true}  # Phase 2f: outdoor network + point routing (default false); 2h: + CITY_EAST, CITY_WEST
 floor_gap_m: 6.0                              # 3D on: vertical gap between the stacked floors of an indoor building (js/app.js)
+scans: [P]                                      # Round 16: buildings whose laser scan is shown to everyone (data/pointcloud/<code>/)
 min_zoom_extra_levels: 2.0                      # Phase 2g: min zoom = campus fit zoom (visible map area) - this
 
 outdoor:                       # Phase 2f (build_outdoor.py): OSM walking network per outdoor_routing campus
