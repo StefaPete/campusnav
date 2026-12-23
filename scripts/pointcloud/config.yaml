@@ -8,17 +8,17 @@ date: Dec 2026                       # shown with the photos in the camera windo
 scans:
   - {name: floors12, files: _prep/Maurice1_06_laz1_4_colourised_part*.laz, path: ML_P_06_2floors/Maurice1_06_traj.xyz}
   - {name: floor1, files: _prep/Maurice1_05_laz1_4_colourised_part*.laz, photos: ML_P_05_1stFloor/frames}
-  - {name: small, files: ML_P_04_small/ML_P_small_04_colourised.laz, photos: ML_P_04_small/frames}
+  - {name: small, files: ML_P_04_small/ML_P_small_04_colourised.laz, photos: ML_P_04_small/frames, passers: true}   # people stood outside: not in the first scan
 # finds people in the photos, so that they can be taken out: https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_m.onnx
 people_model: _work/yolox_m.onnx
 posters: [[23.9, 1.5], [8.1, -2.2], [-17.9, -12.3]]   # people on posters there (app's local metres) are left as they are
-# an arm in the picture; remains of people who stood there while the scanner passed (they are in the points)
-skip_photos: [floor1/frame_002657.jpg, small/frame_001461.jpg, small/frame_001498.jpg, small/frame_001529.jpg]
+skip_photos: [floor1/frame_002657.jpg]                # an arm in the picture
 plan:                                # the app's own floor plan: rooms, walls, levels, walking network, building outlines
   rooms: data/rooms.geojson
   walls: data/walls.geojson
   levels: data/levels.json
   graph: data/graph.json
+  doors: data/doors.geojson
   outlines: data/campus/MAWSON_LAKES/buildings_public.geojson
 work_crs: EPSG:7854
 floors_m: {1: 18.0, 2: 22.0, 3: 26.0}     # only their differences count; the real heights are measured in the scan
@@ -37,7 +37,7 @@ open_air_categories: [external]      # rooms of the plan that belong to the surr
 keep_buffer_m: 0.32
 cut_m: 2.3                           # photo view: indoors nothing above this height over the floor (ceilings would hide the floor)
 # lod_m: spacing of the points per level of detail; floor_px_m: pixel size of the floor's / the ground's picture
-indoor: {tile_m: 16, lod_m: [0.09, 0.045, 0.022], floor_px_m: 0.015}
+indoor: {tile_m: 16, lod_m: [0.09, 0.045, 0.022], floor_px_m: 0.02}
 outdoor: {tile_m: 32, lod_m: [0.32, 0.16, 0.08], floor_px_m: 0.04, reach_m: 45, top_m: 16}   # surroundings, up to reach_m from the building
 # camera window: a photo at most every step_m per direction; elsewhere pictures drawn from the points, drawn_step_m apart, eye_m over the floor
 pano: {width: 3072, up_deg: 60, depth_width: 512, step_m: 1.2, drawn_step_m: 2.0, clearance_m: 0.45, eye_m: 1.5, quality: 74,

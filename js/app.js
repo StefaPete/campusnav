@@ -35,7 +35,6 @@ const CATEGORY_COLOURS = {
   external: '#e3ead9', unnamed: '#efece6', unassigned: '#f1e3e3', // unassigned: an inferred <id>_(n) room (regularise v2)
 };
 const ROOM_COLOUR = ['match', ['get', 'category'], ...Object.entries(CATEGORY_COLOURS).flat(), '#efece6'];
-const PLAIN_ROOM = { fill: '#e9e6e0', over: '#cfcabf' }; // photo view: rooms without colours; the one under the pointer
 const LEGEND = [['Office', 'office'], ['Teaching', 'teaching'], ['Lab', 'lab'], ['Meeting', 'meeting'],
   ['Circulation', 'circulation'], ['Toilet', 'toilet'], ['Stair / lift', 'stair'],
   ['Services / storage', 'services'], ['Amenity', 'amenity'], ['Other', 'other'], ['Unassigned (inferred)', 'unassigned']];
@@ -578,10 +577,12 @@ function applyStack(f = onLevel()) {
   const gap = campusesJson?.floor_gap_m ?? DEFAULT_FLOOR_GAP_M;
   const base = ['*', ['max', 0, ['-', ['get', 'level'], Math.min(...campusLevels())]], gap];
   const ids = [state.from?.id, state.to?.id, state.selected].filter(Boolean);
-  const plain = ['in', BLDG, ['literal', photoFloors()]]; // the photo view: rooms without colours, start and destination marked by points only
-  const hl = ['all', f, ['in', ['get', 'room_id'], ['literal', ids]], ['!', plain]];
+  // the photo view: the scan's picture of the floor lies on the rooms (js/cloud.js); no room colours, start and destination are points, the
+  // room under the pointer is lit; open-air parts of the plan belong to the scanned surroundings
+  const scanned = ['in', BLDG, ['literal', photoFloors()]], over = ['==', ['get', 'room_id'], hovered ?? ''];
+  const hl = ['all', f, ['case', scanned, over, ['in', ['get', 'room_id'], ['literal', ids]]]];
   for (const [id, filter, lo, hi] of [
-    ['rooms-3d', f, base, ['+', base, SLAB_M]],
+    ['rooms-3d', ['all', f, ['!', ['all', scanned, ['==', ['get', 'category'], 'external']]]], base, ['+', base, SLAB_M]],
     ['walls-3d', f, ['+', base, SLAB_M], ['+', base, SLAB_M + STACK_WALL_M]],
     // the other floors of the entered buildings only
     ['walls-3d-other', ['all', ['in', BLDG, ['literal', enteredCodes().filter((c) => !photoFloors().includes(c))]], ['!', f]], ['+', base, SLAB_M], ['+', base, SLAB_M + STACK_WALL_M]],
@@ -595,9 +596,9 @@ function applyStack(f = onLevel()) {
     map.setPaintProperty('walls-3d', 'fill-extrusion-height', ['+', base, ['case', ['in', BLDG, ['literal', photoFloors()]], SLAB_M + 0.12, SLAB_M + STACK_WALL_M]]);
     map.setPaintProperty('route-3d', 'fill-extrusion-height', ['+', base, SLAB_M + 0.2]); // a flat band on the photographed floor
   }
-  map.setPaintProperty('rooms-3d', 'fill-extrusion-color', photoFloors().length ? ['case', ['all', plain, ['==', ['get', 'room_id'], hovered ?? '']], PLAIN_ROOM.over,
-    plain, PLAIN_ROOM.fill, ROOM_COLOUR] : ROOM_COLOUR);
-  map.setPaintProperty('room-hl-3d', 'fill-extrusion-color', ['case', ['==', ['get', 'room_id'], state.selected ?? ''], '#222222', ROUTE]);
+  map.setPaintProperty('rooms-3d', 'fill-extrusion-color', photoFloors().length ? ['match', BLDG, ...photoFloors().flatMap((c) => [c, scanFloorColour(c)]), ROOM_COLOUR] : ROOM_COLOUR);
+  map.setPaintProperty('room-hl-3d', 'fill-extrusion-color', ['case', scanned, '#ffffff', ['==', ['get', 'room_id'], state.selected ?? ''], '#222222', ROUTE]);
+  map.setPaintProperty('room-hl-3d', 'fill-extrusion-opacity', photoFloors().length ? 0.4 : 0.9);
   if (state.tilt) { // the route lines stay for the outdoor run; indoors the 3D strips are drawn
     for (const id of ['route-casing', 'route-active', 'route-other']) map.setFilter(id, ['==', ['get', 'bldg'], '']);
   }
@@ -1539,6 +1540,7 @@ function setView(view) { // '2d', '3d', 'photo' (3D with the scan of an entered 
 function scanCodes() { return new Set([...(campusesJson?.scans ?? []), new URL(location.href).searchParams.get('scan')].filter((c) => /^[A-Z]{1,4}$/.test(c ?? ''))); }
 const photoCodes = () => (state.photo ? enteredCodes().filter((c) => scans.get(c)?.levels) : []);
 const photoFloors = () => photoCodes().filter((c) => scans.get(c).levels[levelOf(c)]); // the floor shown was scanned
+const scanFloorColour = (c) => `rgb(${(scans.get(c).levels[levelOf(c)].floor?.rgb ?? [120, 120, 116]).join(',')})`; // until its picture is there; edges
 function wantScans() { // called when the entered buildings change
   for (const code of enteredCodes()) {
     if (!scanCodes().has(code) || scans.has(code)) continue;

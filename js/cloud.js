@@ -190,8 +190,8 @@ export function photoLayer(scan, { id, floorsShown, eye, budget }) {
   function loadPhoto(level) {
     const { f, ...box } = scan.levels[level].floor;
     photos.set(level, box);
-    fetch(scan.dir + f).then((r) => r.blob()).then((b) => createImageBitmap(b, { premultiplyAlpha: 'none', colorSpaceConversion: 'none',
-      ...(Math.max(gl.getParameter(gl.MAX_TEXTURE_SIZE)) < 4096 ? { resizeWidth: 2048 } : {}) })).then((im) => {
+    const as = { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }, most = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+    fetch(scan.dir + f).then((r) => r.blob()).then((b) => createImageBitmap(b, as)).then((im) => (im.width > most ? createImageBitmap(im, { ...as, resizeWidth: most }) : im)).then((im) => {
       box.tex = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, box.tex);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);

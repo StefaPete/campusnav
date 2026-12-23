@@ -202,6 +202,17 @@ def behind(d, mask):
     return np.where(k, soft, d).astype(np.float32)
 
 
+def faces(d, v, step=12):
+    """The way flat upright things (doors, panes, walls) face, per pixel of a distance picture d (v: its directions): the horizontal normal; 0 elsewhere."""
+    x = cv2.blur(np.where(d[..., None] < FAR, v * d[..., None], 0).astype(np.float32), (15, 15), borderType=cv2.BORDER_REPLICATE)
+    left, right, up, down = (np.roll(x, n, a) for n, a in ((step, 1), (-step, 1), (step, 0), (-step, 0)))
+    n = np.cross(right - left, down - up)
+    n /= np.maximum(1e-9, np.linalg.norm(n, axis=2))[..., None]
+    bend = np.maximum(np.linalg.norm(left + right - 2 * x, axis=2) / np.maximum(1e-6, np.linalg.norm(right - left, axis=2)),
+                      np.linalg.norm(up + down - 2 * x, axis=2) / np.maximum(1e-6, np.linalg.norm(down - up, axis=2)))
+    return np.where(((bend < 0.12) & (np.abs(n[..., 2]) < 0.3) & (d < 12))[..., None], n, 0).astype(np.float32)
+
+
 class Photo:
     """at: place in the app's local metres, height over level 1. M: turns directions there (rows) into the camera's own axes."""
 
@@ -482,9 +493,14 @@ class Maker:
             near = [q for q in near if np.linalg.norm(q.at - p.at) < 9][:others]
             given, late = [], []
             mask = np.zeros(hole.shape, np.uint8)
+            side = faces(d, np.roll(directions(d.shape[1], self.up), -turn * d.shape[1] // self.w, 1))
+            side = cv2.resize(side, size, interpolation=cv2.INTER_NEAREST)[j, i]
+            mine = (side * v[j, i]).sum(1)
             for q in near + [q for q in sky if q not in near]:
                 u = x - q.at.astype(np.float32)
                 c, good = self.sample(q, u)
+                theirs = (side * u).sum(1) / np.sqrt((u * u).sum(1))
+                good &= (mine * theirs >= 0) | (np.minimum(np.abs(mine), np.abs(theirs)) < 0.12)  # a door or a pane from its other side: another view
                 mask[j, i] = good & np.where(far, q.sky(u), q.sees(u) if q in near else False)
                 good = cv2.erode(mask, np.ones((5, 5), np.uint8))[j, i] > 0  # not up to the very edge of what hides the rest
                 if good.sum() < 200:

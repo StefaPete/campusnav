@@ -315,9 +315,10 @@ python scripts\pointcloud\build_cloud.py                                      # 
 node tests\scan_check.mjs P                                                  # checks both views in a browser
 ```
 
-`scripts\pointcloud\config.yaml` lists the scans and says which rooms are published, at which height door plates (staff names) are, the point spacing and
-the picture size; the model that finds people in the photos is downloaded once (address in the config). `build_cloud.py` prints how well the scan fits, the floor heights and the sizes, and
-writes contact sheets of every picture to `gis\plans\P_scan\_work\check\`: look at them before publishing (people, number plates, private rooms).
+`scripts\pointcloud\config.yaml` lists the scans and says which rooms are published (of all others only the bare floor is shown), at which height
+door plates (staff names) are, the point spacing and the picture size; the model that finds people in the photos is downloaded once (address in
+the config). `build_cloud.py` prints how well the scan fits, the floor heights and the sizes, and writes contact sheets of every picture to
+`gis\plans\P_scan\_work\check\`: look at them before publishing (people, number plates, private rooms).
 Try a scan in the app with `?scan=P`; it goes live with `"scans": ["P"]` in `data\campuses.json`.
 
 ## Licence

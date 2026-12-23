@@ -112,7 +112,7 @@ header .sub { color: var(--muted); font-size: 13px; }
 .hide-labels .label { display: none; }
 .label.unassigned { color: #8a6f6f; font-style: italic; }
 .label.over { display: block; padding: 3px 8px; border-radius: 6px; background: #fff; color: #1d2430; font-size: 13px; font-weight: 700; text-shadow: none;
-  box-shadow: 0 1px 5px rgb(0 0 0 / 35%); } /* photo view: the room under the pointer */
+  box-shadow: 0 1px 5px rgb(0 0 0 / 35%); margin-top: -30px; } /* photo view: the room under the pointer, its number above the pointer or the finger */
 .endmark { width: 16px; height: 16px; box-sizing: border-box; border: 3px solid var(--route); border-radius: 50%; background: #fff; pointer-events: none;
   box-shadow: 0 0 0 2px #fff, 0 1px 5px rgb(0 0 0 / 40%); } /* photo view: the route's two ends */
 .endmark.to { background: var(--route); }

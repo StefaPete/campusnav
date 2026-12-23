@@ -20,12 +20,15 @@ export function pointAt(line, d) {
     level: u < 0.5 ? a.level : b.level, seg: b.seg };
 }
 
+// stairs or a lift between two places of the route; a door to outside (level 0) is no change of floor: one walks and looks straight through
+export const apart = (a, b) => a.level !== b.level && a.level > 0 && b.level > 0;
+
 // where the walk on this floor ends (stairs, lift, destination), if at most maxM ahead of distance d, else null
 export function floorEnd(line, d, maxM = 2.5) {
-  const { level } = pointAt(line, d);
   for (let k = 1; k < line.length; k++) {
-    if (line[k].d < d - 1e-6 || (line[k].level === level && k < line.length - 1)) continue;
-    const end = line[k].level === level ? line[k] : line[k - 1];
+    const change = apart(line[k - 1], line[k]) && d - line[k - 1].d <= line[k].d - d; // on the second half of the stairs: already up
+    if (line[k].d < d - 1e-6 || (!change && k < line.length - 1)) continue;
+    const end = change ? line[k - 1] : line[k];
     return end.d - d <= maxM ? end : null;
   }
   return null;
@@ -41,13 +44,13 @@ export function poseAt(line, d) {
   for (const [i, a] of AHEAD.entries()) {
     if (d + a > len) break;
     const q = pointAt(line, d + a);
-    if (q.level !== p.level) break;
+    if (apart(p, q)) break;
     add(q, 1 / (i + 1));
   }
   if (Math.hypot(vx, vy) < 0.05) for (const b of [0.6, 1.5, 3]) {
     if (d < b) break;
     const q = pointAt(line, d - b);
-    if (q.level !== p.level) break;
+    if (apart(p, q)) break;
     add({ x: 2 * p.x - q.x, y: 2 * p.y - q.y }, 1);
   }
   return { ...p, d, heading: vx || vy ? (Math.atan2(vx, vy) * 180 / Math.PI + 360) % 360 : null };

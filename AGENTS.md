@@ -97,9 +97,9 @@
 - No git stash/pop or other operations that swap working files while a
   build or tile job is running.
 - Laser scans: raw .laz, photos and trajectories only in gis\plans\<code>_scan\ (gitignored). Only public
-  rooms (scripts\pointcloud\config.yaml keep_categories) reach data\pointcloud\. P Building: I approved
-  publishing its corridors (2026-12-23); the folder stays gitignored until its real scan is built and
-  checked. Other buildings: ask me first.
+  rooms (scripts\pointcloud\config.yaml keep_categories) reach data\pointcloud\, of all others only the
+  bare floor. P Building: I approved publishing its corridors (2026-12-23); the folder stays gitignored
+  until its real scan is built and checked. Other buildings: ask me first.
 - Build outputs go to data\ (web files), gis\qa_report.md,
   gis\p_anchor.json (P re-anchor parameters, committable),
   gis\qa\p_anchor_review.gpkg (anchor review layers, gitignored) and

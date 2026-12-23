@@ -35,6 +35,15 @@ test('floorEnd: the stairs and the destination, only when close', () => {
   assert.equal(floorEnd(LINE, 12), null);
   assert.deepEqual([floorEnd(LINE, 18.5).x, floorEnd(LINE, 18.5).y, floorEnd(LINE, 18.5).level], [10, 10, 1]);
   assert.equal(floorEnd(LINE, 29).y, 0);
+  const stairs = [P(0, 0, 0, 1, 'start'), P(10, 0, 10, 1), P(14, 0, 14, 2, 'stairs'), P(30, 0, 30, 2)];
+  assert.equal(floorEnd(stairs, 11).x, 10);
+  assert.equal(floorEnd(stairs, 13), null); // nearly up: does not look back at their foot
+});
+test('a door to outside is no change of floor: the view turns towards it and looks through', () => {
+  const door = [P(0, 0, 0, 0, 'start'), P(10, 0, 10, 0), P(10, 1, 11, 1), P(10, 10, 20, 1)]; // along the facade, then left through the door
+  assert.ok(poseAt(door, 9).heading < 75, `${poseAt(door, 9).heading}`);
+  assert.ok(poseAt(door, 9.8).heading < 25, `${poseAt(door, 9.8).heading}`);
+  assert.equal(floorEnd(door, 9.5), null);
 });
 test('nearestAlong: the last known place decides between two floors at one spot', () => {
   assert.ok(Math.abs(nearestAlong(LINE, 4, 1).d - 4) < 1e-9);

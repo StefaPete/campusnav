@@ -3,7 +3,7 @@
 // the way (scripts/pointcloud/), each with its depth: a relief around its viewpoint, so the picture moves correctly between two of them;
 // the two nearest are blended.
 import { mul, program } from './cloud.js';
-import { cameraAt, panosFor, pointAt } from './walk.js';
+import { apart, cameraAt, panosFor, pointAt } from './walk.js';
 
 const VS = `#version 300 es
 uniform mat4 u_m; uniform vec3 u_at; uniform sampler2D u_d; uniform vec4 u_g; uniform float u_cut; // u_g: columns, rows, max elevation (rad), log depth range
@@ -103,8 +103,13 @@ export function createWalkView(canvas, scan, { onState = () => {}, onLabel = () 
     const level = pose.level, from = pose.d - 1, to = pose.d + 27;
     if (ribbon && ribbon.level === level && ribbon.from <= from + 1 && ribbon.to >= Math.min(to, line[line.length - 1].d) - 1) return;
     const a = Math.max(0, from - 6), b = Math.min(line[line.length - 1].d, to + 8);
-    let pts = [];
-    for (let d = a; d <= b; d += 0.25) { const q = pointAt(line, d); if (q.level === level) pts.push([q.x, q.y, d]); else if (d > pose.d) break; else pts = []; }
+    let pts = [], last = null;
+    for (let d = a; d <= b; d += 0.25) {
+      const q = pointAt(line, d);
+      if (last && apart(last, q)) { if (d > pose.d) break; pts = []; }
+      pts.push([q.x, q.y, d]);
+      last = q;
+    }
     for (let n = 0; n < 6; n++) pts = pts.map((q, i) => (i && i < pts.length - 1 ? [(pts[i - 1][0] + 2 * q[0] + pts[i + 1][0]) / 4, (pts[i - 1][1] + 2 * q[1] + pts[i + 1][1]) / 4, q[2]] : q));
     const v = [];
     pts.forEach((q, i) => {
@@ -152,7 +157,7 @@ export function createWalkView(canvas, scan, { onState = () => {}, onLabel = () 
     waiting = best.filter((b) => !cache.get(b.p.f).ready && !cache.get(b.p.f).failed).length;
     for (const a of [2, 4, 6]) { // ahead on the route: loaded before they are needed
       const q = pointAt(line, pose.d + a);
-      if (q.level === pose.level) panosFor(panos, cameraAt(panos, { ...q, heading: pose.heading }), { most: 1 }).forEach((b) => load(b.p));
+      if (!apart(q, pose)) panosFor(scan.levels[q.level]?.panos ?? [], cameraAt(panos, { ...q, heading: pose.heading }), { most: 1 }).forEach((b) => load(b.p));
     }
     const ready = panosFor(panos, cam, { maxM: pose.level ? 5 : 8, most: MOST }).filter((b) => cache.get(b.p.f)?.ready);
     if (!ready.length) { onState(best.every((b) => cache.get(b.p.f)?.failed) ? 'error' : 'loading'); return; }

@@ -29,6 +29,7 @@ from shapely.geometry import LineString
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python -I leaves the script's folder out
 import photos as ph
 from common import ROOT, Plan, Zone, load_config, rot
+from floors import floor_picture, read_doors
 from locate import confirm_floors, floor_heights, locate
 from prepare import NO_COLOUR, gather, merge
 
@@ -243,22 +244,41 @@ def surface_picture(level, p, c, zone, px, reach, out):
             'bytes': (out / f).stat().st_size}
 
 
-def brighten(c):
-    """Corridors are dark in the scan (black carpets, lamps in the picture): brightest parts to nearly white, dark tones lifted."""
+def brighter(c):
+    """Corridors are dark in the scan (black carpets, lamps in the picture): brightest parts to nearly white, dark tones lifted. The curve for c."""
     top = float(np.percentile(c[::50].max(1), 95))
-    curve = 255 * np.clip(np.arange(256) / max(120.0, top), 0, 1) ** 0.72
-    return np.round(curve).astype(np.uint8)[c]
+    return np.round(255 * np.clip(np.arange(256) / max(120.0, top), 0, 1) ** 0.72).astype(np.uint8)
 
 
-def indoor_level(level, q, c, plan, cfg, eyes, out):
-    """q: points of the level's public rooms, height over its floor (levelled)."""
-    o, z, c = cfg['indoor'], (-0.5, 5.0), brighten(c)
+def indoor_level(level, q, c, floor, plan, cfg, eyes, out):
+    """q: points of the level's public rooms, height over its floor (levelled); floor: points of the floor in all rooms, their colours."""
+    o, z, curve = cfg['indoor'], (-0.5, 5.0), brighter(c)
+    c = curve[c]
     k = (q[:, 2] > 0.05) & (q[:, 2] < cfg['cut_m'])
     t, tc = thin(q[k], c[k], o['lod_m'][-1] * 0.7)
     az = facing(t, eyes)[0]
-    k = np.abs(q[:, 2]) < 0.05
-    return {'z': z, 'lod_m': o['lod_m'], 'tile_m': o['tile_m'], 'tiles': write_tiles(level, t, tc, az, z, o, out),
-            'floor': surface_picture(level, q[k], c[k], plan.public(level, 0.08), o['floor_px_m'], 0.35, out)}
+    p, pc = floor
+    p[:, 2] -= Ground(p[::2], 0.5, 1.5, 1.0).under(p)
+    k = np.abs(p[:, 2]) < 0.045
+    picture, about = floor_picture(level, p[k], curve[pc[k]], plan, read_doors(ROOT / cfg['plan']['doors'], plan), eyes, o['floor_px_m'], out)
+    log(f'L{level}: floor of {about["as_scanned"]} of {about["rooms"]} rooms as scanned ({about["their_share_of_the_area"]:.0%} of the area), in the others the one at their door goes on')
+    return {'z': z, 'lod_m': o['lod_m'], 'tile_m': o['tile_m'], 'tiles': write_tiles(level, t, tc, az, z, o, out), 'floor': picture}
+
+
+def under(ground, floor, out):
+    """Beside or below an upper floor one looks down onto the lowest one: its picture, in the shade, closes the building's hole in the ground's."""
+    a, b = (np.array(Image.open(out / v['f'])) for v in (ground, floor))
+    x = ground['x0'] + (np.arange(a.shape[1]) + 0.5) * (ground['x1'] - ground['x0']) / a.shape[1]
+    y = ground['y1'] - (np.arange(a.shape[0]) + 0.5) * (ground['y1'] - ground['y0']) / a.shape[0]
+    i = np.floor((x - floor['x0']) / (floor['x1'] - floor['x0']) * b.shape[1]).astype(int)
+    j = np.floor((floor['y1'] - y) / (floor['y1'] - floor['y0']) * b.shape[0]).astype(int)
+    m = np.zeros_like(a)
+    v, u = np.flatnonzero((j >= 0) & (j < b.shape[0])), np.flatnonzero((i >= 0) & (i < b.shape[1]))
+    m[np.ix_(v, u)] = b[np.ix_(j[v], i[u])]
+    k = (a[..., 3] == 0) & (m[..., 3] > 0)
+    a[k] = np.r_[0.55, 0.55, 0.55, 1] * m[k]
+    Image.fromarray(a).save(out / ground['f'], quality=82, method=6)
+    ground['bytes'] = (out / ground['f']).stat().st_size
 
 
 def leaves(p, c, plant, high):
@@ -484,6 +504,35 @@ def on_poster(p, d, box, posters):
     return any(math.hypot(at[0] - a, at[1] - b) < 1.2 for a, b in posters) and r * math.tan(low) > -1.2  # the camera is about 1.8 m up
 
 
+def passers(p, other, at, inside):
+    """Points of p that belong to people who stood outside during this scan: something of a person's size within 9 m of the photos (at) that the
+    other scan does not have although it saw the ground there."""
+    near = cKDTree(at[:, :2])
+    pick = lambda q: np.concatenate([i + np.flatnonzero((b[:, 2] > -0.6) & (b[:, 2] < 2.3) & ~inside(b[:, 0], b[:, 1])
+                                                        & (near.query(b[:, :2], distance_upper_bound=9)[0] < 9)) for i, b in blocks(q)])
+    i, ref = pick(p), np.asarray(other[pick(other)])
+    a, lo, n = p[i], np.floor(at[:, :2].min(0) / 0.25).astype(int) - 40, np.ceil(np.ptp(at[:, :2], axis=0) / 0.25).astype(int) + 81
+    ground = np.zeros(n, bool)
+    ground[tuple((np.floor(ref[ref[:, 2] < 0.1, :2] / 0.25).astype(int) - lo).T)] = True
+    alone = cKDTree(ref).query(a, distance_upper_bound=0.12, workers=-1)[0] > 0.12
+    alone &= ground[tuple((np.floor(a[:, :2] / 0.25).astype(int) - lo).T)]
+    out = np.zeros(len(p), bool)
+    if not alone.any():
+        return out
+    v = np.floor((a[alone] - a[alone].min(0)) / 0.1).astype(int)
+    cells = np.zeros(v.max(0) + 1, np.int32)
+    np.add.at(cells, tuple(v.T), 1)
+    lab, k = ndimage.label(cells >= 2, np.ones((3, 3, 3)))
+    size = np.array([[(s.stop - s.start) * 0.1 for s in b] for b in ndimage.find_objects(lab)]).reshape(-1, 3)
+    wide, high = size[:, :2].max(1), size[:, 2]
+    person = np.r_[False, (high > 1.1) & (high < 2.15) & (wide >= 0.55) & (wide < 2.5)]  # posts and signs are narrower or taller
+    mine = person[lab[tuple(v.T)]]
+    if mine.any():  # with what is loose beside them: an arm, a bag
+        mine |= cKDTree(a[alone][mine][::3]).query(a[alone], distance_upper_bound=0.4, workers=-1)[0] < 0.4
+    out[i[alone][mine]] = True
+    return out
+
+
 def take_photos(scan, q, fit, heights, plan, cfg, ground, levels, out, raw, painter):
     """The scan's own photos as pictures: aligned, people taken out, private rooms and near number plates blurred."""
     o, work = cfg['pano'], raw / '_work'
@@ -529,7 +578,7 @@ def take_photos(scan, q, fit, heights, plan, cfg, ground, levels, out, raw, pain
         if level is None or str(level) not in levels:
             continue
         there = levels[str(level)]['panos']
-        if any(math.hypot(e['x'] - x, e['y'] - y) < o['step_m'] and abs((e.get('h', p.heading) - p.heading + 180) % 360 - 180) < 100 for e in there):
+        if any('h' in e and math.hypot(e['x'] - x, e['y'] - y) < o['step_m'] and abs((e['h'] - p.heading + 180) % 360 - 180) < 100 for e in there):
             continue
         rgb, d = maker.make(p)
         there.append(save_pano(f'L{level}_{scan["name"]}_{re.sub(r"[^0-9]", "", p.name)}', rgb[..., ::-1], d, p.at,
@@ -639,10 +688,13 @@ def main():
         p[:, 2] -= ground[level].under(p)
         public[level] = (p, pc, eyes)
         if 'view' not in done:
-            e = levels[str(level)] = {**indoor_level(level, p, pc, plan, cfg, eyes, out), 'panos': []}
+            whole = Zone(plan.inside(level, 0.1))
+            k = select(q, c, lambda b: (np.abs(b[:, 2] - h) < 0.09) & whole(b[:, 0], b[:, 1]))
+            e = levels[str(level)] = {**indoor_level(level, p, pc, (q[k] - np.float32([0, 0, h]), c[k]), plan, cfg, eyes, out), 'panos': []}
             log(f'L{level}: {len(p) / 1e6:.1f} M points in public rooms -> {sum(t["n"] for t in e["tiles"]) / 1e6:.2f} M in {len(e["tiles"])} tiles, '
                 f'{sum(t["bytes"] for t in e["tiles"]) / 1e6:.1f} MB; floor picture {e["floor"]["bytes"] / 1e6:.1f} MB')
     if 'view' not in done:
+        under(levels['0']['floor'], levels[min(k for k in levels if k != '0')]['floor'], out)
         (work / 'ground.pkl').write_bytes(pickle.dumps(ground))
         finished('view')
 
@@ -667,6 +719,10 @@ def main():
         for scan in cfg['scans']:
             if scan.get('photos') and scan['name'] not in done:
                 mine = (q, fit, heights) if scan is first else (lambda r: (r[0], r[2], r[3]))(points(scan))
+                if scan.get('passers'):
+                    gone = passers(mine[0], q, np.array([p.at for p in ph.load(raw / scan['photos'], mine[1])]), inner)
+                    log(f'{scan["name"]}: {gone.sum()} points of people who stood outside left out')
+                    mine = (mine[0][~gone], *mine[1:])
                 take_photos(scan, *mine, plan, cfg, ground, levels, out, raw, painter)
                 del mine
                 finished(scan['name'])

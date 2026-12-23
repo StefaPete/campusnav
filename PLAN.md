@@ -1914,8 +1914,11 @@ coordinates; that does not matter.
   Building is 0.5 % too long east-west and its cross walls are turned by 0.9 degrees against reality (all three scans agree); the scan is stretched
   the same way, so that rooms, routes and pictures coincide. Median distance to the plan's walls 3 - 4 cm.
 - `build_cloud.py` (config.yaml beside it) -> `data/pointcloud/<code>/`: per floor, public rooms only: point tiles in three levels of detail (9 /
-  4.5 / 2.2 cm) and a picture of the floor; level 0: the surroundings up to 45 m away (32 / 16 / 8 cm, ground picture 4 cm), heights over the
+  4.5 / 2.2 cm); level 0: the surroundings up to 45 m away (32 / 16 / 8 cm, ground picture 4 cm), heights over the
   ground because the map is flat; canopies at the building left out, leaves cleaned of the sky's colour.
+- `floors.py`: picture of the whole floor from above, all rooms (Stefan, 2026-12-24: no artificial fill, the scan's own floor): rooms the scanner
+  was in as scanned (only the floor's surface, nothing that stands on it); in the others the floor in front of their door goes on (its measured
+  colour, the scan's carpet structure). Below an upper floor the picture of level 1 is seen, in the shade.
 - `photos.py`: the scanner's 360 degree photos as pictures for the camera window: turned with their pose, a common error of the camera's mounting
   and each photo's own small one taken out by laying photo edges on point edges; what the scanner's body or a person hides (a quarter of each
   photo) is filled from the neighbouring photos through the points' distances, nearest photo first, each piece's tone led over to what is there
@@ -1923,7 +1926,8 @@ coordinates; that does not matter.
   Places without a photo get a picture drawn from the points, if these cover at least 70 % of it.
 - Privacy in the photos: people (found with YOLOX, Apache 2.0) taken out, except those on posters (config `posters`); private rooms seen through
   doors and panes and near cars blurred; door plates keep their room number, the text beside it (staff names) is emptied (`names.py`: white strips
-  1.46 - 1.59 m over the floor; found in one picture, known in all). Photos with remains of people in the points are left out (config `skip_photos`).
+  1.46 - 1.59 m over the floor; found in one picture, known in all). People who stood outside during one scan are taken out of its points by
+  comparing it with the first scan (config `passers`).
 - (a) `js/cloud.js`: MapLibre custom layer, no library. Points facing away from the viewer are left out, so near walls do not hide the
   corridor; of the surroundings, what stands between the viewer and the building's floor is left out. Switch 2D / 3D / Photo instead of the 3D
   button while a scanned building is entered. In the photo view rooms have no category colours and no numbers (Stefan, 2026-12-23): the number
