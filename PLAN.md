@@ -1897,3 +1897,35 @@ view corridor is flat, whatever its height: from the viewer (as wide as the targ
 sides, to 100 m behind it, widening with the perspective (js/occlude.js corridor, buildingsIn; `CORRIDOR` in js/app.js sets both
 distances). Each entered building has its own corridor. Routes keep the round 14 rule (only buildings that hide part of the line), so a
 long route does not flatten the whole campus.
+
+## Round 16 (2026-12-23): laser scan of a building: photo view and camera window
+
+Request: use a georeferenced coloured point cloud (.laz) of P Building for (a) a photorealistic 3D view next to 2D and 3D and (b) a
+camera-like window in the menu that shows what a walker sees on the route, moved by GPS or by a slider on the elevation profile.
+Built and tested on a made-up scan (`scripts/pointcloud/synthetic.py`) until the real one is there.
+
+- Pipeline `scripts/pointcloud/build_cloud.py` (config.yaml beside it): .laz -> floor heights measured -> aligned to the app's plan (shift
+  and turn, reported; stops if it does not fit) -> only public rooms kept -> `data/pointcloud/<code>/`: point tiles in three levels of
+  detail (9 / 4.5 / 2.4 cm), a photo of each floor, panoramas with depth every 2 m of corridor, manifest.json. Packages: laspy,
+  lazrs-python, numba, pillow (environment.yml). Another CRS is transformed; other height systems are recognised.
+- (a) `js/cloud.js`: MapLibre custom layer, no library. Points facing away from the viewer are left out, so near walls do not hide the
+  corridor. Rooms without a scan stay as in the 3D view. Switch 2D / 3D / Photo instead of the 3D button while a scanned building is entered.
+- (b) `js/walkview.js` (drawing), `js/walk.js` (geometry, no DOM): the two or three nearest panoramas are drawn as reliefs and blended, the
+  route lies on the floor, the current step above. The camera walks in the middle of the corridor. In rooms without a scan it waits at the
+  door for up to 7 m. Outdoors it says where the pictures begin. GPS: fixes better than 25 m, snapped to the route; indoors the slider.
+- A building gets its scan with `"scans": ["P"]` in data/campuses.json; `?scan=P` tries it before that. Without a scan nothing changes and
+  nothing is requested.
+
+Acceptance: `node tests/scan_check.mjs` passes on the real scan; alignment: at least 60 % of the wall points within 12 cm; no web file over 5 MB;
+no point outside public rooms; ui_check and live_check unchanged; smooth on Stefan's phone (his check).
+Publishing P Building's corridors: approved by Stefan, 2026-12-23.
+
+Routes stay in corridors (Stefan, 2026-12-23), all buildings: passing through a room costs 120 s once in the route search (js/router.js
+PASS_ROOM_S), however far one walks in it; shown times stay walking times. P Building, all 17,020 room pairs: 47 % -> 36 % of the routes
+pass a room (the rest have no other way: a store behind an office), 6.8 s longer on average, at most 112 s. All indoor buildings (sample of
+8,030 pairs): 28 % fewer rooms passed, 5.7 s longer on average, at most 198 s. A price per metre was tried first and dropped: whoever had to cross a
+room left it by the nearest door and walked round the building.
+Question to Stefan: L2 has no corridor between P2-29 / the east stairs and corridor P2-62 in the plan, only laboratory P2-28; is a door missing?
+
+Open: hosting (repo or Cloudflare R2), stairs (panoramas only on level floor), the scanner's own photos instead of
+rendered panoramas.

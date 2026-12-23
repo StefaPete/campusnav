@@ -79,5 +79,10 @@ gis/plans/
 data/campus/*/indoor/
 !data/campus/CITY_WEST/indoor/
 
+# Round 16: web files made from laser scans of buildings: local only until the real scan is built and checked (P Building's
+# corridors: publishing approved by Stefan, 2026-12-23)
+# (P/ above already matches data/pointcloud/P/; to publish a scan, remove this line and add !data/pointcloud/P/)
+data/pointcloud/
+
 # preprocessed building models (plan-derived: label CSVs, QA renders): local only
 data/building_models_json/

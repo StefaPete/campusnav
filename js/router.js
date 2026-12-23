@@ -3,6 +3,9 @@
 // Profiles: standard, and stepFree (skips edges of stair connectors and of step kinds, e.g. outdoor steps).
 // Search cost: edges inside a room carry cost = seconds x a through-room factor (scripts/app/config.yaml routing);
 // inside the start and end rooms (edge_rooms) the router uses seconds, so only passing through a room costs more.
+// Routes stay in corridors (Stefan, 2026-12-23): passing through such a room also costs PASS_ROOM_S once, however far one walks in it;
+// half at each of its doors. So a room is passed only where there is no other way or the way round takes about that much longer.
+export const PASS_ROOM_S = 120;
 
 const EARTH_M_PER_DEG = 6371008.8 * Math.PI / 180;
 
@@ -10,8 +13,13 @@ export const NO_STEP_FREE_L3 =
   'No step-free route: the lift serves L1 and L2 only, so L3 can only be reached by stairs.';
 
 // Build compact adjacency arrays (both directions) from the graph.json object.
-export function loadGraph(json) {
+export function loadGraph(json, { passRoomS = PASS_ROOM_S } = {}) {
   const n = json.nodes.length;
+  const er = json.edge_rooms ?? [];
+  const only = new Array(n); // the room all edges of a node lie in, null: edges of several rooms or none (a door, a stair, an entrance)
+  json.edges.forEach(([s, t], e) => { for (const v of [s, t]) only[v] = only[v] === undefined || only[v] === (er[e] ?? null) ? er[e] ?? null : null; });
+  const avoided = new Set(); // rooms with a through-room factor; by room, as very short edges (a door on the walkable area's rim) cost 0 either way
+  json.edges.forEach(([, , c, sec], e) => { if (er[e] && c > sec * 1.05 + 0.006) avoided.add(er[e]); });
   const start = new Int32Array(n + 1);
   for (const [s, t] of json.edges) { start[s + 1]++; start[t + 1]++; }
   for (let i = 0; i < n; i++) start[i + 1] += start[i];
@@ -24,7 +32,7 @@ export function loadGraph(json) {
   json.edges.forEach(([s, t, c, sec, k], e) => {
     for (const [a, b, f] of [[s, t, 1], [t, s, 0]]) {
       const i = fill[a]++;
-      to[i] = b; cost[i] = c; seconds[i] = sec; kind[i] = k; eid[i] = e; fwd[i] = f;
+      to[i] = b; cost[i] = c + (avoided.has(er[e]) ? ((only[s] === null) + (only[t] === null)) * passRoomS / 2 : 0); seconds[i] = sec; kind[i] = k; eid[i] = e; fwd[i] = f;
       stair[i] = isStair(k) ? 1 : 0;
     }
   });
@@ -50,8 +58,8 @@ export function route(g, fromId, toId, { stepFree = false } = {}) {
   const pt = (x) => x !== null && typeof x === 'object' && Number.isInteger(x.edge);
   const node = (x) => (typeof x === 'number' && x >= 0 && x < g.n ? x : pt(x) ? undefined : g.rooms[x]);
   const s = pt(fromId) ? S : node(fromId), t = pt(toId) ? T : node(toId);
-  // start / end rooms are never penalised: their own edges cost their seconds
-  const ends = new Set([fromId, toId].filter((x) => typeof x === 'string'));
+  // start / end rooms (also the room around a start / end point) are never penalised: their own edges cost their seconds
+  const ends = new Set([fromId, toId].map((x) => (typeof x === 'string' ? x : pt(x) ? g.edgeRooms?.[x.edge] : null)).filter(Boolean));
   const er = ends.size && g.edgeRooms ? g.edgeRooms : null;
   if (s === undefined || t === undefined) {
     return { found: false, message: `Unknown room: ${s === undefined ? fromId : toId}` };
@@ -65,7 +73,7 @@ export function route(g, fromId, toId, { stepFree = false } = {}) {
     if (!extra.has(u)) extra.set(u, []);
     extra.get(u).push([v, c, sec, piece]);
   };
-  const part = (p, other, frac) => { const [es, et, c, sec] = g.edges[p.edge]; return [es, et, c * frac, sec * frac]; };
+  const part = (p, other, frac) => { const [es, et, c, sec] = g.edges[p.edge]; return [es, et, (er && ends.has(er[p.edge]) ? sec : c) * frac, sec * frac]; };
   if (s === S) {
     const [es, et] = g.edges[fromId.edge];
     addExtra(S, es, ...part(fromId, es, fromId.t).slice(2), { edge: fromId.edge, a: fromId.t, b: 0 });
@@ -77,7 +85,7 @@ export function route(g, fromId, toId, { stepFree = false } = {}) {
     addExtra(et, T, ...part(toId, et, 1 - toId.t).slice(2), { edge: toId.edge, a: 1, b: toId.t });
     if (s === S && fromId.edge === toId.edge) {
       const f = Math.abs(fromId.t - toId.t);
-      addExtra(S, T, g.edges[toId.edge][2] * f, g.edges[toId.edge][3] * f, { edge: toId.edge, a: fromId.t, b: toId.t });
+      addExtra(S, T, part(toId, T, f)[2], g.edges[toId.edge][3] * f, { edge: toId.edge, a: fromId.t, b: toId.t });
     }
   }
   const N = g.n + 2;

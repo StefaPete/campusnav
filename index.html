@@ -59,10 +59,23 @@
     <section id="route" aria-label="Route" hidden>
       <p id="summary" class="summary"></p>
       <div id="strip" class="strip" aria-label="Floors used by the route"></div>
+      <figure id="walk" class="walk" hidden>
+        <div class="wv">
+          <canvas id="walk-view" role="img" aria-label="What you see at this place on the route"></canvas>
+          <p id="walk-step" class="wstep" aria-live="polite"></p>
+          <span id="walk-dest" class="wdest" hidden></span>
+          <p id="walk-note" class="wnote" hidden></p>
+          <div class="wrow">
+            <button id="walk-gps" type="button" aria-pressed="false">Follow GPS</button>
+            <span id="walk-src" class="wsrc"></span>
+          </div>
+        </div>
+      </figure>
       <ol id="steps" class="steps"></ol>
       <figure id="profile" class="profile" hidden>
         <figcaption><span>Elevation (m AHD)</span> <span id="profile-totals" class="totals"></span></figcaption>
         <svg id="profile-svg" role="img" aria-label="Elevation profile of the route: distance and height"></svg>
+        <input id="walk-pos" class="wpos" type="range" min="0" max="1" step="0.1" value="0" aria-label="Your place on the route" hidden>
         <div id="profile-legend" class="plegend"></div>
       </figure>
     </section>
@@ -76,6 +89,11 @@
   </aside>
 
   <div class="mapctl">
+    <div id="viewsw" class="viewsw" role="group" aria-label="Map view" hidden>
+      <button type="button" data-view="2d" title="Flat map">2D</button>
+      <button type="button" data-view="3d" title="Tilted floor plan">3D</button>
+      <button type="button" data-view="photo" title="Tilted view with the building's laser scan">Photo</button>
+    </div>
     <button id="tilt" class="tilt" type="button" aria-pressed="false" title="Toggle tilted 3D view">3D</button>
     <button id="contours" class="tilt contours" type="button" aria-pressed="false" title="Show contours (height lines)">Contours</button>
     <div id="floorsel" class="floorsel" role="group" aria-label="Entered buildings and their floors" hidden></div>

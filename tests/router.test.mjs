@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { loadGraph, route, NO_STEP_FREE_L3 } from '../js/router.js';
+import { loadGraph, route, NO_STEP_FREE_L3, PASS_ROOM_S } from '../js/router.js';
 
 const graph = loadGraph(JSON.parse(readFileSync(new URL('../data/graph.json', import.meta.url), 'utf8')));
 
@@ -63,7 +63,7 @@ test('fixture routes match tests/route_snapshot.json (seconds within 0.01 s)', a
 });
 
 // Through-room rule (scripts/app/config.yaml routing): edges inside a room cost seconds x its factor; the start and
-// end rooms cost their seconds. Synthetic graph, all nodes at one point (heuristic 0).
+// end rooms cost their seconds; passing through costs PASS_ROOM_S once (js/router.js). Synthetic graph, all nodes at one point (heuristic 0).
 function synth(edges, rooms) {
   const n = 1 + Math.max(...edges.flatMap(([s, t]) => [s, t]));
   return loadGraph({
@@ -85,10 +85,27 @@ test('a 5 m shortcut through a small office (x5) loses to a 15 m corridor detour
   assert.equal(r.seconds, 17); // seconds stay walking time: 1 + 15 + 1
 });
 
-test('the same shortcut wins against a 60 m detour; reported seconds are walking time', () => {
+test('routes stay in corridors: the shortcut also loses to a detour of 60 s, and wins only when the way round is much longer', () => {
   const r = route(officeOrCorridor(60), 'RA', 'RB');
-  assert.ok(r.found && via(r, 4) && !via(r, 5));
-  assert.equal(r.seconds, 7); // 1 + 5 + 1
+  assert.ok(r.found && via(r, 5) && !via(r, 4));
+  const far = route(officeOrCorridor(PASS_ROOM_S + 40), 'RA', 'RB');
+  assert.ok(far.found && via(far, 4) && !via(far, 5));
+  assert.equal(far.seconds, 7); // 1 + 5 + 1: reported seconds are walking time, without the penalty
+});
+
+test('a room that must be crossed costs its penalty once: the walk through it stays the short one', () => {
+  // RA -> room X (large, factor 2) with two far doors: near door 4 (2 s) then 50 s corridor, far door 5 (12 s) then 5 s corridor
+  const g = synth([[0, 2, 1, 1, 'RA'], [2, 3, 0, 0, 'X'], [3, 4, 4, 2, 'X'], [3, 5, 24, 12, 'X'], [4, 1, 50, 50, 'C'], [5, 1, 5, 5, 'C']], { RA: 0, RB: 1 });
+  const r = route(g, 'RA', 'RB');
+  assert.ok(r.found && via(r, 5) && !via(r, 4), r.path.join(' '));
+  assert.equal(r.seconds, 18);
+});
+
+test('a start point inside a room is not penalised for leaving it', () => {
+  const g = synth([[0, 2, 20, 10, 'S'], [0, 3, 2, 1, 'S'], [2, 1, 1, 1, 'C'], [3, 1, 15, 15, 'C']], { T: 1 });
+  const r = route(g, { edge: 0, t: 0, lon: 138.6, lat: -34.8 }, 'T');
+  assert.ok(r.found);
+  assert.equal(r.seconds, 11); // the far door and 1 s, not the near door and 15 s
 });
 
 test('start / end rooms are not penalised (their edges cost seconds)', () => {

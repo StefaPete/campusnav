@@ -80,7 +80,7 @@
   ],
   "stepFree": false,
   "found": true,
-  "seconds": 468.32,
+  "seconds": 492.14,
   "levels": [
    3,
    2,
@@ -89,10 +89,10 @@
   ],
   "connectors": [
    "stair_central",
-   "stair_east"
+   "stair_west"
   ],
   "steps": false,
-  "length_m": 530,
+  "length_m": 557.6,
   "climb_m": 1.37,
   "descent_m": 9.84
  },

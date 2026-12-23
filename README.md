@@ -303,6 +303,20 @@ python scripts\plans\indoor_web.py                       # app files of all list
 only; tier-2 rooms as generic blocks without id or name). The app merges every
 building's graph into the City West walking network through its entrances.
 
+## Laser scan of a building (Round 16, local only)
+
+Put the coloured .laz files (one per floor or all in one) in `gis\plans\P_scan\`, then:
+
+```
+python scripts\pointcloud\build_cloud.py
+node tests\scan_check.mjs P
+```
+
+The first command writes `data\pointcloud\P\` and prints the measured floor heights, the alignment to the floor plan and the sizes; the second
+checks both views in a browser. Look at it with `?scan=P` in the local app's address. Without a real scan: `python
+scripts\pointcloud\synthetic.py`, then `build_cloud.py --raw gis\plans\P_scan_synthetic --synthetic`. Settings:
+`scripts\pointcloud\config.yaml` (which rooms are published, point spacing, panorama size).
+
 ## Licence
 MIT - see [LICENSE](LICENSE). MapLibre GL JS: BSD-3-Clause, see
 `vendor\maplibre-gl\LICENSE.txt`. pmtiles.js: BSD-3-Clause. Base map data:

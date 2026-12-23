@@ -84,6 +84,8 @@ routing:   # avoid walking through rooms (scripts/build_data.py for P, scripts/p
   # times and distances do not change. The router uses seconds (factor 1) inside the start and end rooms, so only
   # passing through a room (in by one door, out by another) costs more. All factors >= 1: cost >= seconds keeps
   # the A* heuristic (straight-line seconds at heuristic_speed) admissible.
+  # Since 2026-12-23 the router adds a fixed penalty for passing through such a room (js/router.js PASS_ROOM_S): routes stay in
+  # corridors; these factors only decide between rooms where one has to be crossed.
   through_factor:
     circulation: 1     # open_categories below (corridor, foyer, lobby, entry, walkway; stairs and lifts)
     tier1_large: 2     # tier-1 rooms (students use them) of at least large_m2

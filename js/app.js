@@ -15,6 +15,9 @@ import { cutLine, edgeLine, loadGraph, route } from './router.js';
 import { combineIndoor, loadIndoor, loadMerged, outdoorGraph, snap, snapFootprint } from './outdoor.js';
 import { anchorIn, boxHitsHull, buildingsIn, cameraOf, corridor, gridIn, hull, labelSize, localFrame, occluders, prepareBuildings, toScreen } from './occlude.js';
 import { PROFILE_KINDS, profileData, renderProfile } from './profile.js';
+import { loadScan, photoLayer } from './cloud.js';
+import { floorEnd, nearestAlong, nextScanned, pointAt, poseAt, shownAt, stepAt, stepStarts, walkLine } from './walk.js';
+import { createWalkView } from './walkview.js';
 import { search, findRoom } from './search.js';
 
 const ROUTE = '#d4007a';
@@ -180,6 +183,7 @@ const map = new maplibregl.Map({
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
 map.touchPitch.disable();
 window.campusnav = { map, state, get graph() { return graph; }, visibleCentre: () => visibleCentre(), appStateUrl: () => appStateUrl(), get flatBuildings() { return occ.ids.map((i) => occ.data.features[i].properties); },
+  get scans() { return scans; }, get walk() { return walker; },
   get hiddenLabels() { return occ.hidden.map((i) => occ.data.features[i].properties); } }; // handle for debugging and checks
 
 const empty = { type: 'FeatureCollection', features: [] };
@@ -193,6 +197,7 @@ const enteredCodes = () => state.entered.map((e) => e.ind.code);
 const onLevel = () => (state.entered.length
   ? ['any', ...state.entered.map((e) => ['all', ['==', BLDG, e.ind.code], ['==', ['get', 'level'], e.level]])] : NONE);
 const levelOf = (code) => state.entered.find((e) => e.ind.code === code)?.level;
+const scans = new Map(); // building code -> its laser scan's manifest (Round 16), {} while asked for or without one
 // all floors of the campus's indoor buildings, top first (3D: floor heights above the campus's lowest floor)
 const campusLevels = () => {
   const set = new Set((state.indoors?.length ? state.indoors : [INDOOR_P]).flatMap((i) => i.levels));
@@ -577,12 +582,16 @@ function applyStack(f = onLevel()) {
     ['rooms-3d', f, base, ['+', base, SLAB_M]],
     ['walls-3d', f, ['+', base, SLAB_M], ['+', base, SLAB_M + STACK_WALL_M]],
     // the other floors of the entered buildings only
-    ['walls-3d-other', ['all', ['in', BLDG, ['literal', enteredCodes()]], ['!', f]], ['+', base, SLAB_M], ['+', base, SLAB_M + STACK_WALL_M]],
+    ['walls-3d-other', ['all', ['in', BLDG, ['literal', enteredCodes().filter((c) => !photoCodes().includes(c))]], ['!', f]], ['+', base, SLAB_M], ['+', base, SLAB_M + STACK_WALL_M]],
     ['route-3d', ['!=', ['get', 'bldg'], ''], ['+', base, SLAB_M + 0.1], ['+', base, SLAB_M + 0.7]],
     ['room-hl-3d', hl, ['+', base, SLAB_M], ['+', base, SLAB_M + 0.2]]]) {
     map.setFilter(id, filter);
     map.setPaintProperty(id, 'fill-extrusion-base', lo);
     map.setPaintProperty(id, 'fill-extrusion-height', hi);
+  }
+  if (photoCodes().length) { // the scan's own walls stand there: the plan's stay as a low rim
+    map.setPaintProperty('walls-3d', 'fill-extrusion-height', ['+', base, ['case', ['in', BLDG, ['literal', photoCodes()]], SLAB_M + 0.12, SLAB_M + STACK_WALL_M]]);
+    map.setPaintProperty('route-3d', 'fill-extrusion-height', ['+', base, SLAB_M + 0.2]); // a flat band on the photographed floor
   }
   map.setPaintProperty('room-hl-3d', 'fill-extrusion-color', ['case', ['==', ['get', 'room_id'], state.selected ?? ''], '#222222', ROUTE]);
   if (state.tilt) { // the route lines stay for the outdoor run; indoors the 3D strips are drawn
@@ -592,6 +601,7 @@ function applyStack(f = onLevel()) {
 
 function applyLevel() {
   if (!map.getLayer('rooms-fill')) return; // before map load
+  wantScans(); // Round 16: the laser scan of a building just entered
   const f = onLevel(), codes = enteredCodes();
   for (const id of ['outline-fill', 'outline-line', 'rooms-fill', 'rooms-line', 'walls-flat']) map.setFilter(id, f);
   const out = ['all', ['to-boolean', ['get', 'has_indoor']], ['!', ['in', ['get', 'has_indoor'], ['literal', codes]]]];
@@ -984,6 +994,8 @@ function computeRoute() {
   $('steps').innerHTML = '';
   $('summary').textContent = '';
   $('profile').hidden = true;
+  walker.prof = null;
+  renderWalk();
   if (state.from && state.to) {
     const a = routeArg(state.from), b = routeArg(state.to);
     if (a == null || b == null) {
@@ -1068,6 +1080,9 @@ function drawRoute(r) {
   r.coords.forEach(([x, y]) => b.extend([x, y]));
   sheet.fit = b; // refit to the visible map when the sheet height changes
   if (isMobile()) setSheet('default', { fit: false }); // route: map >= 50 % (default sheet 1/3); the steps scroll in the sheet
+  walker.prof = prof;
+  walker.steps = steps;
+  renderWalk();
   map.fitBounds(b, { padding: padding(map.getPadding()), maxZoom: 20, duration: 600 });
 }
 
@@ -1154,8 +1169,10 @@ function renderRouteProfile(prof) {
   $('profile').hidden = !prof;
   if (!prof) return;
   $('profile-totals').textContent = `↑ ${prof.climb.toFixed(1)} m · ↓ ${prof.descent.toFixed(1)} m`;
-  renderProfile($('profile-svg'), prof, { width: 320, height: 120, onHover: (p) => map.getSource('profile-pt').setData(p
-    ? { type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [p.lon, p.lat] } } : empty) });
+  const mark = (p) => map.getSource('profile-pt').setData(p ? { type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [p.lon, p.lat] } } : empty);
+  const flat = scanCodes().size && layout() === 'sheet' && innerHeight <= 720; // small phone: room for the camera window
+  walker.cursor = renderProfile($('profile-svg'), prof, { width: 320, height: flat ? 84 : 120, onHover: (p) => mark(p ?? (walker.line ? walker.pose : null)),
+    onPick: (d) => { if (walker.line) { stopGps(); walkTo(d); } } });
   const kinds = [...new Set(prof.pts.map((p) => p.seg))].filter((k) => k !== 'start');
   $('profile-legend').innerHTML = kinds.map((k) => `<span><i style="background:${PROFILE_KINDS[k]}"></i>${k}</span>`).join('');
 }
@@ -1458,8 +1475,14 @@ function pointInRing(x, y, ring) {
 }
 
 // ---------- tilt, mobile sheet, legend ----------
-$('tilt').onclick = () => {
-  state.tilt = !state.tilt;
+$('tilt').onclick = () => setView(state.tilt ? '2d' : '3d');
+for (const b of $('viewsw').children) b.onclick = () => setView(b.dataset.view);
+function setView(view) { // '2d', '3d', 'photo' (3D with the scan of an entered building, Round 16)
+  const tilt = view !== '2d', turn = tilt !== state.tilt;
+  state.photo = view === 'photo';
+  state.tilt = tilt;
+  showPhoto();
+  if (!turn) { applyLevel(); return; }
   $('tilt').setAttribute('aria-pressed', state.tilt);
   $('tilt').textContent = state.tilt ? '2D' : '3D';
   const vis = (on) => (on ? 'visible' : 'none');
@@ -1475,7 +1498,125 @@ $('tilt').onclick = () => {
   applyLevel();
   applyTerrain();
   map.easeTo({ pitch: state.tilt ? TILT_PITCH : 0, bearing: state.tilt ? -20 : 0, duration: 600 });
+}
+
+// ---------- laser scans of buildings (Round 16) ----------
+// data/pointcloud/<code>/ (scripts/pointcloud/): 3D photo view (js/cloud.js) and the camera window on a route (js/walk.js, js/walkview.js).
+// Buildings with a published scan: campuses.json "scans"; ?scan=P tries one that is not listed yet. Without a scan nothing changes.
+function scanCodes() { return new Set([...(campusesJson?.scans ?? []), new URL(location.href).searchParams.get('scan')].filter((c) => /^[A-Z]{1,4}$/.test(c ?? ''))); }
+const photoCodes = () => (state.photo ? enteredCodes().filter((c) => scans.get(c)?.levels) : []);
+function wantScans() { // called when the entered buildings change
+  for (const code of enteredCodes()) {
+    if (!scanCodes().has(code) || scans.has(code)) continue;
+    scans.set(code, {}); // asked for
+    loadScan(code, dataUrl('')).then((s) => { if (s) { scans.set(code, s); showPhoto(); renderWalk(); applyLevel(); } });
+  }
+  showPhoto();
+}
+function showPhoto() {
+  const can = enteredCodes().some((c) => scans.get(c)?.levels);
+  $('viewsw').hidden = !can;
+  $('tilt').hidden = can;
+  if (!can) state.photo = false;
+  for (const b of $('viewsw').children) b.setAttribute('aria-pressed', b.dataset.view === (state.photo ? 'photo' : state.tilt ? '3d' : '2d'));
+  for (const [code, scan] of scans) {
+    const id = `photo-${code}`, on = photoCodes().includes(code), layer = map.getLayer(id);
+    if (on && !layer) {
+      const gap = campusesJson?.floor_gap_m ?? DEFAULT_FLOOR_GAP_M;
+      const toLocal = ([lon, lat]) => [(lon - scan.anchor[0]) * scan.kx, (lat - scan.anchor[1]) * scan.ky];
+      scan.layer = photoLayer(scan, { id, budget: window.matchMedia('(pointer: coarse)').matches ? 1.2e6 : 4e6,
+        floorsShown: () => [levelOf(code)].filter((l) => l !== undefined && map.getZoom() >= INDOOR_SWITCH_ZOOM)
+          .map((level) => ({ level, base: Math.max(0, level - Math.min(...campusLevels())) * gap + SLAB_M })),
+        eye: () => { const c = map.getCenter(), el = map.getContainer(); return cameraOf({ center: [c.lng, c.lat], zoom: map.getZoom(), pitch: map.getPitch(),
+          bearing: map.getBearing(), fov: map.getVerticalFieldOfView(), width: el.clientWidth, height: el.clientHeight }, toLocal).pos; } });
+      map.addLayer(scan.layer, 'route-3d');
+    } else if (!on && layer) map.removeLayer(id);
+  }
+}
+
+// ---------- camera window ----------
+const GPS_MAX_M = 25, OFF_ROUTE_M = 20; // a fix less accurate, or farther from the route, does not move the view
+const walker = { view: null, scan: null, line: null, prof: null, starts: [], d: 0, gps: null, cursor: null };
+function renderWalk() { // for the route shown, if it enters a scanned building
+  const r = state.result, code = r?.found && walker.prof ? r.legs?.map(([, b]) => b).find((b) => scans.get(b)?.levels) : null;
+  $('walk').hidden = $('walk-pos').hidden = !code;
+  $('route').insertBefore($('profile'), code ? $('steps') : null); // the profile with its slider right below the picture
+  if (!code) { stopGps(); walker.line = null; walker.cursor?.setAt(null); return; }
+  const scan = scans.get(code);
+  if (walker.scan !== scan) {
+    walker.view?.destroy();
+    if (walker.view) $('walk-view').replaceWith($('walk-view').cloneNode()); // a lost context cannot be used again
+    walker.scan = scan;
+    walker.view = createWalkView($('walk-view'), scan, { onState: walkNote, onLabel: (at) => {
+      $('walk-dest').hidden = !at;
+      if (at) { $('walk-dest').style.left = `${at[0] * 100}%`; $('walk-dest').style.top = `${at[1] * 100}%`; } } });
+  }
+  if (!walker.view) { $('walk').hidden = $('walk-pos').hidden = true; return; } // no WebGL 2
+  walker.line = walkLine({ pts: walker.prof.pts.map((p) => (p.level > 0 && edgeBldg(p.edge) !== code ? { ...p, level: 0 } : p)) }, scan);
+  walker.view.setLine(walker.line);
+  walker.starts = stepStarts(walker.steps, walker.prof.length);
+  walkSource();
+  $('walk-dest').textContent = placeLabel(state.to);
+  $('walk-pos').max = walker.prof.length.toFixed(1);
+  walkTo(0);
+  if (isMobile()) { // picture, profile and slider together, half of the screen stays map
+    setSheet('default'); // taller while the picture is shown: sheetHeights
+    $('panel').scrollTop = $('walk').offsetTop - 62;
+  }
+}
+function walkTo(d) {
+  if (!walker.line) return;
+  walker.d = Math.min(walker.prof.length, Math.max(0, d));
+  const p = poseAt(walker.line, walker.d), s = stepAt(walker.starts, walker.d);
+  $('walk-pos').value = walker.d;
+  $('walk-pos').setAttribute('aria-valuetext', `${Math.round(walker.d)} m of ${Math.round(walker.prof.length)} m`);
+  walker.cursor?.setAt(walker.d);
+  map.getSource('profile-pt').setData({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [p.lon, p.lat] } });
+  const left = s.step.metres > 0 && s.step.end - s.step.start - s.left > 1 ? s.step.text.replace(/about \d+ m/, `${Math.max(1, Math.round(s.left))} m`) : s.step.text;
+  $('walk-step').textContent = left;
+  walker.pose = p;
+  if (p.level > 0 && levelOf(walker.scan.building) !== undefined && levelOf(walker.scan.building) !== p.level) setLevel(p.level, walker.scan.building);
+  const at = shownAt(walker.line, walker.scan.levels, walker.d);
+  if (at === null) walkNote('none'); else walker.view.show({ ...poseAt(walker.line, at), towards: at < walker.d ? p : at > walker.d ? pointAt(walker.line, at + 4) : floorEnd(walker.line, at) }); // leaving a room: along the route
+}
+function walkNote(s) {
+  const n = $('walk-note');
+  if (s === 'none') {
+    const on = nextScanned(walker.line, walker.scan.levels, walker.d) ?? nextScanned(walker.line, walker.scan.levels, walker.d, -1);
+    n.innerHTML = `${walker.pose.level > 0 ? 'No scan picture at this place.' : 'You are outside. The camera view works inside the building.'}`
+      + `${on === null ? '' : `<button type="button" data-d="${on}">${on > walker.d ? `Go ${Math.round(on - walker.d)} m ahead` : 'Go back to it'}</button>`}`;
+  } else if (s === 'error') n.textContent = 'The pictures could not be loaded. Check your connection and move the slider.';
+  n.hidden = s !== 'none' && s !== 'error';
+}
+$('walk-note').onclick = (e) => { if (e.target.dataset.d) walkTo(Number(e.target.dataset.d)); };
+$('walk-pos').oninput = () => { stopGps(); walkTo(Number($('walk-pos').value)); };
+$('walk-gps').onclick = () => {
+  if (walker.gps !== null) { stopGps(); return; }
+  if (!window.isSecureContext || !('geolocation' in navigator)) { showMessage('Location is not available here. Move the slider under the elevation profile instead.', 'warn'); return; }
+  $('walk-gps').setAttribute('aria-pressed', 'true');
+  $('walk-src').textContent = 'Waiting for GPS…';
+  walker.gps = navigator.geolocation.watchPosition(onWalkFix, (err) => { // no fix for a while is normal indoors: keep listening
+    if (err.code === err.PERMISSION_DENIED) stopGps();
+    $('walk-src').textContent = err.code === err.PERMISSION_DENIED ? 'Location permission denied: use the slider' : 'No GPS here: use the slider';
+  },
+    { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 });
 };
+const walkSource = () => { $('walk-src').textContent = walker.scan?.synthetic ? 'Test scan: made-up colours' : ''; };
+function onWalkFix(pos) {
+  if (!walker.line) return;
+  const { longitude: lon, latitude: lat, accuracy } = pos.coords, { anchor, kx, ky } = walker.scan;
+  map.getSource('me').setData({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: [lon, lat] } });
+  if (accuracy > GPS_MAX_M) { $('walk-src').textContent = `GPS too weak (±${Math.round(accuracy)} m): use the slider`; return; }
+  const at = nearestAlong(walker.line, (lon - anchor[0]) * kx, (lat - anchor[1]) * ky, walker.d);
+  if (at.off > OFF_ROUTE_M + accuracy) { $('walk-src').textContent = `You are ${Math.round(at.off)} m from the route`; return; }
+  $('walk-src').textContent = `Following GPS (±${Math.round(accuracy)} m)`;
+  walkTo(at.d);
+}
+function stopGps() {
+  if (walker.gps !== null) { navigator.geolocation.clearWatch(walker.gps); walkSource(); }
+  walker.gps = null;
+  $('walk-gps').setAttribute('aria-pressed', 'false');
+}
 // 3D terrain only when tilted and the campus has relief worth it (campuses.json terrain_3d). MapLibre stands
 // each extrusion on the DEM at its centroid (walls from 10 m below it), so on slopes the uphill side sinks:
 // with terrain on, buildings with roof_ahd (Phase 2e) are extruded to that absolute roof level instead.
@@ -1503,7 +1644,9 @@ $('about-close').onclick = () => $('about').close();
 // keyboard inset (visualViewport) lifts the sheet; map.resize() and a refit of the route after every change.
 function safeBottom() { const v = parseFloat(getComputedStyle($('panel')).paddingBottom) - 12; return Number.isFinite(v) ? Math.max(0, v) : 0; }
 function vview() { const v = window.visualViewport; return v ? { h: v.height, kb: Math.max(0, Math.round(innerHeight - v.height - v.offsetTop)) } : { h: innerHeight, kb: 0 }; }
-const sheetHeights = (h) => ({ min: Math.round(72 + safeBottom()), default: Math.round(h / 3), max: Math.round(h * 0.85) });
+// default: a third; with the camera window (Round 16) the picture, the profile and its slider, at most 65 %
+const sheetHeights = (h) => ({ min: Math.round(72 + safeBottom()), max: Math.round(h * 0.85),
+  default: Math.round($('walk').hidden ? h / 3 : Math.min(h * 0.65, $('profile-legend').offsetTop - $('walk').offsetTop + 66 + safeBottom())) });
 function setSheet(snap, { user = false, px = null, fit = true } = {}) {
   const p = $('panel'), L = layout(), root = document.documentElement.style;
   if (L === 'desk') { p.classList.remove('min', 'max'); root.removeProperty('--sheet-h'); root.removeProperty('--kb'); sheet.h = 0; sheet.kb = 0; return; }

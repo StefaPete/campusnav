@@ -15,3 +15,8 @@ dependencies:
   - rasterio
   - mercantile
   - pymupdf>=1.24
+  # laser scans (scripts/pointcloud, Round 16)
+  - laspy>=2.5
+  - lazrs-python
+  - numba
+  - pillow

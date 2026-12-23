@@ -1,0 +1,115 @@
+// Round 16: browser check of a building's laser scan (3D photo view, camera window on a route) in headless Chrome via CDP.
+//   node tests/scan_check.mjs [building code, default P] [from room] [to room] [screenshot folder]
+// Needs data/pointcloud/<code>/ (scripts/pointcloud/build_cloud.py); without it: NOT RUN (exit 0), the app itself is ui_check's matter.
+// Serves the repo itself on a free port. Exit code 1 = a check failed, 2 = no Chrome.
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { extname, join, normalize } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+const [CODE = 'P', FROM = 'P1-34', TO = 'P2-41'] = process.argv.slice(2);
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const SHOTS = process.argv[5] ?? join(ROOT, 'gis/footprints/qa/app/scan_latest/'); // gitignored
+const manifest = join(ROOT, 'data/pointcloud', CODE, 'manifest.json');
+if (!existsSync(manifest)) { console.log(`NOT RUN  no scan of ${CODE} (data/pointcloud/${CODE}/manifest.json)`); process.exit(0); }
+const chrome = [process.env.CHROME_PATH, ...['ProgramFiles', 'ProgramFiles(x86)', 'LOCALAPPDATA'].map((v) => join(process.env[v] ?? '', 'Google/Chrome/Application/chrome.exe')),
+  join(process.env['ProgramFiles(x86)'] ?? '', 'Microsoft/Edge/Application/msedge.exe')].find((p) => p && existsSync(p));
+if (!chrome || typeof WebSocket === 'undefined') { console.log('NOT RUN  Chrome / Edge or Node >= 22 missing (set CHROME_PATH)'); process.exit(2); }
+mkdirSync(SHOTS, { recursive: true });
+
+const results = [];
+const check = (name, ok, detail = '') => results.push({ name, ok: !!ok, detail: typeof detail === 'string' ? detail : JSON.stringify(detail) });
+
+// ---------- files ----------
+const man = JSON.parse(readFileSync(manifest, 'utf8')), dir = join(ROOT, 'data/pointcloud', CODE);
+const files = Object.values(man.levels).flatMap((l) => [...l.tiles.map((t) => t.f), ...(l.floor ? [l.floor.f] : []), ...l.panos.flatMap((p) => [`${p.f}.jpg`, `${p.f}.png`])]);
+const sizes = files.map((f) => (existsSync(join(dir, f)) ? statSync(join(dir, f)).size : -1));
+check('every file of the manifest exists', sizes.every((s) => s > 0), `${files.length} files, ${(sizes.reduce((a, b) => a + b, 0) / 1e6).toFixed(1)} MB`);
+check('no file over 5 MB (public repo rule)', Math.max(...sizes) < 5e6, `largest ${(Math.max(...sizes) / 1e6).toFixed(2)} MB`);
+
+// ---------- browser ----------
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.geojson': 'application/json',
+  '.jpg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml' };
+const server = createServer((q, r) => {
+  const f = join(ROOT, normalize(decodeURIComponent(new URL(q.url, 'http://x').pathname)).replace(/[\\/]$/, '/index.html'));
+  if (!f.startsWith(ROOT) || !existsSync(f) || statSync(f).isDirectory()) { r.writeHead(404); r.end(); return; }
+  const b = readFileSync(f), m = /bytes=(\d+)-(\d*)/.exec(q.headers.range ?? ''), type = { 'content-type': MIME[extname(f)] ?? 'application/octet-stream', 'accept-ranges': 'bytes' };
+  if (m) { const a = Number(m[1]), z = Math.min(b.length - 1, m[2] ? Number(m[2]) : b.length - 1); r.writeHead(206, { ...type, 'content-range': `bytes ${a}-${z}/${b.length}` }); r.end(b.subarray(a, z + 1)); } else { r.writeHead(200, type); r.end(b); }
+});
+await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+const BASE = `http://127.0.0.1:${server.address().port}/`;
+const work = mkdtempSync(join(tmpdir(), 'campusnav-scan-')), profile = join(work, 'profile'), errors = [];
+const proc = spawn(chrome, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
+  '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: 'ignore' });
+try {
+  let port;
+  for (let i = 0; i < 150 && !port; i++) { try { port = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0]; } catch { await sleep(100); } }
+  const target = await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: 'PUT' })).json();
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((r) => ws.addEventListener('open', r, { once: true }));
+  let seq = 0; const pending = new Map();
+  ws.addEventListener('message', (m) => {
+    const msg = JSON.parse(m.data);
+    if (msg.id) { pending.get(msg.id)?.(msg); pending.delete(msg.id); }
+    if (msg.method === 'Runtime.exceptionThrown') errors.push(msg.params.exceptionDetails.exception?.description ?? msg.params.exceptionDetails.text);
+  });
+  const send = (method, params = {}) => new Promise((res, rej) => { const id = ++seq; pending.set(id, (m) => (m.error ? rej(new Error(`${method}: ${m.error.message}`)) : res(m.result))); ws.send(JSON.stringify({ id, method, params })); });
+  const ev = async (expression) => {
+    const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+    return r.result.value;
+  };
+  const until = async (e, ms = 60000) => { for (const t = Date.now(); Date.now() - t < ms; await sleep(250)) if (await ev(e)) return true; return false; };
+  const shot = async (n) => writeFileSync(join(SHOTS, `${n}.png`), Buffer.from((await send('Page.captureScreenshot')).data, 'base64'));
+  const size = (width, height, mobile) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
+  const slide = (d) => ev(`(() => { const s = document.getElementById('walk-pos'); s.value = ${d}; s.oninput(); })()`);
+  const lit = (sel) => ev(`!!document.querySelector('${sel}').getClientRects().length`);
+  // mean brightness spread of the camera picture: a grey or black window has none
+  const picture = () => ev(`new Promise((ok) => requestAnimationFrame(() => { const v = document.getElementById('walk-view'), c = document.createElement('canvas'); c.width = 64; c.height = 40;
+    campusnav.walk.view.show(campusnav.walk.pose); requestAnimationFrame(() => { const x = c.getContext('2d'); x.drawImage(v, 0, 0, 64, 40); const d = x.getImageData(0, 0, 64, 40).data; let s = 0, q = 0;
+      for (let i = 0; i < d.length; i += 4) { s += d[i]; q += d[i] * d[i]; } const n = d.length / 4; ok(Math.sqrt(q / n - (s / n) ** 2)); }); }))`);
+  await send('Page.enable'); await send('Runtime.enable');
+  const open = async (query) => { await send('Page.navigate', { url: `${BASE}?campus=MAWSON_LAKES${query}` }); await sleep(500); };
+
+  await size(1300, 900, false);
+  await open(`&from=${FROM}&to=${TO}`);
+  await until('window.campusnav?.state.result?.found'); await sleep(1500);
+  const listed = (JSON.parse(readFileSync(join(ROOT, 'data/campuses.json'), 'utf8')).scans ?? []).includes(CODE);
+  if (!listed) check('scan not listed in campuses.json: app as before', !(await lit('#viewsw')) && !(await lit('#walk')) && await lit('#tilt'));
+  await open(`&scan=${CODE}&from=${FROM}&to=${TO}`);
+  check('scan found, route with camera window', await until('!!window.campusnav?.walk?.line'));
+  await sleep(2500);
+  check('view switch 2D / 3D / Photo replaces the 3D button', await lit('#viewsw') && !(await lit('#tilt')));
+  const len = await ev('campusnav.walk.prof.length'), seen = [];
+  for (let d = 0; d <= len; d += Math.max(4, len / 12)) { await slide(d); await sleep(900); seen.push([Math.round(d), await ev(`document.getElementById('walk-note').hidden`), Math.round(await picture())]); }
+  check('camera window: pictures along the route', seen.filter(([, ok, sd]) => ok && sd > 8).length >= seen.length * 0.7, seen.map(([d, ok, sd]) => `${d} m ${ok ? sd : 'none'}`).join(', '));
+  await slide(len * 0.3); await sleep(1500);
+  await shot('camera');
+  await slide(len); await sleep(800);
+  check('map shows the floor of the place on the route', await ev(`campusnav.state.entered.find((e) => e.ind.code === '${CODE}').level === campusnav.walk.pose.level`));
+  await slide(0);
+  await ev(`document.querySelector('[data-view=photo]').click()`);
+  await until(`(() => { const s = campusnav.scans.get('${CODE}').layer?.stats(); return s && s.points > 0 && !s.waiting; })()`);
+  const st = await ev(`campusnav.scans.get('${CODE}').layer.stats()`);
+  check('photo view: tiles loaded, none failed', st.points > 0 && !st.failed, st);
+  await sleep(1500); await shot('photo');
+  await ev(`document.querySelector('[data-view="2d"]').click()`); await sleep(1200);
+  check('back to 2D: flat, scan layer removed', await ev(`campusnav.map.getPitch() < 1 && !campusnav.map.getLayer('photo-${CODE}')`));
+  await size(390, 844, true);
+  await open(`&scan=${CODE}&from=${FROM}&to=${TO}`);
+  await until('!!window.campusnav?.walk?.line'); await sleep(3000);
+  const at = await ev(`['walk-view', 'walk-pos', 'panel'].map((i) => { const b = document.getElementById(i).getBoundingClientRect(); return [Math.round(b.top), Math.round(b.bottom)]; })`);
+  check('phone: picture and slider together above the screen edge', at[0][0] >= at[2][0] && at[1][1] <= 844, at);
+  await shot('phone');
+  check('no script errors', !errors.length, errors.slice(0, 3).join(' | '));
+  ws.close();
+} catch (e) { check('run', false, e.message); }
+proc.kill(); server.close(); await sleep(300);
+try { rmSync(work, { recursive: true, force: true }); } catch { /* still in use on Windows */ }
+for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}${r.detail ? `  (${r.detail})` : ''}`);
+const bad = results.filter((r) => !r.ok).length;
+console.log(`scan_check: ${results.length - bad}/${results.length} passed${bad ? `, ${bad} FAILED` : ''}; screenshots in ${SHOTS}`);
+process.exit(bad ? 1 : 0);

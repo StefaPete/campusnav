@@ -15,6 +15,8 @@
   only.
 - PLAN.md acceptance criteria are the definition of done. No extra features
   (no exploded-floor view, no indoor positioning, no booking data).
+- Round 16 (PLAN.md): laser scans of buildings: a photo view of the 3D floor and a camera window on
+  a route (GPS or slider moves it along the route; still no indoor positioning).
 
 ## Working directory
 - Root: the repo root. Work inside it only.
@@ -94,6 +96,10 @@
 ## Data and filesystem safety
 - No git stash/pop or other operations that swap working files while a
   build or tile job is running.
+- Laser scans: raw .laz, photos and trajectories only in gis\plans\<code>_scan\ (gitignored). Only public
+  rooms (scripts\pointcloud\config.yaml keep_categories) reach data\pointcloud\. P Building: I approved
+  publishing its corridors (2026-12-23); the folder stays gitignored until its real scan is built and
+  checked. Other buildings: ask me first.
 - Build outputs go to data\ (web files), gis\qa_report.md,
   gis\p_anchor.json (P re-anchor parameters, committable),
   gis\qa\p_anchor_review.gpkg (anchor review layers, gitignored) and

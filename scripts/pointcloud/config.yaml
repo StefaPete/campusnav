@@ -1,0 +1,25 @@
+# Round 16: coloured point cloud of an indoor building -> web files (scripts/pointcloud/build_cloud.py)
+building: P
+raw_dir: gis/plans/P_scan            # *.laz / *.las, never published (gis/plans/ is gitignored)
+out_dir: data/pointcloud/P           # web files (gitignored until publishing the scan is agreed)
+plan:                                # the app's own floor plan: rooms, walls, levels, graph
+  rooms: data/rooms.geojson
+  walls: data/walls.geojson
+  levels: data/levels.json
+  graph: data/graph.json
+work_crs: EPSG:7854                  # used when a file has no CRS; other CRSs are transformed to it
+floors_ahd: {1: 18.0, 2: 22.0, 3: 26.0}   # expected floor heights; the real ones are measured in the scan (within floor_search_m)
+floor_search_m: 1.2
+max_shift_m: 4.0                     # alignment to the plan: larger shifts stop the build
+max_turn_deg: 3.0
+keep_categories: [circulation, stair]     # privacy: only points in these rooms (+ keep_buffer_m) are published
+keep_rooms: []                       # further room ids to publish, e.g. L2-P2-41
+# rooms to leave out although their category is kept: airlocks and access rooms of the toilets
+drop_rooms: [L1-P1-03, L1-P1-04, L1-P1-05, L1-P1-31, L1-P1-31A, L1-P1-32, L2-P2-31, L2-P2-56, L2-P2-57, L2-P2-58]
+keep_buffer_m: 0.32                  # takes in the wall faces and door leaves around those rooms
+full_voxel_m: 0.012                  # points closer than this are merged first
+cut_m: 2.3                           # photo view: nothing above this height over the floor (ceilings would hide the floor)
+lod_m: [0.09, 0.045, 0.024]          # point spacing of the photo view's levels of detail (each adds to the one before)
+tile_m: 16
+ortho_m: 0.02                        # pixel size of the floor photo
+pano: {eye_m: 1.6, step_m: 2.0, width: 2048, up_deg: 60, depth_width: 256, max_range_m: 45, quality: 80, clearance_m: 0.45}
