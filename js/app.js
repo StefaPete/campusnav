@@ -63,7 +63,7 @@ function labelLayout(nz, modelled) {
     : ['coalesce', ['get', 'bldg_no'], ['get', 'osm_name'], ''];
   const name = modelled ? ['coalesce', ['get', 'indoor_name'], ['get', 'bldg_name'], ['get', 'osm_name'], ['get', 'has_indoor']]
     : ['coalesce', ['get', 'bldg_name'], ['get', 'osm_name'], ['get', 'bldg_no'], ''];
-  const full = modelled ? ['format', name, { 'font-scale': 1.1 }, '\n', {}, ['concat', 'indoor map · ', ['coalesce', ['get', 'indoor_range'], '']],
+  const full = modelled ? ['format', name, { 'font-scale': 1.1 }, '\n', {}, ['concat', 'indoor map', ['case', ['has', 'indoor_range'], ['concat', ' · ', ['get', 'indoor_range']], '']],
     { 'font-scale': 0.8 }] : name;
   return { 'text-field': ['step', ['zoom'], code, nz, full],
     'text-size': ['interpolate', ['linear'], ['zoom'], 15, 9, nz - 0.01, 11, nz, 11, Math.max(18, nz + 0.5), 14],
@@ -184,6 +184,9 @@ const map = new maplibregl.Map({
   attributionControl: { compact: true, customAttribution: '<a href="#about" class="about-link">Data &amp; attribution</a>' },
 });
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
+const photoCredit = document.querySelector('.maplibregl-ctrl-bottom-right').appendChild(document.createElement('div')); // owner of the aerial photo in the photo view
+photoCredit.id = 'photo-credit';
+photoCredit.hidden = true;
 map.touchPitch.disable();
 window.campusnav = { map, state, get graph() { return graph; }, visibleCentre: () => visibleCentre(), appStateUrl: () => appStateUrl(), get flatBuildings() { return occ.ids.map((i) => occ.data.features[i].properties); },
   get scans() { return scans; }, get walk() { return walker; },
@@ -692,7 +695,7 @@ function labelsOverFloors(cam, view) {
     const at = toScreen(cam, occ.anchors[i], view);
     if (!at) return;
     const code = p.bldg_no || p.osm_name || '', name = p.indoor_name ?? p.bldg_name ?? p.osm_name ?? code;
-    const [w, h] = labelSize(!full ? [[code, 1]] : p.has_indoor ? [[name, 1.1], [`indoor map · ${p.indoor_range ?? ''}`, 0.8]] : [[name, 1]], size);
+    const [w, h] = labelSize(!full ? [[code, 1]] : p.has_indoor ? [[name, 1.1], [`indoor map${p.indoor_range ? ` · ${p.indoor_range}` : ''}`, 0.8]] : [[name, 1]], size);
     if (hulls.some((q) => boxHitsHull([at[0] - w / 2 - 3, at[1] - h / 2 - 3, at[0] + w / 2 + 3, at[1] + h / 2 + 3], q))) out.push(i);
   });
   return out;
@@ -1633,7 +1636,9 @@ function showPhoto() {
       map.addLayer(scan.layer, 'route-3d');
     } else if (!on && layer) map.removeLayer(id);
   }
-  const key = photoOutside().join();
+  const key = photoOutside().join(), credit = photoOutside().map((c) => scans.get(c).levels[0].aerial?.credit).find(Boolean);
+  photoCredit.hidden = !credit;
+  photoCredit.textContent = credit ?? '';
   if (key !== bodies) { bodies = key; map.getSource('photo-body')?.setData({ type: 'FeatureCollection', features: photoOutside().flatMap(bodyOf) }); }
 }
 // what stands behind the scanned facade, which has gaps and no roof: the floors' outlines, as high as the scan measured

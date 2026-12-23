@@ -1916,7 +1916,14 @@ coordinates; that does not matter.
 - `build_cloud.py` (config.yaml beside it) -> `data/pointcloud/<code>/`: per floor, public rooms only: point tiles in three levels of detail (9 /
   4.5 / 2.2 cm), without loose points seen through glass or from far away; level 0: the building from outside and its surroundings up to 45 m away
   (32 / 16 / 8 cm, ground picture 4 cm), heights over the ground because the map is flat, leaves cleaned of the sky's colour; behind the scanned
-  facade, which has gaps and no roof, a plain body: the floors' outlines, as high and in the colour the scan measured.
+  facade, which has gaps and no roof, a plain body: the floors' outlines, as high and in the colour the scan measured. Points and photo are cut
+  to one rectangle around the building (config `outdoor.area`: Stefan's screenshot of 2026-12-24, 122 x 89 m).
+- `aerial.py` (called by build_cloud.py; alone in seconds for another photo): an aerial photo without map coordinates (Stefan, 2026-12-24;
+  `gis/plans/P_scan/ML-P-roof.png`, 12 cm per pixel, from the state's SAPPA atlas, published with his OK) as the building's roof and as the ground wherever the scan has none. It finds the scan's own
+  picture of the ground in the photo: scale and place roughly, then small pieces, then the affine map most of them agree on (340 of 491 pieces,
+  median 9 cm). Brightness and tint follow the scan's ground, near its edges also locally; the scan's ground fades into the photo over 1.5 m.
+  Roof: main roof (the plan's outline, set back from the walls), what stands on it and the canopies (config `aerial.roof`: corners read from the
+  photo, heights measured in the scan) as a few hundred triangles that show the photo; upright sides in the roof's colour, lit as in the photo.
 - `floors.py`: picture of the whole floor from above, all rooms (Stefan, 2026-12-24: no artificial fill, the scan's own floor): rooms the scanner
   was in as scanned (only the floor's surface, nothing that stands on it); in the others the floor in front of their door goes on (its measured
   colour, the scan's carpet structure).
@@ -1961,6 +1968,9 @@ the building.
 Acceptance: `node tests/scan_check.mjs` passes on the real scan; alignment: at least 60 % of the wall points within 12 cm; no web file over 5 MB;
 no point outside public rooms; every published picture looked at; ui_check and live_check pass; smooth on Stefan's phone (his check).
 Publishing P Building's corridors: approved by Stefan, 2026-12-23; published after his look at the final build, 2026-12-24.
+
+Aerial photo and area: Stefan, 2026-12-24 ("use the entire provided aerial image", then "cut the point cloud and the aerial image to the extent in
+the attached screenshot").
 
 Open: level 2 has no photos yet (its pictures are drawn from the points until the photos of the two-floor scan are exported), stairs (pictures only on
 level floor).

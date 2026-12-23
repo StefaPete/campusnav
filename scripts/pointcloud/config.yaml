@@ -38,7 +38,30 @@ keep_buffer_m: 0.32
 cut_m: 2.3                           # photo view: indoors nothing above this height over the floor (ceilings would hide the floor)
 # lod_m: spacing of the points per level of detail; floor_px_m: pixel size of the floor's / the ground's picture
 indoor: {tile_m: 16, lod_m: [0.09, 0.045, 0.022], floor_px_m: 0.02}
-outdoor: {tile_m: 32, lod_m: [0.32, 0.16, 0.08], floor_px_m: 0.04, reach_m: 45, top_m: 16}   # surroundings, up to reach_m from the building
+outdoor: {tile_m: 32, lod_m: [0.32, 0.16, 0.08], floor_px_m: 0.04, reach_m: 45, top_m: 16,   # surroundings, up to reach_m from the building
+          area: [-60.2, -42.8, 62.0, 46.5]}   # and only in this area (x0, y0, x1, y1, the app's local metres), also the aerial photo
+# aerial photo for the photo view (aerial.py): ground where the scan has none, and the roof. Straight down, north up; it is fitted to the scan.
+aerial:
+  file: ML-P-roof.png
+  credit: "Aerial photo: Government of South Australia (SAPPA)"   # shown on the map with it; in full in index.html (Data & attribution)
+  roof:
+    level: 2                         # floor of the plan below the main roof
+    wall_m: 7.5                      # heights over the ground, measured in the scan: top of the walls,
+    main_m: 8.5                      # main roof,
+    set_back_m: 0.9                  # which starts this far behind the walls
+    sun_deg: [75, 56]                # where the light comes from in the photo (azimuth, height)
+    # what stands on the main roof, and canopies: corners read from the photo (app's local metres), heights from the scan.
+    # foot: where their leaning sides start on the main roof, corner for corner; hole: open down to the main roof
+    parts:
+      - {top_m: 11.7, ring: [[-7.2, -9.6], [26.8, -10.4], [26.8, 9.4], [-7.3, 11.0]], foot: [[-7.9, -10.3], [28.0, -11.3], [28.0, 10.2], [-7.9, 11.6]],
+         hole: [[0.5, -9.1], [18.2, -9.7], [18.2, -1.1], [20.9, -1.1], [20.9, 0.5], [18.2, 0.5], [18.2, 9.7], [0.6, 10.1]]}
+      - {top_m: 10.9, ring: [[-35.4, -4.25], [-27.0, -4.45], [-27.0, 6.75], [-35.4, 6.95]], foot: [[-36.5, -4.85], [-26.6, -5.0], [-26.3, 7.0], [-36.5, 7.25]]}
+      # canopies, corners with their own height: east entrance (two halves), north-west, south-west, north side
+      - ring: [[36.9, -2.7, 3.8], [45.4, -2.7, 3.9], [45.4, -0.8, 3.2], [36.9, -0.8, 3.1]]
+      - ring: [[36.9, -0.8, 3.1], [45.4, -0.8, 3.2], [45.4, 3.9, 5.1], [36.9, 4.0, 4.85]]
+      - ring: [[-24.8, 16.3, 3.12], [-14.5, 16.0, 3.08], [-14.6, 18.4, 3.46], [-15.5, 21.5, 3.94]]
+      - ring: [[-24.3, -15.4, 3.4], [-17.5, -19.6, 4.1], [-15.5, -21.3, 4.4], [-14.7, -18.0, 3.7], [-14.7, -15.1, 3.1]]
+      - ring: [[-33.4, 16.5, 3.13], [-25.0, 16.4, 3.12], [-25.0, 17.6, 3.13], [-33.4, 17.9, 3.15]]
 # camera window: a photo at most every step_m per direction; elsewhere pictures drawn from the points, drawn_step_m apart, eye_m over the floor
 pano: {width: 3072, up_deg: 60, depth_width: 512, step_m: 1.2, drawn_step_m: 2.0, clearance_m: 0.45, eye_m: 1.5, quality: 74,
        min_cover: 0.7}  # drawn pictures with points in less of their area are left out

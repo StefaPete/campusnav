@@ -1,7 +1,8 @@
 // Round 16: 3D photo view. A building as its coloured laser scan, a MapLibre custom layer without any library.
 // Data: data/pointcloud/<code>/manifest.json (scripts/pointcloud/build_cloud.py): per floor a picture of the floor surface and point
-// tiles in additive levels of detail; level 0: the building from outside and its surroundings (ground, trees, neighbours). Points of
-// upright surfaces know which way they face: those facing away from the viewer are not drawn, so near walls never hide the corridor.
+// tiles in additive levels of detail; level 0: the building from outside and its surroundings (ground, trees, neighbours), with an aerial photo
+// under it and on the roof (aerial.py). Points of upright surfaces know which way they face: those facing away from the viewer are not drawn,
+// so near walls never hide the corridor.
 
 export async function loadScan(code, base) {
   const dir = new URL(`pointcloud/${code}/`, base).href;
@@ -59,12 +60,23 @@ void main() {
 const FS = `#version 300 es
 precision mediump float; in vec3 v_c; flat in float v_s; out vec4 o;
 void main() { vec2 q = gl_PointCoord - 0.5; if (v_s > 5.0 && dot(q, q) > 0.25) discard; o = vec4(v_c, 1.0); }`;
+// a picture of the floor or the ground; u_soft: it fades into the picture under it
 const FLOOR_VS = `#version 300 es
 uniform mat4 u_m; uniform vec4 u_box; in vec2 a_q; out vec2 v_t;
 void main() { v_t = vec2(a_q.x, 1.0 - a_q.y); gl_Position = u_m * vec4(mix(u_box.xy, u_box.zw, a_q), 0.02, 1.0); }`;
 const FLOOR_FS = `#version 300 es
-precision mediump float; uniform sampler2D u_s; in vec2 v_t; out vec4 o;
-void main() { vec4 c = texture(u_s, v_t); if (c.a < 0.5) discard; o = vec4(c.rgb, 1.0); }`;
+precision mediump float; uniform sampler2D u_s; uniform float u_soft; in vec2 v_t; out vec4 o;
+void main() { vec4 c = texture(u_s, v_t); if (c.a < 0.5 && u_soft < 0.5) discard; o = vec4(c.rgb, max(c.a, 1.0 - u_soft)); }`;
+// the roof: triangles with the aerial photo; a_t: place in the photo (m), brightness
+const ROOF_VS = `#version 300 es
+uniform mat4 u_m; uniform vec4 u_box; uniform vec3 u_eye; uniform float u_lift; in vec3 a_p, a_t; out vec3 v_t;
+void main() {
+  vec3 e = u_eye - a_p; vec2 t = (a_t.xy - u_box.xy) / (u_box.zw - u_box.xy);
+  v_t = vec3(t.x, 1.0 - t.y, a_t.z); gl_Position = u_m * vec4(a_p + e * min(0.5, u_lift / length(e)), 1.0);
+}`;
+const ROOF_FS = `#version 300 es
+precision mediump float; uniform sampler2D u_s; in vec3 v_t; out vec4 o;
+void main() { o = vec4(texture(u_s, v_t.xy).rgb * v_t.z, 1.0); }`;
 
 export function program(gl, vs, fs, attribs) {
   const p = gl.createProgram();
@@ -94,10 +106,10 @@ export function photoLayer(scan, { id, shown, eye, budget }) {
   const lat = scan.anchor[1], k = 1 / (360 * scan.kx); // local metre in map units (mercator 0..1), the same in x, y and height
   const ax = scan.anchor[0] / 360 + 0.5, ay = 0.5 - Math.log(Math.tan(Math.PI / 4 + (lat * DEG) / 2)) / (2 * Math.PI);
   const tiles = new Map(), photos = new Map(), queue = [];
-  let map, gl, dots, floor, quad, busy = 0, failed = 0, points = 0;
+  let map, gl, dots, floor, roof, quad, roofs, busy = 0, failed = 0, points = 0;
   const layer = {
     id, type: 'custom', renderingMode: '3d',
-    stats: () => ({ level: shown()?.level ?? null, points, loaded: [...tiles.values()].filter((t) => t.vao).length, waiting: queue.length + busy, failed }),
+    stats: () => ({ level: shown()?.level ?? null, points, pictures: [...photos.values()].filter((p) => p.tex).length, loaded: [...tiles.values()].filter((t) => t.vao).length, waiting: queue.length + busy, failed }),
     onAdd(m, g) {
       map = m; gl = g;
       dots = program(gl, VS, FS, ['a_p', 'a_c']);
@@ -108,6 +120,16 @@ export function photoLayer(scan, { id, shown, eye, budget }) {
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      if (scan.levels[0]?.roof) {
+        roof = program(gl, ROOF_VS, ROOF_FS, ['a_p', 'a_t']);
+        roofs = gl.createVertexArray();
+        gl.bindVertexArray(roofs);
+        gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(scan.levels[0].roof.v), gl.STATIC_DRAW);
+        for (const i of [0, 1]) { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 24, 12 * i); }
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
+        gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(scan.levels[0].roof.i), gl.STATIC_DRAW);
+      }
       gl.bindVertexArray(null);
     },
     onRemove() { for (const t of tiles.values()) if (t.vao) { gl.deleteVertexArray(t.vao); gl.deleteBuffer(t.vbo); } tiles.clear(); photos.clear(); },
@@ -124,20 +146,27 @@ export function photoLayer(scan, { id, shown, eye, budget }) {
       const wc = main[3] * cx + main[7] * cy + main[15];
       gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.depthFunc(gl.LEQUAL); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE); gl.disable(gl.STENCIL_TEST);
       const m = new Float32Array(mul(main, [k, 0, 0, 0, 0, -k, 0, 0, 0, 0, k, 0, ax, ay, f.base * k, 1]));
-      const ph = photos.get(f.level);
-      if (ph?.tex) {
-        gl.useProgram(floor.p);
-        gl.uniformMatrix4fv(floor.u.u_m, false, m);
-        gl.uniform4f(floor.u.u_box, ph.x0, ph.y0, ph.x1, ph.y1);
-        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, ph.tex); gl.uniform1i(floor.u.u_s, 0);
+      const lift = f.level ? 0.06 : 0.6, use = (pr, pic) => {
+        gl.useProgram(pr.p);
+        gl.uniformMatrix4fv(pr.u.u_m, false, m);
+        if (pr.u.u_eye) { gl.uniform3f(pr.u.u_eye, e[0], e[1], e[2] - f.base); gl.uniform1f(pr.u.u_lift, lift); }
+        if (pic) { gl.uniform4f(pr.u.u_box, pic.x0, pic.y0, pic.x1, pic.y1); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, pic.tex); gl.uniform1i(pr.u.u_s, 0); }
+      };
+      const under = f.level ? null : photos.get('aerial');
+      gl.depthMask(!!f.level); // nothing lies under the ground, and its two pictures lie in one plane
+      for (const pic of [under, photos.get(f.level)]) if (pic?.tex) {
+        use(floor, pic);
+        const soft = pic !== under && !!under?.tex;
+        gl.uniform1f(floor.u.u_soft, soft ? 1 : 0);
+        if (soft) { gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE); }
         gl.bindVertexArray(quad); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        gl.disable(gl.BLEND);
       }
-      gl.useProgram(dots.p);
-      gl.uniformMatrix4fv(dots.u.u_m, false, m);
+      gl.depthMask(true);
+      if (roofs && under?.tex) { use(roof, under); gl.bindVertexArray(roofs); gl.drawElements(gl.TRIANGLES, level.roof.i.length, gl.UNSIGNED_SHORT, 0); }
+      use(dots);
       gl.uniform2f(dots.u.u_z, ...level.z);
-      gl.uniform3f(dots.u.u_eye, e[0], e[1], e[2] - f.base);
       gl.uniform1f(dots.u.u_px, pxPerM * wc * dpr);
-      gl.uniform1f(dots.u.u_lift, f.level ? 0.06 : 0.6);
       const mine = want.filter((t) => tiles.get(t.f)?.vao), finest = new Map(); // point size: the spacing of the finest level loaded in that tile place
       for (const t of mine) finest.set(`${t.x}_${t.y}`, Math.max(finest.get(`${t.x}_${t.y}`) ?? 0, t.lod));
       for (const t of mine) {
@@ -151,7 +180,8 @@ export function photoLayer(scan, { id, shown, eye, budget }) {
     },
   };
   function ask(want, level) {
-    if (!photos.has(level) && scan.levels[level].floor) loadPhoto(level);
+    if (!photos.has(level) && scan.levels[level].floor) loadPhoto(level, scan.levels[level].floor);
+    if (!level && scan.levels[0].aerial && !photos.has('aerial')) loadPhoto('aerial', scan.levels[0].aerial);
     queue.length = 0; // what is not needed any more is not loaded
     queue.push(...want.filter((t) => !tiles.has(t.f)));
     pump();
@@ -173,9 +203,8 @@ export function photoLayer(scan, { id, shown, eye, budget }) {
       }).catch(() => { failed++; }).finally(() => { busy--; map.triggerRepaint(); pump(); });
     }
   }
-  function loadPhoto(level) {
-    const { f, ...box } = scan.levels[level].floor;
-    photos.set(level, box);
+  function loadPhoto(key, { f, ...box }) {
+    photos.set(key, box);
     const as = { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }, most = gl.getParameter(gl.MAX_TEXTURE_SIZE);
     fetch(scan.dir + f).then((r) => r.blob()).then((b) => createImageBitmap(b, as)).then((im) => (im.width > most ? createImageBitmap(im, { ...as, resizeWidth: most }) : im)).then((im) => {
       box.tex = gl.createTexture();

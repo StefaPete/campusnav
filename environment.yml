@@ -4,7 +4,7 @@ channels:
 dependencies:
   - python=3.12
   - geopandas>=1.0
-  - shapely>=2.0
+  - shapely>=2.1
   - pyogrio>=0.9
   - pyyaml
   # campus footprints pipeline (scripts/footprints)

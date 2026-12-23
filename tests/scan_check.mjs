@@ -25,9 +25,15 @@ const check = (name, ok, detail = '') => results.push({ name, ok: !!ok, detail: 
 
 // ---------- files ----------
 const man = JSON.parse(readFileSync(manifest, 'utf8')), dir = join(ROOT, 'data/pointcloud', CODE);
-const files = Object.values(man.levels).flatMap((l) => [...l.tiles.map((t) => t.f), ...(l.floor ? [l.floor.f] : []), ...l.panos.flatMap((p) => [`${p.f}.webp`, `${p.f}.png`])]);
+const files = Object.values(man.levels).flatMap((l) => [...l.tiles.map((t) => t.f), ...(l.floor ? [l.floor.f] : []), ...(l.aerial ? [l.aerial.f] : []), ...l.panos.flatMap((p) => [`${p.f}.webp`, `${p.f}.png`])]);
 const sizes = files.map((f) => (existsSync(join(dir, f)) ? statSync(join(dir, f)).size : -1));
 check('every file of the manifest exists', sizes.every((s) => s > 0), `${files.length} files, ${(sizes.reduce((a, b) => a + b, 0) / 1e6).toFixed(1)} MB`);
+const { aerial: air, roof } = man.levels[0] ?? {};
+if (roof) {
+  const at = (i) => roof.v.slice(i * 6, i * 6 + 5), inside = (x, y) => x >= air.x0 && x <= air.x1 && y >= air.y0 && y <= air.y1;
+  check('roof: triangles complete, inside the aerial photo, 2 to 16 m high', roof.i.length % 3 === 0 && roof.v.length % 6 === 0
+    && roof.i.every((i) => { const [x, y, z, u, v] = at(i); return inside(x, y) && inside(u, v) && z > 2 && z < 16; }), `${roof.i.length / 3} triangles`);
+}
 check('no file over 5 MB (public repo rule)', Math.max(...sizes) < 5e6, `largest ${(Math.max(...sizes) / 1e6).toFixed(2)} MB`);
 
 // ---------- browser ----------
@@ -106,6 +112,21 @@ try {
   const out = await ev(layer);
   check('photo view: the building from outside with its surroundings', out.level === 0 && out.points > 0 && !out.failed && !(await inside()), out);
   await shot('photo_outside');
+  if (air) { // seen from above, the whole area of the aerial photo is covered: nothing of the base map shows through
+    await ev(`void campusnav.map.jumpTo({ center: campusnav.scans.get('${CODE}').anchor, zoom: 18.3, pitch: 0, bearing: 0, padding: { left: 0, top: 0, right: 0, bottom: 0 } })`);
+    await sleep(900); await ready(); await sleep(600);
+    const png = (await send('Page.captureScreenshot')).data;
+    const gap = await ev(`(async () => {
+      const s = campusnav.scans.get('${CODE}'), at = (x, y) => campusnav.map.project([s.anchor[0] + x / s.kx, s.anchor[1] + y / s.ky]), a = at(${air.x0}, ${air.y1}), b = at(${air.x1}, ${air.y0});
+      const im = await createImageBitmap(await (await fetch('data:image/png;base64,${png}')).blob()), c = new OffscreenCanvas(im.width, im.height), g = c.getContext('2d'); g.drawImage(im, 0, 0);
+      const x0 = Math.max(400, Math.ceil(a.x) + 2), y0 = Math.max(80, Math.ceil(a.y) + 2), w = Math.min(im.width - 60, Math.floor(b.x) - 2) - x0, h = Math.min(im.height, Math.floor(b.y) - 2) - y0;
+      const d = g.getImageData(x0, y0, w, h).data; let n = 0;
+      for (let i = 0; i < d.length; i += 4) if (d[i] > 225 && d[i + 1] > 225 && d[i + 2] > 215 && Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]) < 14) n++;
+      return [w, h, n / (w * h)]; })()`);
+    const { pictures } = await ev(layer);
+    check('photo view: aerial photo on the roof and wherever the scan has no ground', pictures === 2 && gap[2] < 0.02, { pictures, part: gap });
+    await shot('photo_above');
+  }
   const cards = [];
   for (const z of [15.5, 17, 19.5]) {
     await zoomTo(z);

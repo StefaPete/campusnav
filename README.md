@@ -309,9 +309,10 @@ Coloured SLAM or terrestrial scans (.laz) and the scanner's 360 degree photos go
 coordinates: its place is found by fitting its walls to the app's floor plan. A second environment holds the packages:
 
 ```
-conda create -n campusnav-scan -c conda-forge python=3.12 geopandas scipy pyyaml laspy lazrs-python numba pillow opencv onnxruntime
+conda create -n campusnav-scan -c conda-forge python=3.12 geopandas scipy pyyaml laspy lazrs-python numba pillow opencv onnxruntime "shapely>=2.1"
 python scripts\pointcloud\prepare.py gis\plans\P_scan\<folder>\<scan>.laz    # only for scans over a few hundred MB: 1.5 cm copy in parts
 python scripts\pointcloud\build_cloud.py                                      # writes data\pointcloud\P\
+python scripts\pointcloud\aerial.py                                           # only the aerial photo again (roof, ground without scan)
 node tests\scan_check.mjs P                                                  # checks both views in a browser
 ```
 
@@ -319,6 +320,8 @@ node tests\scan_check.mjs P                                                  # c
 door plates (staff names) are, the point spacing and the picture size; the model that finds people in the photos is downloaded once (address in
 the config). `build_cloud.py` prints how well the scan fits, the floor heights and the sizes, and writes contact sheets of every picture to
 `gis\plans\P_scan\_work\check\`: look at them before publishing (people, number plates, private rooms).
+An aerial photo of the building (straight down, north up, a screenshot will do) beside the scans gives the roof and the ground the scan did not
+see: name it in the config (`aerial`); it is fitted to the scan's ground by itself. Check that it may be published, and credit it in `index.html`.
 Try a scan in the app with `?scan=P`; it goes live with `"scans": ["P"]` in `data\campuses.json`.
 
 ## Licence

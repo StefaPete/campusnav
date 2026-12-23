@@ -99,7 +99,8 @@
 - Laser scans: raw .laz, photos and trajectories only in gis\plans\<code>_scan\ (gitignored). Only public
   rooms (scripts\pointcloud\config.yaml keep_categories) reach data\pointcloud\, of all others only the
   bare floor. P Building: published with my OK (2026-12-24). Look at every picture before a new build of it
-  is committed. Other buildings: gitignored, ask me first.
+  is committed. Other buildings: gitignored, ask me first. Aerial photos: only with my OK and their credit
+  line (index.html, Data & attribution).
 - Build outputs go to data\ (web files), gis\qa_report.md,
   gis\p_anchor.json (P re-anchor parameters, committable),
   gis\qa\p_anchor_review.gpkg (anchor review layers, gitignored) and

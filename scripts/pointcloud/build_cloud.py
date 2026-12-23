@@ -25,8 +25,10 @@ from scipy import ndimage
 from scipy.spatial import cKDTree
 from shapely import contains_xy, line_locate_point, points as shapely_points, prepare
 from shapely.geometry import LineString
+from shapely.geometry import box as rectangle
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python -I leaves the script's folder out
+import aerial
 import photos as ph
 from common import ROOT, Plan, Zone, load_config, rot
 from floors import floor_picture, read_doors
@@ -258,8 +260,9 @@ def write_tiles(level, q, c, az, z, cfg, out):
     return tiles
 
 
-def surface_picture(level, p, c, zone, px, reach, out):
-    """Picture from above of the floor's or the ground's own points; gaps up to 'reach' metres are closed."""
+def surface_picture(level, p, c, zone, px, reach, out, keep=None):
+    """Picture from above of the floor's or the ground's own points; gaps up to 'reach' metres are closed. keep: a file for it as it is, with how
+    closely the points lie (for aerial.py)."""
     x0, y0 = np.floor(p[:, :2].min(0) / px) * px
     w, h = (np.ceil((p[:, :2].max(0) - [x0, y0]) / px)).astype(int) + 1
     i = (h - 1 - np.floor((p[:, 1] - y0) / px).astype(int)) * w + np.floor((p[:, 0] - x0) / px).astype(int)
@@ -275,6 +278,8 @@ def surface_picture(level, p, c, zone, px, reach, out):
     if zone is not None:
         X, Y = np.meshgrid(x0 + (np.arange(w) + 0.5) * px, y0 + (h - np.arange(h) - 0.5) * px)
         a &= contains_xy(zone, X, Y)
+    if keep:
+        cv2.imwrite(str(keep), np.dstack([im[..., ::-1], np.where(a, 1 + full * 254, 0).astype(np.uint8)]))
     f = f'L{level}_floor.webp'
     Image.fromarray(np.dstack([im, a.astype(np.uint8) * 255])).save(out / f, quality=80, method=6)
     return {'f': f, 'x0': round(float(x0), 3), 'y0': round(float(y0), 3), 'x1': round(float(x0 + w * px), 3), 'y1': round(float(y0 + h * px), 3),
@@ -334,10 +339,31 @@ def leaves(p, c, plant, high):
         grain = 0.85 + 0.3 * ((i * 2654435761 % 4096) / 4096)  # leaves are not all equally bright
         out[i[n > 0]] = np.clip(new * grain[:, None], 0, 255)[n > 0].astype(np.uint8)
     v = out[plant].astype(np.float32)
+    v[:, 0] = np.where(v[:, 2] > v[:, 0], np.maximum(v[:, 0], 0.85 * v[:, 1]), v[:, 0])  # no petrol coloured ones
     v[:, 2] = np.minimum(v[:, 2], 0.78 * v[:, 1])
     v[:, 0] = np.minimum(v[:, 0], 1.3 * v[:, 1])
     out[plant] = (255 * (v / 255) ** 0.78).astype(np.uint8)
+    out[high, 2] = np.minimum(out[high, 2], out[high, :2].max(1))  # nor blue trunks
     return out
+
+
+def area_of(cfg, plan):
+    """What the photo view shows around the building."""
+    a = plan.outline.buffer(cfg['outdoor']['reach_m'])
+    return a.intersection(rectangle(*cfg['outdoor']['area'])) if 'area' in cfg['outdoor'] else a
+
+
+def no_sky(p, c):
+    """Thin things high up (edges of awnings, cables) got the colour of the sky behind them, panes that of the sky in them: they get that of what is
+    next to them, or are left out."""
+    v = c.astype(np.int16)
+    sky = (p[:, 2] > 2.5) & ((v[:, 2] > v[:, 0] + 15) & (v[:, 2] > v[:, 1] + 2) & (v.sum(1) > 300) | (v.min(1) > 185) & (v[:, 2] >= v[:, 0]) | (v.min(1) > 235))
+    k = np.flatnonzero(~sky & (p[:, 2] > 2))
+    d, i = cKDTree(p[k]).query(p[sky], distance_upper_bound=0.5)
+    c, keep, near = c.copy(), ~sky, np.isfinite(d)
+    at = np.flatnonzero(sky)[near]
+    c[at], keep[at] = c[k[i[near]]], True
+    return c, keep
 
 
 def body(p, c, az, plan, heights):
@@ -354,11 +380,11 @@ def body(p, c, az, plan, heights):
     return {'rgb': [int(v) for v in np.median(c[k], 0)], 'parts': parts}
 
 
-def surroundings(p, c, plan, cfg, heights, eyes, out):
+def surroundings(p, c, plan, cfg, heights, eyes, out, work):
     """The building from outside, ground, trees, street furniture and other buildings around it: level 0. The map is flat, so heights are over
     the ground."""
     o, z = cfg['outdoor'], (-0.5, cfg['outdoor']['top_m'] + 0.5)
-    near = Zone(plan.outline.buffer(o['reach_m']), 0.25)
+    near = Zone(area_of(cfg, plan), 0.1)
     rooms = [(h - 0.4, Zone(plan.storey(l, 0.0))) for l, h in sorted(heights.items())]  # the outer wall with its windows belongs to the outside
 
     def outside(b):
@@ -370,13 +396,21 @@ def surroundings(p, c, plan, cfg, heights, eyes, out):
     ground = Ground(t[t[:, 2] < 2.5], 0.25, 3.0, 0.6)
     h = ground.under(q)
     k = np.abs(q[:, 2] - h) < 0.12
-    photo = surface_picture(0, q[k], qc[k], None, o['floor_px_m'], 0.5, out)
+    photo = surface_picture(0, q[k], qc[k], None, o['floor_px_m'], 0.5, out, work / 'ground.png')
     del q, qc, h
     t[:, 2] -= ground(t[:, 0], t[:, 1])
     k = (t[:, 2] > 0.1) & (t[:, 2] < o['top_m'])
+    if 'aerial' in cfg:  # the roof with its edge comes from the aerial photo
+        k &= (t[:, 2] < cfg['aerial']['roof']['wall_m'] - 0.3) | ~Zone(plan.outline.buffer(0.45))(t[:, 0], t[:, 1])
+    if 'area' in o:  # walls of other buildings, cut off by the edge of the area, would hang in the air: the map's own blocks stand there
+        others = plan.outlines[~plan.outlines.intersects(plan.outline.buffer(-2))].union_all().buffer(3.5).intersection(rectangle(*o['area']))
+        if not others.is_empty:
+            k &= (t[:, 2] < 0.3) | ~Zone(others)(t[:, 0], t[:, 1])
     t, tc = t[k], tc[k]
     k = solid(t, o['lod_m'][-1] * 0.7, 0.2, 1.5)
     log(f'surroundings: {(~k).mean():.1%} of the points left out: loose ones')
+    t, tc = t[k], tc[k]
+    tc, k = no_sky(t, tc)
     t, tc = t[k], tc[k]
     az, flat, leaf = facing(t, eyes[~Zone(plan.inside())(eyes[:, 0], eyes[:, 1])])  # walls face the way outside, not the scanner behind them
     tc = leaves(t, tc, leaf & (t[:, 2] > 0.6), (az == 0) & ~flat & (t[:, 2] > 1.5))
@@ -724,9 +758,11 @@ def main():
     if 'view' in done:
         ground = pickle.loads((work / 'ground.pkl').read_bytes())
     else:
-        levels['0'], g = surroundings(q, c, plan, cfg, heights, path, out)
+        levels['0'], g = surroundings(q, c, plan, cfg, heights, path, out, work)
         ground = {0: g}
         log(f'surroundings: {sum(t["bytes"] for t in levels["0"]["tiles"]) / 1e6:.1f} MB in {len(levels["0"]["tiles"])} tiles, ground picture {levels["0"]["floor"]["bytes"] / 1e6:.1f} MB')
+        if 'aerial' in cfg:
+            log('aerial photo:', aerial.build(cfg, plan, work, raw, out, levels['0']))
     public = {}
     for level, h in heights.items():
         zone, top = Zone(plan.public(level)), heights.get(level + 1, h + 4.0) - 0.25
