@@ -25,7 +25,7 @@ const check = (name, ok, detail = '') => results.push({ name, ok: !!ok, detail: 
 
 // ---------- files ----------
 const man = JSON.parse(readFileSync(manifest, 'utf8')), dir = join(ROOT, 'data/pointcloud', CODE);
-const files = Object.values(man.levels).flatMap((l) => [...l.tiles.map((t) => t.f), ...(l.floor ? [l.floor.f] : []), ...(l.aerial ? [l.aerial.f] : []), ...l.panos.flatMap((p) => [`${p.f}.webp`, `${p.f}.png`])]);
+const files = Object.values(man.levels).flatMap((l) => [...l.tiles.map((t) => t.f), ...(l.floor ? [l.floor.f] : []), ...(l.aerial ? [l.aerial.f] : []), ...(l.walls ?? []).map((w) => w.f), ...l.panos.flatMap((p) => [`${p.f}.webp`, `${p.f}.png`])]);
 const sizes = files.map((f) => (existsSync(join(dir, f)) ? statSync(join(dir, f)).size : -1));
 check('every file of the manifest exists', sizes.every((s) => s > 0), `${files.length} files, ${(sizes.reduce((a, b) => a + b, 0) / 1e6).toFixed(1)} MB`);
 const { aerial: air, roof } = man.levels[0] ?? {};
@@ -34,6 +34,9 @@ if (roof) {
   check('roof: triangles complete, inside the aerial photo, 2 to 16 m high', roof.i.length % 3 === 0 && roof.v.length % 6 === 0
     && roof.i.every((i) => { const [x, y, z, u, v] = at(i); return inside(x, y) && inside(u, v) && z > 2 && z < 16; }), `${roof.i.length / 3} triangles`);
 }
+const faces = Object.entries(man.levels).flatMap(([l, e]) => (e.walls ?? []).flatMap((p) => p.walls.map((w) => ({ l: Number(l), p, w }))));
+check('walls: upright rectangles with a part of their picture each', faces.length > 0 && faces.every(({ l, p, w: [ax, ay, bx, by, , , , , lo, hi, x0, y0, x1, y1] }) => Math.hypot(bx - ax, by - ay) > 0.05 && hi > lo
+  && (l === 0 || (lo === 0 && hi === man.cut_m)) && x0 >= 0 && y0 >= 0 && x1 > x0 && y1 > y0 && x1 <= p.w && y1 <= p.h && Math.abs((x1 - x0) / (y1 - y0) / (Math.hypot(bx - ax, by - ay) / (hi - lo)) - 1) < 0.2), `${faces.length} walls`);
 check('no file over 5 MB (public repo rule)', Math.max(...sizes) < 5e6, `largest ${(Math.max(...sizes) / 1e6).toFixed(2)} MB`);
 
 // ---------- browser ----------
@@ -111,6 +114,13 @@ try {
   await ready();
   const out = await ev(layer);
   check('photo view: the building from outside with its surroundings', out.level === 0 && out.points > 0 && !out.failed && !(await inside()), out);
+  await zoomTo(17); await ready();
+  const wide = await ev(layer);
+  await zoomTo(20.8); await ready();
+  const close = await ev(layer), { lod_m: gaps } = man.levels[0];
+  check('photo view: closer, finer points', close.finest === gaps.at(-1) && wide.finest > close.finest && !close.failed, [wide, close]);
+  await shot('photo_close');
+  await zoomTo(18.4); await ready();
   await shot('photo_outside');
   if (air) { // seen from above, the whole area of the aerial photo is covered: nothing of the base map shows through
     await ev(`void campusnav.map.jumpTo({ center: campusnav.scans.get('${CODE}').anchor, zoom: 18.3, pitch: 0, bearing: 0, padding: { left: 0, top: 0, right: 0, bottom: 0 } })`);
@@ -124,7 +134,7 @@ try {
       for (let i = 0; i < d.length; i += 4) if (d[i] > 225 && d[i + 1] > 225 && d[i + 2] > 215 && Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]) < 14) n++;
       return [w, h, n / (w * h)]; })()`);
     const { pictures } = await ev(layer);
-    check('photo view: aerial photo on the roof and wherever the scan has no ground', pictures === 2 && gap[2] < 0.02, { pictures, part: gap });
+    check('photo view: aerial photo on the roof and wherever the scan has no ground', pictures === 2 + man.levels[0].walls.length && gap[2] < 0.02, { pictures, part: gap });
     await shot('photo_above');
   }
   const cards = [];
@@ -160,6 +170,21 @@ try {
   check('back to 3D: the floors as before', await inside() && await ev(`!campusnav.map.getLayer('photo-${CODE}')`));
   await ev(`document.querySelector('[data-view="2d"]').click()`); await sleep(1200);
   check('back to 2D: flat, scan layer removed', await ev(`campusnav.map.getPitch() < 1 && !campusnav.map.getLayer('photo-${CODE}')`));
+  if (CODE === 'P') { // a corridor north of the teaching rooms, seen from the south: their walls stand before the route, but are see-through
+    await open('&scan=P&from=P1-45&to=P1-36');
+    await until('!!window.campusnav?.walk?.line'); await sleep(2500);
+    await ev(`document.querySelector('[data-view=photo]').click()`); await sleep(1000);
+    await enter();
+    const band = async (pitch) => {
+      await ev(`(() => { const s = campusnav.scans.get('P'); campusnav.map.jumpTo({ center: [s.anchor[0] + 6 / s.kx, s.anchor[1] + 10 / s.ky], zoom: 19.6, pitch: ${pitch}, bearing: 0 }); })()`); await sleep(900); await ready(); await sleep(500);
+      const png = (await send('Page.captureScreenshot')).data;
+      return ev(`(async () => { const im = await createImageBitmap(await (await fetch('data:image/png;base64,${png}')).blob()), c = new OffscreenCanvas(im.width, im.height), g = c.getContext('2d'); g.drawImage(im, 0, 0);
+        const d = g.getImageData(380, 0, im.width - 380, im.height).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > 190 && d[i + 1] < 60 && d[i + 2] > 90 && d[i + 2] < 190) n++; return n; })()`);
+    };
+    const [above, tilted] = [await band(0), await band(50)];
+    check('the route is seen through the walls that stand before it', above > 1000 && tilted > 0.35 * above, [above, tilted]);
+    await shot('photo_route');
+  }
   await size(390, 844, true);
   await open(`&scan=${CODE}&from=${FROM}&to=${TO}`);
   await until('!!window.campusnav?.walk?.line'); await sleep(3000);

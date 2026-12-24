@@ -51,6 +51,12 @@ class Plan:
         r = r[(r.level == level) & (r.category.isin(c['keep_categories']) | r.room_id.isin(c['keep_rooms'])) & ~r.room_id.isin(c['drop_rooms'])]
         return r.union_all().buffer(c['keep_buffer_m'] if buffer is None else buffer) if len(r) else None
 
+    def shown(self, level):
+        """{room id: polygon} of the rooms the photo view shows with walls and furniture: the public ones and config.yaml's view_rooms."""
+        c, r = self.cfg, self.rooms
+        r = r[(r.level == level) & ((r.category.isin(c['keep_categories']) | r.room_id.isin(c['keep_rooms'])) & ~r.room_id.isin(c['drop_rooms']) | r.room_id.isin(c['view_rooms']))]
+        return dict(zip(r.room_id, r.geometry))
+
     def inside(self, level=None, buffer=0.15):
         """The building without its open-air parts, one floor or all."""
         r = self.rooms[~self.rooms.category.isin(self.cfg['open_air_categories'])]

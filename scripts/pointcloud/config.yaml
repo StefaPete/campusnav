@@ -3,11 +3,12 @@ building: P
 raw_dir: gis/plans/P_scan            # scans, photos, trajectories: never published (gis/plans/ is gitignored)
 out_dir: data/pointcloud/P           # web files
 # points come from the first scan; photos (360 degree pictures with their places, as exported by Emesent Aura) from every scan that has them.
-# files: .laz as exported, or its parts from prepare.py (large scans); path: the scanner's trajectory
+# files: .laz as exported, or its parts from prepare.py (large scans); path: the scanner's trajectory; facade: its points help where the first scan
+# saw less of an outer wall
 date: Dec 2026                       # shown with the photos in the camera window
 scans:
   - {name: floors12, files: _prep/Maurice1_06_laz1_4_colourised_part*.laz, path: ML_P_06_2floors/Maurice1_06_traj.xyz}
-  - {name: floor1, files: _prep/Maurice1_05_laz1_4_colourised_part*.laz, photos: ML_P_05_1stFloor/frames}
+  - {name: floor1, files: _prep/Maurice1_05_laz1_4_colourised_part*.laz, photos: ML_P_05_1stFloor/frames, facade: true}
   - {name: small, files: ML_P_04_small/ML_P_small_04_colourised.laz, photos: ML_P_04_small/frames, passers: true}   # people stood outside: not in the first scan
 # finds people in the photos, so that they can be taken out: https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_m.onnx
 people_model: _work/yolox_m.onnx
@@ -30,16 +31,19 @@ keep_categories: [circulation, stair]
 keep_rooms: []                       # further room ids to publish, e.g. L2-P2-41
 # rooms to leave out although their category is kept: airlocks and access rooms of the toilets
 drop_rooms: [L1-P1-03, L1-P1-04, L1-P1-05, L1-P1-31, L1-P1-31A, L1-P1-32, L2-P2-31, L2-P2-56, L2-P2-57, L2-P2-58]
+# further rooms that the photo view shows with walls and furniture (not the camera window): teaching rooms, no offices, meeting or staff rooms
+view_rooms: [L1-P1-10, L1-P1-12, L1-P1-13, L1-P1-14, L1-P1-15, L2-P2-04, L2-P2-06, L2-P2-51, L2-P2-53, L2-P2-54]
 # names of people on door plates (names.py): a plate, at this height over the floor, keeps its room number (number_part: its share at the left end).
 # hide: other places that must not be readable (level, x, y in the app's local metres, height over the floor, radius)
 names: {height_m: [1.46, 1.59], number_part: 0.26, hide: []}
 open_air_categories: [external]      # rooms of the plan that belong to the surroundings
 keep_buffer_m: 0.32
 cut_m: 2.3                           # photo view: indoors nothing above this height over the floor (ceilings would hide the floor)
-# lod_m: spacing of the points per level of detail; floor_px_m: pixel size of the floor's / the ground's picture
-indoor: {tile_m: 16, lod_m: [0.09, 0.045, 0.022], floor_px_m: 0.02}
-outdoor: {tile_m: 32, lod_m: [0.32, 0.16, 0.08], floor_px_m: 0.04, reach_m: 45, top_m: 16,   # surroundings, up to reach_m from the building
-          area: [-60.2, -42.8, 62.0, 46.5]}   # and only in this area (x0, y0, x1, y1, the app's local metres), also the aerial photo
+# lod_m: spacing of the points per level of detail, tile_m: size of its files; floor_px_m, wall_px_m: pixel size of the pictures of floor and walls
+indoor: {lod_m: [0.12, 0.06, 0.03, 0.015], tile_m: [16, 16, 8, 8], floor_px_m: 0.02, wall_px_m: 0.015}
+outdoor: {lod_m: [0.32, 0.16, 0.08, 0.04], tile_m: [32, 32, 16, 8], floor_px_m: 0.04, wall_px_m: 0.02, reach_m: 45, top_m: 16,   # surroundings, up to reach_m from the building
+          area: [-60.2, -42.8, 62.0, 46.5],   # and only in this area (x0, y0, x1, y1, the app's local metres), also the aerial photo
+          leave_out: [[-61, -3, -54.5, 38]]}  # nothing lower than 2.2 m here: cars of which the scan has only a strip
 # aerial photo for the photo view (aerial.py): ground where the scan has none, and the roof. Straight down, north up; it is fitted to the scan.
 aerial:
   file: ML-P-roof.png

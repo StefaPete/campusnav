@@ -1626,16 +1626,18 @@ function showPhoto() {
     if (on && !layer) {
       const gap = campusesJson?.floor_gap_m ?? DEFAULT_FLOOR_GAP_M;
       const toLocal = ([lon, lat]) => [(lon - scan.anchor[0]) * scan.kx, (lat - scan.anchor[1]) * scan.ky];
-      scan.layer = photoLayer(scan, { id, budget: window.matchMedia('(pointer: coarse)').matches ? 1.2e6 : 4e6,
+      scan.layer = photoLayer(scan, { id, budget: window.matchMedia('(pointer: coarse)').matches ? 1.2e6 : 3.5e6,
         shown: () => { // the surroundings with the building from outside, or its floor
           const l = levelOf(code);
-          return l === undefined ? { level: 0, base: 0 } : map.getZoom() < INDOOR_SWITCH_ZOOM ? null : { level: l, base: Math.max(0, l - Math.min(...campusLevels())) * gap + SLAB_M };
+          return l === undefined ? { level: 0, base: 0 } : map.getZoom() < INDOOR_SWITCH_ZOOM ? null
+            : { level: l, base: Math.max(0, l - Math.min(...campusLevels())) * gap + SLAB_M, glass: !!state.result?.found }; // no wall hides the route
         },
         eye: () => { const c = map.getCenter(), el = map.getContainer(); return cameraOf({ center: [c.lng, c.lat], zoom: map.getZoom(), pitch: map.getPitch(),
           bearing: map.getBearing(), fov: map.getVerticalFieldOfView(), width: el.clientWidth, height: el.clientHeight }, toLocal).pos; } });
       map.addLayer(scan.layer, 'route-3d');
     } else if (!on && layer) map.removeLayer(id);
   }
+  if (map.getLayer('road-labels-c')) map.setLayerZoomRange('road-labels-c', 14, photoCodes().length ? 18 : 24); // close up, street names would lie on the photo
   const key = photoOutside().join(), credit = photoOutside().map((c) => scans.get(c).levels[0].aerial?.credit).find(Boolean);
   photoCredit.hidden = !credit;
   photoCredit.textContent = credit ?? '';

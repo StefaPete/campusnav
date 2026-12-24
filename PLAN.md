@@ -1913,7 +1913,7 @@ coordinates; that does not matter.
 - `locate.py`: finds the scan's place on the app's plan from its walls (floor heights, main direction, correlation, point to line). The plan of P
   Building is 0.5 % too long east-west and its cross walls are turned by 0.9 degrees against reality (all three scans agree); the scan is stretched
   the same way, so that rooms, routes and pictures coincide. Median distance to the plan's walls 3 - 4 cm.
-- `build_cloud.py` (config.yaml beside it) -> `data/pointcloud/<code>/`: per floor, public rooms only: point tiles in three levels of detail (9 /
+- `build_cloud.py` (config.yaml beside it) -> `data/pointcloud/<code>/` (points and walls of the photo view since Round 17: see there): per floor, public rooms only: point tiles in three levels of detail (9 /
   4.5 / 2.2 cm), without loose points seen through glass or from far away; level 0: the building from outside and its surroundings up to 45 m away
   (32 / 16 / 8 cm, ground picture 4 cm), heights over the ground because the map is flat, leaves cleaned of the sky's colour; behind the scanned
   facade, which has gaps and no roof, a plain body: the floors' outlines, as high and in the colour the scan measured. Points and photo are cut
@@ -1974,3 +1974,33 @@ the attached screenshot").
 
 Open: level 2 has no photos yet (its pictures are drawn from the points until the photos of the two-floor scan are exported), stairs (pictures only on
 level floor).
+
+## Round 17 (2026-12-24): the photo view in detail
+
+Request (Stefan): outside the points are too coarse and too big; inside more resolution or a schematic form, and the small things (chairs, tables,
+bins) back.
+
+- **Walls and facade are pictures now, not points** (`scripts/pointcloud/surfaces.py`): every edge of the plan moves to where the scan has the wall
+  (corners follow), and the points on it become a picture (indoors 1.5 cm per pixel up to 2.3 m, outside 2 cm), all of a level on one sheet with
+  transparent openings: sharp at any zoom, 0.9 MB for the whole building. Small gaps are closed; panes and dark screens, which send no echo, become dark
+  glass; open doors stay open. The scanner lit the same wall differently at every step: bare corridor walls get one colour (told from doors, boards and
+  posters by depth and colour), rooms only an even light, the brick outside its usual colour. Outside, each wall is taken from the scan that saw more
+  of it (config `scans: facade`). Walls are drawn only from the side they face, with a light top as thick as a wall.
+- **Furniture and small things** (`things.py`): what the scan has in front of the walls and over the floor, at its full 1.5 cm. Each point moves onto
+  the plane of its neighbours (the scan scatters by 1 - 2 cm), colours are evened out; thin veils (glass, reflections), scraps and what hangs from the
+  ceiling go; what hangs on a wall is drawn only together with it. Therefore the photo view now also shows the teaching rooms (config `view_rooms`);
+  offices, meeting and staff rooms and toilets stay bare floor, and the camera window stays with corridors and stairs.
+- **Finer points everywhere** (`tiles.py`): a pyramid of four levels that each stand alone (indoors 12 / 6 / 3 / 1.5 cm, outside 32 / 16 / 8 / 4 cm;
+  before: 9 / 4.5 / 2.2 and 32 / 16 / 8 cm, added up). A point is the mean of its little cube, so there is no grain. 2.6 - 3.2 bytes per point (before 6.6),
+  25 M points in 77 MB; all files of P Building: 137 MB (before 117).
+  `js/cloud.js` takes at each place the level whose points lie about a pixel apart on the screen, the nearest places first, at most 3.5 M points (phones
+  1.2 M), shows coarser or finer tiles until the right ones are there, and frees what has not been drawn for long. Plants are drawn as small
+  leaves when close.
+- **A route is never hidden:** while one is shown, the walls of the scanned floor are see-through. Street names, which lay on the photographed road,
+  are off in the photo view from zoom 18 on.
+- Outside: glaring, black and violet points in plants and trunks take the colour around them; cars of which the scan has only a strip are left out
+  (config `outdoor.leave_out`).
+
+Acceptance: `node tests/scan_check.mjs` passes (new: walls, finer points when closer, the route seen through the walls that stand before it); node tests
+(tile format, choice of tiles); ui_check; no web file over 5 MB; every picture and room looked at. All met. Published with Stefan's
+OK (2026-12-24), with the interiors of the ten teaching rooms in `view_rooms`.

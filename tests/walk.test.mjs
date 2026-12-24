@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { cameraAt, floorEnd, nearestAlong, nextScanned, panosFor, pointAt, poseAt, sees, shownAt, stepAt, stepStarts, walkLine } from '../js/walk.js';
-import { STRIDE, joinGround, unpackTile, wantedTiles } from '../js/cloud.js';
+import { STRIDE, drawnTiles, joinGround, linkTiles, unpackTile, wantedTiles } from '../js/cloud.js';
 
 // 10 m east, 10 m north on L1, stairs (no distance), 10 m back south on L2
 const P = (x, y, d, level, seg = 'indoor') => ({ x, y, lon: x, lat: y, d, level, seg });
@@ -98,13 +98,37 @@ test('unpackTile: reads what the pipeline writes', () => {
   assert.equal(buf.byteLength, f.n * STRIDE);
   f.points.forEach((p, i) => assert.deepEqual([...q.slice(i * 6, i * 6 + 3), ...c.slice(i * STRIDE + 8, i * STRIDE + 12)], p));
 });
-test('wantedTiles: coarse first, fine only when its points would show, near the middle first, within the point budget', () => {
-  const tile = (x, lod) => ({ f: `${lod}_${x}`, x, y: 0, lod, n: 100 });
-  const floor = { tile_m: 16, lod_m: [0.09, 0.045, 0.022], tiles: [0, 1, 2].flatMap((lod) => [64, 0, 16].map((x) => tile(x, lod))) };
-  const get = (ppm, budget) => wantedTiles(floor, { ppm, at: [8, 8], budget }).map((t) => t.f);
-  assert.deepEqual(get(5, 1e9), ['0_0', '0_16', '0_64']);
-  assert.deepEqual(get(12, 1e9), ['0_0', '0_16', '0_64', '1_0', '1_16', '1_64']);
-  assert.deepEqual(get(40, 1e9).slice(6), ['2_0', '2_16']); // the finest only within 45 m of the middle
-  assert.deepEqual(get(12, 400), ['0_0', '0_16', '0_64', '1_0']);
-  assert.equal(get(12, 100).length, 3); // the coarsest level always
+// a floor of 32 x 16 m: two coarse tiles, each with two finer ones of the same size or half as large
+const PYRAMID = () => {
+  const tile = (lod, x, y, n) => ({ f: `${lod}_${x}_${y}`, lod, x, y, n });
+  return { lod_m: [0.12, 0.06, 0.03], tile_m: [16, 16, 8], tiles: [tile(0, -16, 0, 10), tile(0, 0, 0, 10), tile(1, -16, 0, 40), tile(1, 0, 0, 40),
+    ...[-16, -8, 0, 8].flatMap((x) => [0, 8].map((y) => tile(2, x, y, 40)))] };
+};
+const names = (tiles) => tiles.map((t) => t.f).sort().join(' ');
+test('linkTiles: every tile knows the finer ones in its place', () => {
+  const first = linkTiles(PYRAMID());
+  assert.equal(names(first), '0_-16_0 0_0_0');
+  assert.equal(names(first[0].finer), '1_-16_0');
+  assert.equal(names(first[0].finer[0].finer), '2_-16_0 2_-16_8 2_-8_0 2_-8_8');
+  assert.equal(first[1].finer[0].finer[0].up.f, '1_0_0');
+});
+test('wantedTiles: everywhere points at most a gap apart on the screen, near ones first, nothing out of view, within the budget', () => {
+  const p = PYRAMID(), first = linkTiles(p), get = (ppm, budget = 1e9) => wantedTiles(first, p.lod_m, { ppm, gap: 1, budget });
+  assert.equal(names(get(() => 5)), '0_-16_0 0_0_0');
+  assert.equal(names(get(() => 12)), '1_-16_0 1_0_0');
+  assert.equal(names(get(() => 100)), '2_-16_0 2_-16_8 2_-8_0 2_-8_8 2_0_0 2_0_8 2_8_0 2_8_8'); // there is nothing finer
+  const near = get((t) => (t.x < 0 ? 40 : 6)); // the left half is near the viewer
+  assert.equal(names(near), '0_0_0 2_-16_0 2_-16_8 2_-8_0 2_-8_8');
+  assert.equal(near.at(-1).f, '0_0_0');
+  assert.equal(names(get((t) => (t.x < 0 ? 40 : 0))), '2_-16_0 2_-16_8 2_-8_0 2_-8_8');
+  assert.equal(names(get((t) => (t.x < 0 ? 40 : 30), 210)), '1_0_0 2_-16_0 2_-16_8 2_-8_0 2_-8_8'); // finer where it is needed most
+});
+test('drawnTiles: missing tiles are stood in for by finer or coarser ones, never two for one place', () => {
+  const p = PYRAMID(), first = linkTiles(p), at = Object.fromEntries(p.tiles.map((t) => [t.f, t])), draw = (want, there) => names(drawnTiles(want.map((f) => at[f]), (t) => there.includes(t.f)));
+  assert.equal(first.length, 2);
+  const fine = ['2_-16_0', '2_-16_8', '2_-8_0', '2_-8_8'];
+  assert.equal(draw(['1_-16_0', '1_0_0'], ['0_-16_0', '0_0_0', '1_0_0']), '0_-16_0 1_0_0');
+  assert.equal(draw(['1_-16_0'], ['0_-16_0', ...fine]), fine.join(' '));
+  assert.equal(draw(fine, ['0_-16_0', ...fine.slice(1)]), '0_-16_0'); // one is missing: the coarse one for all of them
+  assert.equal(draw(fine, []), '');
 });
