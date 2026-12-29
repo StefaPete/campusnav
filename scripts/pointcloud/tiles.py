@@ -4,6 +4,8 @@ import gzip
 
 import numpy as np
 
+from splats import columns
+
 PARTS = 6  # positions are stored in sixths of the level's spacing
 LEAF = 33  # mark of a point: 0 seen from all sides, 1..32 upright surface facing there (clockwise from north), 33 leaves
 
@@ -41,24 +43,25 @@ def zigzag(v):
     return ((v << 1) ^ (v >> 31)).astype(np.uint32)
 
 
-def pack(q, rgb, mark):
+def pack(q, rgb, mark, more=()):
     """q: whole numbers >= 0. Columns, each value as its difference to the point before: x, y, z as low and high bytes, green, red - green,
-    blue - green (6 bit), then the marks; gzip."""
+    blue - green (6 bit), then the marks and more columns as they are; gzip."""
     o = np.argsort(morton(*q.T), kind='stable')
     cols = [b for v in q[o].T for z in (zigzag(v),) for b in ((z & 255).astype(np.uint8), (z >> 8).astype(np.uint8))]
     r, g, b = (rgb[o] >> 2).astype(np.int32).T
     cols += [zigzag(v).astype(np.uint8) for v in (g, r - g, b - g)]
-    return gzip.compress(np.concatenate([*cols, mark[o]]).tobytes(), 9, mtime=0)
+    return gzip.compress(np.concatenate([*cols, mark[o], *(v[o] for v in more)]).tobytes(), 9, mtime=0)
 
 
-def write(level, p, c, mark, z0, cfg, out):
+def write(level, p, c, mark, z0, cfg, out, splats=False):
     """p: points at the finest spacing, z0: their lowest height. cfg lod_m: spacing per level, coarse first; tile_m: size of its tiles, equal or half
-    from level to level. Returns the level's part of the manifest."""
+    from level to level. splats: see splats.py. Returns the level's part of the manifest."""
     tiles, w = [], None
     for l in range(len(cfg['lod_m']) - 1, -1, -1):
         gap, t = cfg['lod_m'][l], cfg['tile_m'][l]
         if l < len(cfg['lod_m']) - 1:
             p, c, mark, w = cubes(p, c, mark, gap, w)
+        more = columns(p, gap) if splats else []
         ij = np.floor(p[:, :2] / t).astype(np.int32)
         o = np.lexsort((ij[:, 1], ij[:, 0]))
         cut = np.flatnonzero(np.r_[True, (np.diff(ij[o], axis=0) != 0).any(1), True])
@@ -66,7 +69,7 @@ def write(level, p, c, mark, z0, cfg, out):
             k = o[a:b]
             i, j = ij[k[0]]
             q = np.clip(np.round((p[k] - np.float64([i * t, j * t, z0])) * PARTS / gap), 0, 65535).astype(np.int64)
-            data, f = pack(q, c[k], mark[k]), f'L{level}_{l}_{i}_{j}.bin'
+            data, f = pack(q, c[k], mark[k], [v[k] for v in more]), f'L{level}_{l}_{i}_{j}.bin'
             (out / f).write_bytes(data)
             tiles.append({'f': f, 'lod': l, 'x': int(i * t), 'y': int(j * t), 'z': round(float(p[k, 2].max()), 2), 'n': len(k), 'bytes': len(data)})
-    return {'z0': z0, 'parts': PARTS, 'lod_m': cfg['lod_m'], 'tile_m': cfg['tile_m'], 'tiles': tiles[::-1]}
+    return {'z0': z0, 'parts': PARTS, 'lod_m': cfg['lod_m'], 'tile_m': cfg['tile_m'], 'tiles': tiles[::-1], **({'splats': True} if splats else {})}

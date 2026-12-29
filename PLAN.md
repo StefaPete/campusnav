@@ -2004,3 +2004,29 @@ bins) back.
 Acceptance: `node tests/scan_check.mjs` passes (new: walls, finer points when closer, the route seen through the walls that stand before it); node tests
 (tile format, choice of tiles); ui_check; no web file over 5 MB; every picture and room looked at. All met. Published with Stefan's
 OK (2026-12-24), with the interiors of the ten teaching rooms in `view_rooms`.
+
+## Round 18 (2026-12-29): splats and sharper pictures
+
+Request (Stefan): research and design a better photo view with Gaussian splatting; then: start with the present photos (furniture in the photo view,
+corridors in the camera window); no drone, trees and roof stay; next building to scan: Bonython Jubilee (BJ, City East).
+
+- **Furniture as splats** (`scripts/pointcloud/splats.py`, `js/splats.js`): every point of the finest level (now 2 cm, before 1.5) and of the coarser ones
+  becomes a small soft disc that lies in the surface of its neighbours, as large as the gap to them. Place, size and direction come from the laser
+  points alone; nothing is trained. Four more bytes per point in the tile files (`tiles.py`, manifest `splats`). The browser lays them over each other
+  from far to near; a worker sorts them (about 30 ms per million). Closed surfaces and smooth edges with fewer elements: at most 1.5 M at a time (phones
+  0.5 M). Outside stays with points.
+- **Place and direction of the 360 degree pictures** (`sharpen.py`): each picture is laid on the walls it shows; what is off is solved for as one small
+  turn and shift per picture (0.4 degrees and 4 cm in the median, up to 1.2 degrees and 16 cm), its lenses' own errors piece by piece per wall.
+- **Walls, facade, floors and paving from those pictures** (`sharpen.py`, config `fine`): 1 cm per pixel indoors, 1.25 cm outside, floors 1.25 / 2.5 cm.
+  The fine detail comes from the picture that sees a place best, the slow colours stay those of the points, the bare wall keeps its one colour (no
+  lamps, no shadows). Bricks, paving stones, signs, posters and doors can be made out; doors that stood open in the scan are closed if a picture shows
+  them so. Only the published pictures are used, in which people, names and private rooms are already taken out. Walls without a picture near them
+  (teaching rooms, level 2, some upper walls) stay as they were.
+- **Camera window:** the pictures themselves are unchanged; the manifest now holds each one's correction and tone (`c`, `g`), which `js/walkview.js` applies.
+- **Not done, with reasons:** trained splats. In the camera window they were tested at five places whose own picture was held back (20 views): today's
+  window 19.5 dB, trained splats alone 18.5 dB, the corrected window 20.7 dB; trained splats in its gaps changed nothing (-0.1 dB). From above, trained
+  splats look worse than the laser points (no camera ever looked from there). Finer depth pictures (+0.1 dB for 3 MB more) were left out as well.
+
+Acceptance: node tests (new: tile format of splats); `node tests/scan_check.mjs P`; ui_check; no web file over 5 MB; every new wall and floor picture looked
+at (people, names, private rooms). Design and field guide for further buildings: Claude Docs "Round 18: Gaussian splats for the photo view" and
+"Field guide: scanning a building for AU Campus Navi".

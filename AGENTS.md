@@ -16,7 +16,8 @@
 - PLAN.md acceptance criteria are the definition of done. No extra features
   (no exploded-floor view, no indoor positioning, no booking data).
 - Round 16 (PLAN.md): laser scans of buildings: a photo view of the 3D floor and a camera window on
-  a route (GPS or slider moves it along the route; still no indoor positioning).
+  a route (GPS or slider moves it along the route; still no indoor positioning). Round 18: furniture as
+  splats shaped by the laser points (not trained), walls and floors sharpened from the 360 degree pictures.
 
 ## Working directory
 - Root: the repo root. Work inside it only.

@@ -1,5 +1,7 @@
 """Walls and facade as pictures (Round 17). Every wall of the plan is moved to where the scan found it and gets a picture made from its points: sharp
 at any zoom, and a fraction of the points' size. What stands in front of a wall stays as points."""
+import pickle
+
 import cv2
 import numpy as np
 from PIL import Image
@@ -156,8 +158,9 @@ class Walls:
         front = d[m] > out[at] - 0.025
         many = np.bincount(at[front], minlength=w * h)
         im = np.stack([np.bincount(at[front], v, minlength=w * h) for v in cloud.c[k[m][front]].T], 1) / np.maximum(1, many)[:, None]
-        im, alpha = self.picture(im.reshape(h, w, 3).astype(np.uint8), many.reshape(h, w) > 0, out.reshape(h, w), room)
-        self.faces.append({'a': a, 'b': b, 'back': (back_a, back_b), 'z': (self.z0, self.z0 + self.top), 'im': im, 'alpha': alpha})
+        im, alpha, deep, known, bare = self.picture(im.reshape(h, w, 3).astype(np.uint8), many.reshape(h, w) > 0, out.reshape(h, w), room)
+        self.faces.append({'a': a, 'b': b, 'back': (back_a, back_b), 'z': (self.z0, self.z0 + self.top), 'im': im, 'alpha': alpha,
+                           'deep': deep, 'known': known, 'bare': bare, 'room': room})  # for sharpen.py
 
     # ---------- from points to a picture ----------
     def picture(self, im, has, out, gently):
@@ -170,11 +173,11 @@ class Walls:
         dist, (j, i) = ndimage.distance_transform_edt(~has, return_indices=True)
         ok = (dist * px < self.near) & (cv2.blur(has.astype(np.float32), (int(0.12 / px) | 1,) * 2) > (0.08 if self.outside else 0.2))
         ok = opened(closed(ok, 0.06 / px), 0.06 / px) > 0
-        im = cv2.bilateralFilter(cv2.medianBlur(im[j, i], 3), 7, 28, 2.2)
+        im, deep = cv2.bilateralFilter(cv2.medianBlur(im[j, i], 3), 7, 28, 2.2), ndimage.median_filter(out[j, i], 9).astype(np.float32)
         if self.outside:  # what is seen behind panes: only its rough colours
             behind = blur(closed(has & (out < -0.12), 0.1 / px), 1.5)[..., None]
             im = no_purple(im * (1 - behind) + cv2.medianBlur(im, 9) * behind)
-        full = np.where(ok[..., None], im, self.around(im, ok))
+        full, bare = np.where(ok[..., None], im, self.around(im, ok)), np.zeros((h, w), bool)
         alpha, lab = np.full((h, w), 255, np.uint8), ndimage.label(~ok)[0]
         for q, s in enumerate(ndimage.find_objects(lab), 1):
             k = lab[s] == q
@@ -193,8 +196,8 @@ class Walls:
             else:
                 full[s] = np.where(k[..., None], shade, full[s])
         if not self.outside:
-            full = self.even(full.astype(np.float32), ok, has, out, gently)
-        return np.clip(full, 0, 255).astype(np.uint8), alpha
+            full, bare = self.even(full.astype(np.float32), ok, has, out, gently)
+        return np.clip(full, 0, 255).astype(np.uint8), alpha, deep, ok, bare
 
     def around(self, im, ok):
         """The colours around, soft, where nothing is known."""
@@ -210,7 +213,8 @@ class Walls:
 
     def even(self, im, ok, has, out, gently):
         """At every step the scanner lit a wall differently. The bare wall, told from doors, boards and panes by its depth and colour, gets one colour
-        with a trace of its own structure; gently: only its slow changes of light are taken out, so that white boards on white walls stay."""
+        with a trace of its own structure; gently: only its slow changes of light are taken out, so that white boards on white walls stay.
+        Also returns where that was."""
         px, h = self.px, len(im)
         lab = cv2.cvtColor((im / 255).astype(np.float32), cv2.COLOR_RGB2LAB)
         light, a, b = cv2.split(lab)
@@ -223,15 +227,16 @@ class Walls:
             wall &= np.abs(deep - own) < near
         level = (np.abs(deep - own) < (0.03 if gently else 0.0085)) & (rough < 0.016)
         bare = ok & level & (np.hypot(a, b) < 16) & (light > 50)
+        big = np.zeros(ok.shape, bool)
         if bare.mean() < 0.08:
-            return im
+            return im, big
         a0, b0 = np.median(a[bare]), np.median(b[bare])
         off = np.hypot(a - a0, b - b0)
         big = opened(level & (off < np.where(light > 88, 14, 9)) & (light > np.where(z < 0.14, 50, 27)), 0.1 / px)
         part, n = ndimage.label(big)
         big = (np.bincount(part.ravel(), minlength=n + 1)[part] * px * px > 0.3) & (part > 0)
         if big.mean() < 0.05:
-            return im
+            return im, big
         things = opened((off > 24) & (light > 25) & ~(level & (off < 30) & (light < 55)), 0.045 / px) > 0
         part, _ = ndimage.label(opened((off > 12) & (light > 25) & (z > 0.14), 0.045 / px))
         for q, box in enumerate(ndimage.find_objects(part), 1):  # boards and posters are rectangles, also where they are pale
@@ -241,7 +246,7 @@ class Walls:
         things = cv2.dilate((things | (light < 30) & (z < 0.14)).astype(np.uint8), square(0.03 / px)) > 0
         big = (closed(big, 0.11 / px) > 0) & ~things
         if big.mean() < 0.03:
-            return im
+            return im, big
         soft = blur(big, 1.3)[..., None]
         top = float(np.clip(np.percentile(light[big], 75), 80, 90)) * (1 - 0.09 * np.exp(-z / 0.22))
         w = big.astype(np.float32)
@@ -250,7 +255,7 @@ class Walls:
         else:
             new = np.dstack([top + 0.4 * np.clip(light - mean(light, w, 0.12), -6, 6), np.full(ok.shape, a0 * 0.7), np.full(ok.shape, b0 * 0.7)])
         new[..., 0] = np.clip(new[..., 0], 0, 99)
-        return im * (1 - soft) + cv2.cvtColor(new.astype(np.float32), cv2.COLOR_LAB2RGB) * 255 * soft
+        return im * (1 - soft) + cv2.cvtColor(new.astype(np.float32), cv2.COLOR_LAB2RGB) * 255 * soft, big
 
     def one_brick(self, part=0.65):
         """Outside every wall was seen in its own light: the brick of all of them comes closer to its usual colour."""
@@ -265,9 +270,12 @@ class Walls:
             f['im'] = np.clip(cv2.cvtColor(l, cv2.COLOR_LAB2RGB) * 255, 0, 255).astype(np.uint8)
 
     # ---------- files ----------
-    def write(self, name, out, quality=82):
+    def write(self, name, out, keep=None, quality=82):
         """All pictures on pages of at most 4096 x 4096 pixels. Returns per page its file and the walls on it: x, y, x, y of its foot (what looks at
-        it is on the left), the same THICK behind it, lower and upper height, place on the page in pixels (left, top, right, bottom)."""
+        it is on the left), the same THICK behind it, lower and upper height, place on the page in pixels (left, top, right, bottom). keep: folder for the
+        faces as they are, for sharpen.py."""
+        if keep:
+            (keep / f'{name}.pkl').write_bytes(pickle.dumps(self.faces))
         pages, x, y, row = [[]], 0, 0, max((f['im'].shape[0] for f in self.faces), default=0) + 4
         for f in sorted(self.faces, key=lambda f: -f['im'].shape[1]):
             h, w = f['alpha'].shape

@@ -6,7 +6,7 @@ import { mul, program } from './cloud.js';
 import { apart, cameraAt, panosFor, pointAt } from './walk.js';
 
 const VS = `#version 300 es
-uniform mat4 u_m; uniform vec3 u_at; uniform sampler2D u_d; uniform vec4 u_g; uniform float u_cut; // u_g: columns, rows, max elevation (rad), log depth range
+uniform mat4 u_m; uniform vec3 u_at, u_off; uniform mat3 u_turn; uniform sampler2D u_d; uniform vec4 u_g; uniform float u_cut; // u_g: columns, rows, max elevation (rad), log depth range
 in vec2 a_i; out vec2 v_t; out float v_cut;
 float inv(ivec2 i) { i.x = (i.x + int(u_g.x)) % int(u_g.x); i.y = clamp(i.y, 0, int(u_g.y) - 1); return exp(-texelFetch(u_d, i, 0).r * u_g.w) / 0.3; }
 void main() {
@@ -18,11 +18,15 @@ void main() {
   if (v_cut > 0.5 && u_cut < 0.5) q = min(q, min(min(a, b), min(c, d))); // not cut out: the edge goes with what is behind, it does not smear
   v_t = vec2((a_i.x + 0.5) / u_g.x, (a_i.y + 0.5) / u_g.y);
   float az = v_t.x * 6.2831853, el = u_g.z * (1.0 - 2.0 * v_t.y);
-  gl_Position = u_m * vec4(u_at + vec3(sin(az) * cos(el), cos(az) * cos(el), sin(el)) / q, 1.0);
+  vec3 p = vec3(sin(az) * cos(el), cos(az) * cos(el), sin(el)) / q;
+  gl_Position = u_m * vec4(u_at + p, 1.0);
+  p = u_turn * (p - u_off); // the picture was taken a little beside the place that its distances are from, and is a little turned
+  float to = atan(p.x, p.y) / 6.2831853 - v_t.x;
+  v_t = vec2(v_t.x + to - floor(to + 0.5), 0.5 - asin(p.z / length(p)) / (2.0 * u_g.z));
 }`;
 const FS = `#version 300 es
-precision mediump float; uniform sampler2D u_s; uniform float u_a; uniform highp float u_cut; in vec2 v_t; in float v_cut; out vec4 o;
-void main() { if (v_cut * u_cut > 0.35) discard; o = vec4(texture(u_s, v_t).rgb, u_a); }`;
+precision mediump float; uniform sampler2D u_s; uniform float u_a; uniform vec3 u_tone; uniform highp float u_cut; in vec2 v_t; in float v_cut; out vec4 o;
+void main() { if (v_cut * u_cut > 0.35) discard; o = vec4(texture(u_s, v_t).rgb * u_tone, u_a); }`;
 const PATH_VS = `#version 300 es
 uniform mat4 u_v, u_p; in vec4 a_q; out vec2 v_q;
 void main() { v_q = a_q.zw; vec4 e = u_v * vec4(a_q.xy, 0.03, 1.0); gl_Position = u_p * vec4(e.xyz * 0.9, 1.0); }`; // same place on screen, a little nearer
@@ -171,7 +175,11 @@ export function createWalkView(canvas, scan, { onState = () => {}, onLabel = () 
       const c = cache.get(b.p.f), g = gridFor(c.w, c.h);
       gl.useProgram(mesh.p);
       gl.uniformMatrix4fv(mesh.u.u_m, false, m);
-      gl.uniform3f(mesh.u.u_at, b.p.x, b.p.y, b.p.z);
+      const [rx, ry, rz, x, y, z, floor] = b.p.c ?? [0, 0, 0, 0, 0, 0, 0]; // measured on the walls (scripts/pointcloud/sharpen.py): turn (deg), shift (cm), height of the floor there (cm)
+      gl.uniform3f(mesh.u.u_at, b.p.x, b.p.y, b.p.z + floor / 100);
+      gl.uniform3f(mesh.u.u_off, x / 100, y / 100, z / 100);
+      gl.uniformMatrix3fv(mesh.u.u_turn, false, [1, -rz * RAD, ry * RAD, rz * RAD, 1, -rx * RAD, -ry * RAD, rx * RAD, 1]); // back into the picture (small angles)
+      gl.uniform3fv(mesh.u.u_tone, b.p.g ?? [1, 1, 1]);
       gl.uniform4f(mesh.u.u_g, g.w, g.h, up, logR);
       gl.uniform1f(mesh.u.u_a, alpha); gl.uniform1f(mesh.u.u_cut, cut ? 1 : 0);
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, c.td); gl.uniform1i(mesh.u.u_d, 1);

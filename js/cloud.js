@@ -1,8 +1,11 @@
 // Rounds 16 and 17: 3D photo view. A building as its coloured laser scan, a MapLibre custom layer without any library.
 // Data: data/pointcloud/<code>/manifest.json (scripts/pointcloud/build_cloud.py). Per floor: pictures of the floor and of the walls, and what stands in
 // the rooms as points; level 0: the building from outside with its surroundings (facade, ground, trees), an aerial photo under it and on the roof.
-// The points are a pyramid of tiles: every level stands alone, and the view takes at each place the one whose points lie about a pixel apart.
+// Indoors the points are drawn as splats (Round 18, js/splats.js), outdoors as dots. They are a pyramid of tiles: every level stands alone, and the view
+// takes at each place the one whose points lie about a pixel apart.
 // Walls, and points that belong to them, are drawn only from the side they face, so near walls never hide what is behind them.
+
+import { splatPool, unpackSplats } from './splats.js';
 
 export async function loadScan(code, base) {
   const dir = new URL(`pointcloud/${code}/`, base).href;
@@ -31,16 +34,16 @@ export function unpackTile(u8, n) {
   }
   return buf;
 }
-export async function fetchTile(url, n) {
+export async function fetchTile(url, n, unpack = unpackTile) {
   const r = await fetch(url);
   if (!r.ok) throw new Error(`${url}: ${r.status}`);
   const s = r.body.pipeThrough(new DecompressionStream('gzip'));
-  return unpackTile(new Uint8Array(await new Response(s).arrayBuffer()), n);
+  return unpack(new Uint8Array(await new Response(s).arrayBuffer()), n);
 }
 
 // a coarse tile knows the finer ones in its place (tiles are as large as those of the level before, or half as large); returns the coarsest
-export function linkTiles({ tiles, tile_m: size }) {
-  const at = new Map(tiles.map((t) => [`${t.lod}_${t.x}_${t.y}`, Object.assign(t, { finer: [] })])), first = [];
+export function linkTiles({ tiles, tile_m: size }, level) {
+  const at = new Map(tiles.map((t) => [`${t.lod}_${t.x}_${t.y}`, Object.assign(t, { finer: [], level })])), first = [];
   for (const t of tiles) {
     const s = size[t.lod - 1];
     t.up = at.get(`${t.lod - 1}_${Math.floor(t.x / s) * s}_${Math.floor(t.y / s) * s}`);
@@ -157,16 +160,17 @@ const roofMesh = ({ v, i }, { x0, y0, x1, y1 }) => ({ i, v: Array.from({ length:
   .flatMap(([x, y, z, tx, ty, light]) => [x, y, z, (tx - x0) / (x1 - x0), (y1 - ty) / (y1 - y0), light, 0, 0, 0]) });
 
 const DEG = Math.PI / 180, LOADS = 8, GAP = 1.4, SIZE = 1.4; // points are drawn at most about GAP px apart, SIZE times as large as their spacing
+const SOFT_GAP = 1.5, SOFT_SHARE = 0.43; // splats: twice as far apart look the same, and fewer of them are drawn at a time
 // scan: loadScan(); shown(): {level, base (m above ground), glass: walls are seen through} or null; eye(): viewer in the scan's local metres;
 // budget: most points at a time
 export function photoLayer(scan, { id, shown, eye, budget }) {
   const lat = scan.anchor[1], k = 1 / (360 * scan.kx); // local metre in map units (mercator 0..1), the same in x, y and height
   const ax = scan.anchor[0] / 360 + 0.5, ay = 0.5 - Math.log(Math.tan(Math.PI / 4 + (lat * DEG) / 2)) / (2 * Math.PI);
-  const tiles = new Map(), photos = new Map(), meshes = new Map(), first = {}, queue = [], ready = (t) => !!tiles.get(t.f)?.vao;
-  let map, gl, dots, floor, mesh, quad, sharp, busy = 0, failed = 0, points = 0, frame = 0, finest = Infinity;
+  const tiles = new Map(), photos = new Map(), meshes = new Map(), first = {}, queue = [], ready = (t) => { const e = tiles.get(t.f); return !!(e?.vao || e?.soft); };
+  let map, gl, dots, floor, mesh, quad, sharp, pool, busy = 0, failed = 0, points = 0, frame = 0, finest = Infinity;
   const layer = {
     id, type: 'custom', renderingMode: '3d',
-    stats: () => ({ level: shown()?.level ?? null, points, pictures: [...photos.values()].filter((p) => p.tex).length, loaded: [...tiles.values()].filter((t) => t.vao).length, waiting: queue.length + busy, failed,
+    stats: () => ({ level: shown()?.level ?? null, points, pictures: [...photos.values()].filter((p) => p.tex).length, loaded: [...tiles.values()].filter((t) => t.vao || t.soft).length, splats: pool?.count() ?? 0, waiting: queue.length + busy, failed,
       finest: finest === Infinity ? null : finest }),
     onAdd(m, g) {
       map = m; gl = g; sharp = gl.getExtension('EXT_texture_filter_anisotropic');
@@ -186,6 +190,7 @@ export function photoLayer(scan, { id, shown, eye, budget }) {
       for (const p of photos.values()) if (p.tex) gl.deleteTexture(p.tex);
       for (const { vao, buffers } of meshes.values()) { gl.deleteVertexArray(vao); buffers.forEach((b) => gl.deleteBuffer(b)); }
       for (const { p } of [dots, floor, mesh]) gl.deleteProgram(p);
+      pool?.destroy();
       photos.clear(); meshes.clear(); queue.length = 0;
     },
     render(g, args) {
@@ -197,7 +202,7 @@ export function photoLayer(scan, { id, shown, eye, budget }) {
       // clip w is the distance in px at the map's scale: px per metre at the centre x the centre's w
       const cx = c.lng / 360 + 0.5, cy = 0.5 - Math.log(Math.tan(Math.PI / 4 + (c.lat * DEG) / 2)) / (2 * Math.PI);
       const far = pxPerM * (main[3] * cx + main[7] * cy + main[15]);
-      const want = wantedTiles(first[f.level] ??= linkTiles(level), level.lod_m, { gap: GAP / Math.sqrt(Math.min(2, dpr)), budget,
+      const soft = level.splats, want = wantedTiles(first[f.level] ??= linkTiles(level, f.level), level.lod_m, { gap: (soft ? SOFT_GAP : GAP) / Math.sqrt(Math.min(2, dpr)), budget: soft ? budget * SOFT_SHARE : budget,
         ppm: (t) => { const s = level.tile_m[t.lod], w = boxDepth(m, t.x, t.y, t.x + s, t.y + s, t.z); return w && far / w; } });
       ask(want, f.level);
       gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.depthFunc(gl.LEQUAL); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE); gl.disable(gl.STENCIL_TEST);
@@ -212,9 +217,9 @@ export function photoLayer(scan, { id, shown, eye, budget }) {
       gl.depthMask(!!f.level); // nothing lies under the ground, and its two pictures lie in one plane
       for (const pic of [under, photos.get(level.floor?.f)]) if (pic?.tex) {
         use(floor, pic);
-        const soft = pic !== under && !!under?.tex;
-        gl.uniform1f(floor.u.u_soft, soft ? 1 : 0);
-        if (soft) { gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE); }
+        const fade = pic !== under && !!under?.tex;
+        gl.uniform1f(floor.u.u_soft, fade ? 1 : 0);
+        if (fade) { gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE); }
         gl.bindVertexArray(quad); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         gl.disable(gl.BLEND);
       }
@@ -228,13 +233,13 @@ export function photoLayer(scan, { id, shown, eye, budget }) {
       const walls = (level.walls ?? []).map((w) => [w.f, () => wallMesh(w, !!f.level)]);
       if (level.roof) surfaces([['aerial', () => roofMesh(level.roof, level.aerial)]], 1);
       if (!f.glass) surfaces(walls, 1);
-      use(dots);
-      gl.uniform1f(dots.u.u_px, far * dpr);
       const now = drawnTiles(want, ready);
       frame++;
-      for (const t of now) {
+      for (const t of now) tiles.get(t.f).used = frame;
+      if (soft) pool?.draw(m, [e[0], e[1], e[2] - f.base], [gl.drawingBufferWidth, gl.drawingBufferHeight], now.map((t) => t.f), f.level, lift / 2);
+      else { use(dots); gl.uniform1f(dots.u.u_px, far * dpr); }
+      for (const t of soft ? [] : now) {
         const gap = level.lod_m[t.lod], entry = tiles.get(t.f);
-        entry.used = frame;
         gl.uniform4f(dots.u.u_tile, t.x, t.y, gap / level.parts, level.z0);
         gl.uniform1f(dots.u.u_size, gap * SIZE);
         gl.bindVertexArray(entry.vao);
@@ -251,12 +256,12 @@ export function photoLayer(scan, { id, shown, eye, budget }) {
       tidy();
     },
   };
-  function drop(f) { const t = tiles.get(f); if (t.vao) { gl.deleteVertexArray(t.vao); gl.deleteBuffer(t.vbo); } tiles.delete(f); }
+  function drop(f) { const t = tiles.get(f); if (t.soft) pool.drop(f); if (t.vao) { gl.deleteVertexArray(t.vao); gl.deleteBuffer(t.vbo); } tiles.delete(f); }
   function tidy() { // memory: tiles not drawn for the longest time go
-    const there = [...tiles].filter(([, t]) => t.vao);
-    let held = there.reduce((s, [, t]) => s + t.n, 0);
+    const there = [...tiles].filter(([, t]) => t.vao || t.soft);
+    let held = there.reduce((s, [, t]) => s + t.n / (t.soft ? SOFT_SHARE : 1), 0);
     if (held < 2 * budget) return;
-    for (const [f, t] of there.sort((a, b) => a[1].used - b[1].used)) if (held > 1.6 * budget && t.used < frame && t.lod) { held -= t.n; drop(f); }
+    for (const [f, t] of there.sort((a, b) => a[1].used - b[1].used)) if (held > 1.6 * budget && t.used < frame && t.lod) { held -= t.n / (t.soft ? SOFT_SHARE : 1); drop(f); }
   }
   function ask(want, level) {
     const l = scan.levels[level];
@@ -267,11 +272,18 @@ export function photoLayer(scan, { id, shown, eye, budget }) {
   }
   function pump() {
     while (busy < LOADS && queue.length) {
-      const t = queue.shift(), entry = { n: t.n, lod: t.lod, used: frame };
+      const t = queue.shift(), entry = { n: t.n, lod: t.lod, used: frame }, level = scan.levels[t.level];
       tiles.set(t.f, entry);
       busy++;
-      fetchTile(scan.dir + t.f, t.n).then((buf) => {
+      fetchTile(scan.dir + t.f, t.n, level.splats ? unpackSplats : unpackTile).then((buf) => {
         if (tiles.get(t.f) !== entry) return;
+        if (level.splats) {
+          pool ??= splatPool(gl, 2.4 * budget * SOFT_SHARE, () => map.triggerRepaint());
+          const add = () => pool.add(t.f, buf, { x: t.x, y: t.y, z: level.z0, step: level.lod_m[t.lod] / level.parts });
+          const old = [...tiles].filter(([, o]) => o.soft && o.used < frame).sort((x, y) => y[1].used - x[1].used);
+          while (!(entry.soft = add()) && old.length) drop(old.pop()[0]); // full: what was not drawn for the longest time goes
+          return;
+        }
         entry.vao = gl.createVertexArray();
         entry.vbo = gl.createBuffer();
         gl.bindVertexArray(entry.vao);

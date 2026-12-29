@@ -303,7 +303,7 @@ python scripts\plans\indoor_web.py                       # app files of all list
 only; tier-2 rooms as generic blocks without id or name). The app merges every
 building's graph into the City West walking network through its entrances.
 
-## Laser scan of a building (Rounds 16 and 17)
+## Laser scan of a building (Rounds 16 to 18)
 
 Coloured SLAM or terrestrial scans (.laz) and the scanner's 360 degree photos go to `gis\plans\P_scan\` (never published). The scan needs no map
 coordinates: its place is found by fitting its walls to the app's floor plan. A second environment holds the packages:
@@ -321,7 +321,9 @@ node tests\scan_check.mjs P                                                  # c
 the picture sizes; the model that finds people in the photos is downloaded once (address in the config). `build_cloud.py` prints how well the scan fits,
 the floor heights and the sizes, and writes contact sheets of the camera window's pictures to `gis\plans\P_scan\_work\check\`: look at them, at the
 wall pictures (`data\pointcloud\P\L*_walls.webp`) and at every room in the photo view before publishing (people, number plates, screens, papers,
-private rooms). `--no-panos` builds only the photo view (8 minutes) and keeps the camera window's pictures.
+private rooms). `--no-panos` builds only the photo view (17 minutes) and keeps the camera window's pictures.
+The last step (`sharpen.py`) measures how far each 360 degree picture is off the scan and gives walls, facade, floors and paving the pictures' detail: the
+closer the pictures stand (every 0.5 m is good), the more of the building becomes sharp.
 An aerial photo of the building (straight down, north up, a screenshot will do) beside the scans gives the roof and the ground the scan did not
 see: name it in the config (`aerial`); it is fitted to the scan's ground by itself. Check that it may be published, and credit it in `index.html`.
 Try a scan in the app with `?scan=P`; it goes live with `"scans": ["P"]` in `data\campuses.json`.

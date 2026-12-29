@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { cameraAt, floorEnd, nearestAlong, nextScanned, panosFor, pointAt, poseAt, sees, shownAt, stepAt, stepStarts, walkLine } from '../js/walk.js';
 import { STRIDE, drawnTiles, joinGround, linkTiles, unpackTile, wantedTiles } from '../js/cloud.js';
+import { unpackSplats } from '../js/splats.js';
 
 // 10 m east, 10 m north on L1, stairs (no distance), 10 m back south on L2
 const P = (x, y, d, level, seg = 'indoor') => ({ x, y, lon: x, lat: y, d, level, seg });
@@ -97,6 +98,16 @@ test('unpackTile: reads what the pipeline writes', () => {
   const buf = unpackTile(new Uint8Array(gunzipSync(Buffer.from(f.gz, 'base64'))), f.n), q = new Uint16Array(buf), c = new Uint8Array(buf);
   assert.equal(buf.byteLength, f.n * STRIDE);
   f.points.forEach((p, i) => assert.deepEqual([...q.slice(i * 6, i * 6 + 3), ...c.slice(i * STRIDE + 8, i * STRIDE + 12)], p));
+});
+test('unpackSplats: reads what the pipeline writes, four numbers per splat, with room for the number of its tile', () => {
+  const f = JSON.parse(readFileSync(new URL('./fixtures/splat_tile.json', import.meta.url)));
+  const d = unpackSplats(new Uint8Array(gunzipSync(Buffer.from(f.gz, 'base64'))), f.n), low = (v, bits) => v & (2 ** bits - 1), full = (v) => (v << 2) | (v >> 4);
+  assert.equal(d.length, f.n * 4);
+  f.points.forEach(([x, y, z, r, g, b, mark, s, t, az, el], i) => {
+    const [a, b1, c, e] = d.slice(4 * i, 4 * i + 4);
+    assert.deepEqual([low(a, 16), a >>> 16, low(b1, 16), low(b1 >>> 16, 8), b1 >>> 24, low(c, 8), low(c >>> 8, 8), c >>> 16], [x, y, z, s, t, az, el, 0]);
+    assert.deepEqual([low(e, 8), low(e >>> 8, 8), low(e >>> 16, 8), e >>> 24], [full(r), full(g), full(b), mark]);
+  });
 });
 // a floor of 32 x 16 m: two coarse tiles, each with two finer ones of the same size or half as large
 const PYRAMID = () => {

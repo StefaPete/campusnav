@@ -32,6 +32,7 @@ from shapely.ops import unary_union
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python -I leaves the script's folder out
 import aerial
 import photos as ph
+import sharpen
 import tiles
 from common import ROOT, Plan, Zone, load_config, rot
 from floors import floor_picture, read_doors
@@ -195,7 +196,7 @@ def solid(p, voxel, cell, least, low=np.inf, share=0.3):
     return big[lab.ravel()[at]]
 
 
-def indoor_level(level, q, c, floor, plan, cfg, eyes, out):
+def indoor_level(level, q, c, floor, plan, cfg, eyes, out, work):
     """q: points of the level's shown rooms, height over its floor (levelled); floor: points of the floor in all rooms, their colours."""
     o, curve, top = cfg['indoor'], brighter(c), cfg['cut_m']
     walls, things = Walls(o['wall_px_m'], 0.18, 0.05, 0.07), []
@@ -209,12 +210,14 @@ def indoor_level(level, q, c, floor, plan, cfg, eyes, out):
     k = np.unique(np.concatenate(things))
     t, tc, mark = furniture(q[k], c[k], [(f['a'], f['b']) for f in walls.faces], eyes, top)
     log(f'L{level}: {len(walls.faces)} walls; {len(t) / 1e6:.2f} M points of furniture and other things, {1 - len(t) / len(k):.1%} left out as loose ones')
+    if o['lod_m'][-1] > cfg['voxel_m']:
+        t, tc, mark, _ = tiles.cubes(t, tc, mark, o['lod_m'][-1])
     p, pc = floor
     p[:, 2] -= Ground(p[::2], 0.5, 1.5, 1.0).under(p)
     k = np.abs(p[:, 2]) < 0.045
     picture, about = floor_picture(level, p[k], curve[pc[k]], plan, read_doors(ROOT / cfg['plan']['doors'], plan), eyes, o['floor_px_m'], out)
     log(f'L{level}: floor of {about["as_scanned"]} of {about["rooms"]} rooms as scanned ({about["their_share_of_the_area"]:.0%} of the area), in the others the one at their door goes on')
-    return {**tiles.write(level, t, tc, mark, 0.0, o, out), 'floor': picture, 'walls': walls.write(f'L{level}_walls', out)}
+    return {**tiles.write(level, t, tc, mark, 0.0, o, out, splats=True), 'floor': picture, 'walls': walls.write(f'L{level}_walls', out, work)}
 
 
 def leaves(p, c, plant, high):
@@ -293,6 +296,8 @@ def facade(clouds, plan, heights, px, top=None):
         floors[i] = (poly, lo, hi)
         seen |= walls.add(poly, scans, lo, hi)
     walls.one_brick()
+    for f in walls.faces:
+        f['base'] = base  # their heights are over this one height of the ground
     log(f'facade: {len(walls.faces)} walls, ground at {base:.2f} m, top {top:.2f} m over it')
     return walls, floors, kept[0][seen]
 
@@ -349,7 +354,7 @@ def surroundings(scans, plan, cfg, heights, out, work):
     t, tc, plant, loose = t[k], tc[k], plant[k], loose[k]
     tc = leaves(t, tc, plant, loose & (t[:, 2] > 1.5))
     log(f'surroundings: {len(t) / 1e6:.2f} M points, {plant.mean():.0%} of them leaves')
-    return {**tiles.write(0, t, tc, np.where(plant, tiles.LEAF, 0).astype(np.uint8), 0.0, o, out), 'floor': photo, 'walls': walls.write('L0_walls', out),
+    return {**tiles.write(0, t, tc, np.where(plant, tiles.LEAF, 0).astype(np.uint8), 0.0, o, out), 'floor': photo, 'walls': walls.write('L0_walls', out, work),
             'body': body(floors, walls), 'panos': []}, ground
 
 
@@ -718,7 +723,7 @@ def main():
             k = select(q, c, lambda b: (b[:, 2] > h - 0.2) & (b[:, 2] < h + cfg['cut_m'] + 0.3) & view(b[:, 0], b[:, 1]))
             v = q[k] - np.float32([0, 0, h])
             v[:, 2] -= ground[level].under(v)
-            levels[str(level)] = {**indoor_level(level, v, c[k], floor, plan, cfg, eyes, out), 'panos': []}
+            levels[str(level)] = {**indoor_level(level, v, c[k], floor, plan, cfg, eyes, out, work), 'panos': []}
             del v, k, floor
     if 'view' not in done:
         for l, e in levels.items():
@@ -784,7 +789,18 @@ def main():
         (work / 'points.npy').unlink()
         contact_sheets(out, levels, work / 'check')
 
-    # 3 swap in, report
+    # 3 walls and floors finer from the pictures
+    for level, e in levels.items():
+        part, faces = cfg['outdoor' if level == '0' else 'indoor'], pickle.loads((work / f'L{level}_walls.pkl').read_bytes())
+        zone = Zone(plan.public(int(level), 0.05)) if int(level) else (lambda x, y: np.ones(len(x), bool))
+        if any('h' in p for p in e['panos']) and f'finer {level}' not in done:
+            sharpen.run(level, faces, e['floor'], e['panos'], out, zone, ground[int(level)], part['fine'], log)
+            walls = Walls(part['fine']['wall_px_m'], 0, 0, 0)
+            walls.faces = faces
+            e['walls'] = walls.write(f'L{level}_walls', out)
+            finished(f'finer {level}')
+
+    # 4 swap in, report
     del man['done']
     (out / 'manifest.json').write_text(json.dumps(man, separators=(',', ':')), encoding='utf-8')
     shutil.rmtree(final, ignore_errors=True)

@@ -40,8 +40,11 @@ open_air_categories: [external]      # rooms of the plan that belong to the surr
 keep_buffer_m: 0.32
 cut_m: 2.3                           # photo view: indoors nothing above this height over the floor (ceilings would hide the floor)
 # lod_m: spacing of the points per level of detail, tile_m: size of its files; floor_px_m, wall_px_m: pixel size of the pictures of floor and walls
-indoor: {lod_m: [0.12, 0.06, 0.03, 0.015], tile_m: [16, 16, 8, 8], floor_px_m: 0.02, wall_px_m: 0.015}
+# fine: their pixel size where the 360 degree pictures make them finer (sharpen.py), and how far away such a picture may be
+indoor: {lod_m: [0.12, 0.06, 0.03, 0.02], tile_m: [16, 16, 8, 8], floor_px_m: 0.02, wall_px_m: 0.015,
+         fine: {wall_px_m: 0.01, floor_px_m: 0.0125, reach_m: 8}}
 outdoor: {lod_m: [0.32, 0.16, 0.08, 0.04], tile_m: [32, 32, 16, 8], floor_px_m: 0.04, wall_px_m: 0.02, reach_m: 45, top_m: 16,   # surroundings, up to reach_m from the building
+          fine: {wall_px_m: 0.0125, floor_px_m: 0.025, reach_m: 12},
           area: [-60.2, -42.8, 62.0, 46.5],   # and only in this area (x0, y0, x1, y1, the app's local metres), also the aerial photo
           leave_out: [[-61, -3, -54.5, 38]]}  # nothing lower than 2.2 m here: cars of which the scan has only a strip
 # aerial photo for the photo view (aerial.py): ground where the scan has none, and the roof. Straight down, north up; it is fitted to the scan.
